@@ -132,26 +132,24 @@ def relogin_jezpro(session):
 def extract_po_approval_date(row):
     """
     Mengambil tanggal approval dari baris /ap_datatables.
-    Mengembalikan "" jika blank, "-", atau belum approved.
+    Mengembalikan "" jika blank atau "-".
     """
-    explicit_keys = ["approved_at", "approval_date", "approve_at", "approved_date", "tgl_approval"]
-    has_explicit_key = any(k in row for k in explicit_keys)
+    # 1. Cek status_approval dulu (jika ada tanggal angka atau tanggal nama bulan seperti '29 Nov 2026')
+    status_txt = strip_html(row.get("status_approval")).strip()
+    if status_txt and status_txt != "-":
+        m_dt = re.search(
+            r"(\d{2,4}[-/]\d{2}[-/]\d{2,4}(?:\s+\d{2}:\d{2}(?::\d{2})?)?|"
+            r"\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4}(?:\s+\d{2}:\d{2}(?::\d{2})?)?|"
+            r"\d{1,2}-[A-Za-z]{3,9}-\d{4}(?:\s+\d{2}:\d{2}(?::\d{2})?)?)",
+            status_txt,
+        )
+        if m_dt:
+            return m_dt.group(1)
 
-    if has_explicit_key:
-        for k in explicit_keys:
-            val = strip_html(row.get(k)).strip()
-            if val and val.lower() not in ["-", "null", "none", "nan", "0000-00-00", "0000-00-00 00:00:00"]:
-                return val
-        return ""
-
+    # 2. Cek stock_in_at
     val_stock_in = strip_html(row.get("stock_in_at")).strip()
     if val_stock_in and val_stock_in.lower() not in ["-", "null", "none", "nan", "0000-00-00", "0000-00-00 00:00:00"]:
         return val_stock_in
-
-    status_txt = strip_html(row.get("status_approval")).strip()
-    m_dt = re.search(r"(\d{2,4}[-/]\d{2}[-/]\d{2,4}(?:\s+\d{2}:\d{2}(?::\d{2})?)?)", status_txt)
-    if m_dt:
-        return m_dt.group(1)
 
     return ""
 
@@ -345,6 +343,13 @@ def run_po_approval_scraper(session):
         approval_date_val = extract_po_approval_date(row)
         if not approval_date_val or approval_date_val == "-":
             continue
+
+    for idx, row in enumerate(raw_po_rows, start=1):
+        print(
+            f"   [ROW #{idx}] PO={row.get('po_invoice')} | ADS={row.get('poads_invoice')} | "
+            f"u_id_approve={row.get('u_id_approve')} | stock_in_at={repr(row.get('stock_in_at'))} | "
+            f"status_approval={repr(strip_html(row.get('status_approval')))}"
+        )
 
         status_approval_txt = strip_html(row.get("status_approval")).strip()
         if any(x in status_approval_txt.upper() for x in ["WAITING", "MENUNGGU", "PENDING", "BELUM", "REJECT", "CANCEL", "BATAL"]):
