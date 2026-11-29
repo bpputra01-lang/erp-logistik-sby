@@ -245,6 +245,10 @@ class AppState:
         self._raw_df_rto_ds = pd.DataFrame()
         self._raw_df_rto_selisih = pd.DataFrame()
         self._raw_df_rto_app = pd.DataFrame()
+        self._raw_df_rto_ds = pd.DataFrame()
+        self._raw_df_rto_selisih = pd.DataFrame()
+        self._raw_df_rto_app = pd.DataFrame()
+        self._rto_preferred_sku_map = {}
 
         # Step 2 & 3: Draft Compared
         self.rto_draft_done = reactive.Value(False)
@@ -3075,8 +3079,36 @@ class AppState:
         self._cca_sby_root_cause_cache = result
         return result
 # ==========================================================================
-    # COMPARE RTO ALGORITHMS (PORTED FROM STREAMLIT)
+    # COMPARE RTO ALGORITHMS (PORTED FROM STREAMLIT + LEADING ZERO NORMALIZATION)
     # ==========================================================================
+    def _rto_clean_sku_raw(self, val) -> str:
+        if pd.isna(val) or val is None:
+            return ""
+        if isinstance(val, (int, np.integer)):
+            s = str(int(val)).strip().upper()
+        elif isinstance(val, (float, np.floating)):
+            if np.isnan(val):
+                return ""
+            s = str(int(val)).strip().upper() if float(val).is_integer() else str(val).strip().upper()
+        else:
+            s = str(val).strip().upper()
+        if s.endswith('.0') and s[:-2].replace('.', '', 1).isdigit():
+            s = s[:-2]
+        if s in ["NAN", "NONE", "", "0"]:
+            return ""
+        if s.isdigit() and s.lstrip('0') == "":
+            return ""
+        return s
+
+    def _rto_norm_sku_key(self, val) -> str:
+        s = self._rto_clean_sku_raw(val)
+        if not s:
+            return ""
+        if s.isdigit():
+            s_clean = s.lstrip('0')
+            return s_clean if s_clean else ""
+        return s
+
     def run_rto_step1(self, f_ds, f_app):
         try:
             df_ds_raw = load_data_from_info(f_ds)
@@ -3085,38 +3117,63 @@ class AppState:
             if df_ds_raw.empty or df_app_raw.empty:
                 return False, "File DS RTO dan AppSheet RTO tidak boleh kosong!"
 
-            def clean_sku(val):
-                if pd.isna(val): return ""
-                if isinstance(val, float) and val.is_integer():
-                    s = str(int(val)).strip().upper()
-                else:
-                    s = str(val).strip().upper()
-                if s.endswith('.0'): s = s[:-2]
-                if s in ["NAN", "0", "NONE", ""]: return ""
-                return s
+            preferred_sku_map = {}
+
+            def register_pref(sku_key: str, sku_raw: str):
+                if not sku_key or not sku_raw:
+                    return
+                prev = preferred_sku_map.get(sku_key)
+                if prev is None or len(sku_raw) > len(prev):
+                    preferred_sku_map[sku_key] = sku_raw
 
             df_a = df_app_raw.copy()
             df_a.columns = [str(i) for i in range(1, len(df_a.columns) + 1)]
-            
+
             mask_status = df_a['2'].astype(str).str.strip().str.upper().isin(['DONE', 'KURANG AMBIL'])
             df_filtered = df_a[mask_status].copy()
 
             dict_qty_total = {}
             for _, row in df_filtered.iterrows():
-                sku1 = clean_sku(row.get('9', ''))
+                sku1_raw = self._rto_clean_sku_raw(row.get('9', ''))
+                sku1_key = self._rto_norm_sku_key(row.get('9', ''))
                 qty1 = pd.to_numeric(row.get('13', 0), errors='coerce') or 0
-                if sku1: dict_qty_total[sku1] = dict_qty_total.get(sku1, 0) + qty1
+                if sku1_key:
+                    register_pref(sku1_key, sku1_raw)
+                    dict_qty_total[sku1_key] = dict_qty_total.get(sku1_key, 0) + qty1
 
-                sku2 = clean_sku(row.get('15', ''))
+                sku2_raw = self._rto_clean_sku_raw(row.get('15', ''))
+                sku2_key = self._rto_norm_sku_key(row.get('15', ''))
                 qty2 = pd.to_numeric(row.get('17', 0), errors='coerce') or 0
-                if sku2: dict_qty_total[sku2] = dict_qty_total.get(sku2, 0) + qty2
+                if sku2_key:
+                    register_pref(sku2_key, sku2_raw)
+                    dict_qty_total[sku2_key] = dict_qty_total.get(sku2_key, 0) + qty2
 
             res_ds = df_ds_raw.copy()
             cols = list(res_ds.columns)
             sku_col, scan_col = cols[0], cols[1]
 
-            res_ds['SKU_UPPER'] = res_ds[sku_col].apply(clean_sku)
-            res_ds['QTY AMBIL'] = res_ds['SKU_UPPER'].map(dict_qty_total).fillna(0).astype(int)
+            res_ds['SKU_RAW'] = res_ds[sku_col].apply(self._rto_clean_sku_raw)
+            res_ds['SKU_KEY'] = res_ds[sku_col].apply(self._rto_norm_sku_key)
+
+            for k, raw_s in zip(res_ds['SKU_KEY'], res_ds['SKU_RAW']):
+                register_pref(k, raw_s)
+
+            # Gabungkan jika di DS RTO ada SKU ganda (misal 0002399 dan 2399)
+            valid_ds_mask = res_ds['SKU_KEY'] != ''
+            if res_ds.loc[valid_ds_mask, 'SKU_KEY'].duplicated().any():
+                res_ds[scan_col] = pd.to_numeric(res_ds[scan_col], errors='coerce').fillna(0)
+                agg_dict = {c: 'first' for c in cols if c not in [sku_col, scan_col]}
+                agg_dict[sku_col] = 'first'
+                agg_dict[scan_col] = 'sum'
+                agg_dict['SKU_RAW'] = 'first'
+                res_ds = res_ds[valid_ds_mask].groupby('SKU_KEY', as_index=False, sort=False).agg(agg_dict)
+                res_ds = res_ds[cols + ['SKU_RAW', 'SKU_KEY']]
+
+            res_ds[sku_col] = res_ds.apply(
+                lambda r: preferred_sku_map.get(r['SKU_KEY'], r['SKU_RAW']) if r['SKU_KEY'] else r['SKU_RAW'],
+                axis=1
+            )
+            res_ds['QTY AMBIL'] = res_ds['SKU_KEY'].map(dict_qty_total).fillna(0).astype(int)
 
             def check_note(row):
                 scan = pd.to_numeric(row[scan_col], errors='coerce') or 0
@@ -3127,38 +3184,45 @@ class AppState:
 
             res_ds['NOTE'] = res_ds.apply(check_note, axis=1)
 
+            app_keys_9 = df_a['9'].apply(self._rto_norm_sku_key)
+            app_keys_15 = df_a['15'].apply(self._rto_norm_sku_key)
+
             results_selisih = []
             mismatch_ds = res_ds[res_ds['NOTE'] != 'SESUAI'].copy()
 
             for _, row in mismatch_ds.iterrows():
-                sku = row['SKU_UPPER']
-                mask_app = (df_a['9'].apply(clean_sku) == sku) | (df_a['15'].apply(clean_sku) == sku)
+                sku_key = row['SKU_KEY']
+                if not sku_key:
+                    continue
+                sku_disp = preferred_sku_map.get(sku_key, row['SKU_RAW'])
+                mask_app = (app_keys_9 == sku_key) | (app_keys_15 == sku_key)
                 found_rows = df_a[mask_app]
                 if not found_rows.empty:
                     for _, r_app in found_rows.iterrows():
-                        if clean_sku(r_app.get('9')) == sku:
-                            results_selisih.append([sku, row[scan_col], row['QTY AMBIL'], row['NOTE'], r_app.get('12', '-'), r_app.get('13', 0), 0])
-                        if clean_sku(r_app.get('15')) == sku:
-                            results_selisih.append([sku, row[scan_col], row['QTY AMBIL'], row['NOTE'], r_app.get('16', '-'), r_app.get('17', 0), 0])
+                        if self._rto_norm_sku_key(r_app.get('9')) == sku_key:
+                            results_selisih.append([sku_disp, row[scan_col], row['QTY AMBIL'], row['NOTE'], r_app.get('12', '-'), r_app.get('13', 0), 0])
+                        if self._rto_norm_sku_key(r_app.get('15')) == sku_key:
+                            results_selisih.append([sku_disp, row[scan_col], row['QTY AMBIL'], row['NOTE'], r_app.get('16', '-'), r_app.get('17', 0), 0])
                 else:
-                    results_selisih.append([sku, row[scan_col], row['QTY AMBIL'], row['NOTE'], "-", 0, 0])
+                    results_selisih.append([sku_disp, row[scan_col], row['QTY AMBIL'], row['NOTE'], "-", 0, 0])
 
-            skus_in_ds = set(res_ds['SKU_UPPER'].unique())
-            for sku_app, total_qty in dict_qty_total.items():
-                if sku_app and sku_app not in skus_in_ds:
-                    mask_app = (df_a['9'].apply(clean_sku) == sku_app) | (df_a['15'].apply(clean_sku) == sku_app)
+            skus_in_ds = set(res_ds['SKU_KEY'].unique())
+            for sku_key_app, total_qty in dict_qty_total.items():
+                if sku_key_app and sku_key_app not in skus_in_ds:
+                    sku_disp = preferred_sku_map.get(sku_key_app, sku_key_app)
+                    mask_app = (app_keys_9 == sku_key_app) | (app_keys_15 == sku_key_app)
                     found_rows = df_a[mask_app]
                     for _, r_app in found_rows.iterrows():
                         note_khusus = "DI APPSHEET DIAMBIL DI DS TIDAK ADA"
-                        if clean_sku(r_app.get('9')) == sku_app:
-                            results_selisih.append([sku_app, 0, total_qty, note_khusus, r_app.get('12', '-'), r_app.get('13', 0), 0])
-                        if clean_sku(r_app.get('15')) == sku_app:
-                            results_selisih.append([sku_app, 0, total_qty, note_khusus, r_app.get('16', '-'), r_app.get('17', 0), 0])
+                        if self._rto_norm_sku_key(r_app.get('9')) == sku_key_app:
+                            results_selisih.append([sku_disp, 0, total_qty, note_khusus, r_app.get('12', '-'), r_app.get('13', 0), 0])
+                        if self._rto_norm_sku_key(r_app.get('15')) == sku_key_app:
+                            results_selisih.append([sku_disp, 0, total_qty, note_khusus, r_app.get('16', '-'), r_app.get('17', 0), 0])
 
             res_selisih = pd.DataFrame(results_selisih, columns=['SKU','QTY SCAN','QTY AMBIL','NOTE','BIN','QTY AMBIL BIN','HASIL CEK REAL'])
             res_selisih = res_selisih.drop_duplicates(subset=['SKU', 'BIN', 'QTY AMBIL BIN', 'NOTE'], keep='first')
-            res_selisih['SKU'] = res_selisih['SKU'].apply(clean_sku)
-            res_ds.drop(columns=['SKU_UPPER'], inplace=True, errors='ignore')
+            res_selisih['SKU'] = res_selisih['SKU'].apply(self._rto_clean_sku_raw)
+            res_ds.drop(columns=['SKU_RAW', 'SKU_KEY'], inplace=True, errors='ignore')
 
             # Kalkulasi Metrik
             v_scan = pd.to_numeric(res_selisih['QTY SCAN'], errors='coerce').fillna(0)
@@ -3167,7 +3231,7 @@ class AppState:
 
             q_tot = int(pd.to_numeric(res_ds[scan_col], errors='coerce').sum())
             q_ses = int(pd.to_numeric(res_ds[res_ds['NOTE'] == 'SESUAI'][scan_col], errors='coerce').sum())
-            
+
             mask_l = v_notes == 'KELEBIHAN AMBIL'
             q_leb = int((v_scan[mask_l] - res_selisih.loc[mask_l, 'QTY AMBIL']).sum()) if mask_l.any() else 0
 
@@ -3182,6 +3246,7 @@ class AppState:
             self.rto_q_lebih.set(q_leb)
             self.rto_q_kurang.set(q_kur)
 
+            self._rto_preferred_sku_map = preferred_sku_map
             self._raw_df_rto_ds = res_ds.copy()
             self._raw_df_rto_selisih = res_selisih.copy()
             self._raw_df_rto_app = df_app_raw.copy()
@@ -3210,18 +3275,19 @@ class AppState:
 
             real_map = {}
             for _, row in df_selisih.iterrows():
-                sku_real = str(row.iloc[0]).strip().upper()
+                sku_key = self._rto_norm_sku_key(row.iloc[0])
                 bin_real = str(row.iloc[4]).strip().upper()
                 qty_real = pd.to_numeric(row.iloc[6], errors='coerce') or 0
-                if sku_real not in ["", "NAN", "NONE"]:
-                    real_map[f"{sku_real}|{bin_real}"] = qty_real
+                if sku_key:
+                    real_map[f"{sku_key}|{bin_real}"] = qty_real
 
             for idx in df_app_res.index:
                 try:
-                    sku = str(df_app_res.iloc[idx, 8]).strip().upper()
-                    if sku in ["", "NAN", "0", "NONE"]: sku = str(df_app_res.iloc[idx, 14]).strip().upper()
+                    sku_key = self._rto_norm_sku_key(df_app_res.iloc[idx, 8])
+                    if not sku_key:
+                        sku_key = self._rto_norm_sku_key(df_app_res.iloc[idx, 14])
                     b1, b2 = str(df_app_res.iloc[idx, 11]).strip().upper(), str(df_app_res.iloc[idx, 15]).strip().upper()
-                    target_qty = real_map.get(f"{sku}|{b1}") if f"{sku}|{b1}" in real_map else real_map.get(f"{sku}|{b2}")
+                    target_qty = real_map.get(f"{sku_key}|{b1}") if f"{sku_key}|{b1}" in real_map else real_map.get(f"{sku_key}|{b2}")
                     if target_qty is not None:
                         val_n = str(df_app_res.iloc[idx, 13]).strip()
                         if val_n == "" or val_n.lower() == "nan": df_app_res.iloc[idx, 12] = target_qty
@@ -3229,11 +3295,15 @@ class AppState:
                 except: continue
 
             if not df_ds_res.empty:
-                df_app_res['TMP_SKU'] = df_app_res.apply(lambda r: str(r.iloc[8]).strip().upper() if str(r.iloc[8]).strip() not in ["","0","nan"] else str(r.iloc[14]).strip().upper(), axis=1)
-                df_app_res['TMP_QTY'] = df_app_res.apply(lambda r: (pd.to_numeric(r.iloc[12], errors='coerce') or 0) + (pd.to_numeric(r.iloc[16], errors='coerce') or 0), axis=1)
+                df_app_res['TMP_SKU'] = df_app_res.apply(
+                    lambda r: self._rto_norm_sku_key(r.iloc[8]) or self._rto_norm_sku_key(r.iloc[14]), axis=1
+                )
+                df_app_res['TMP_QTY'] = df_app_res.apply(
+                    lambda r: (pd.to_numeric(r.iloc[12], errors='coerce') or 0) + (pd.to_numeric(r.iloc[16], errors='coerce') or 0), axis=1
+                )
                 summary_map = df_app_res.groupby('TMP_SKU')['TMP_QTY'].sum().to_dict()
                 sku_col, scan_col, ambil_col = df_ds_res.columns[0], df_ds_res.columns[1], df_ds_res.columns[2]
-                df_ds_res[ambil_col] = df_ds_res[sku_col].astype(str).str.strip().str.upper().map(summary_map).fillna(0)
+                df_ds_res[ambil_col] = df_ds_res[sku_col].apply(self._rto_norm_sku_key).map(summary_map).fillna(0).astype(int)
                 df_ds_res[scan_col] = df_ds_res[ambil_col]
                 if 'NOTE' in df_ds_res.columns: df_ds_res['NOTE'] = "SESUAI"
                 df_app_res.drop(columns=['TMP_SKU', 'TMP_QTY'], inplace=True, errors='ignore')
@@ -3259,28 +3329,42 @@ class AppState:
             df_a = self._raw_df_rto_app.copy()
             df_a.columns = [str(i) for i in range(1, len(df_a.columns) + 1)]
 
-            def clean_sku(val):
-                if pd.isna(val): return ""
-                s = str(val).strip().upper()
-                if s.endswith('.0'): s = s[:-2]
-                return s if s not in ["NAN", "0", "NONE"] else ""
+            preferred_sku_map = dict(getattr(self, "_rto_preferred_sku_map", {}))
+
+            def register_pref(sku_key: str, sku_raw: str):
+                if not sku_key or not sku_raw:
+                    return
+                prev = preferred_sku_map.get(sku_key)
+                if prev is None or len(sku_raw) > len(prev):
+                    preferred_sku_map[sku_key] = sku_raw
+
+            # Prioritaskan format SKU dari Draft Jezpro (termasuk yang berawalan 0)
+            for val in df_draft.iloc[:, 3]:
+                register_pref(self._rto_norm_sku_key(val), self._rto_clean_sku_raw(val))
 
             app_summary = {}
             for _, r in df_a.iterrows():
-                pairs = [(clean_sku(r.get('9')), str(r.get('12','')).strip().upper(), pd.to_numeric(r.get('13',0), errors='coerce') or 0),
-                         (clean_sku(r.get('15')) or clean_sku(r.get('9')), str(r.get('16','')).strip().upper(), pd.to_numeric(r.get('17',0), errors='coerce') or 0)]
-                for s, b, q in pairs:
-                    if s and b not in ["", "0", "NAN"]:
-                        app_summary[(s, b)] = app_summary.get((s, b), 0) + q
+                s1_raw, s1_key = self._rto_clean_sku_raw(r.get('9')), self._rto_norm_sku_key(r.get('9'))
+                s2_raw, s2_key = self._rto_clean_sku_raw(r.get('15')), self._rto_norm_sku_key(r.get('15'))
+                register_pref(s1_key, s1_raw)
+                register_pref(s2_key, s2_raw)
+
+                pairs = [
+                    (s1_key, str(r.get('12', '')).strip().upper(), pd.to_numeric(r.get('13', 0), errors='coerce') or 0),
+                    (s2_key or s1_key, str(r.get('16', '')).strip().upper(), pd.to_numeric(r.get('17', 0), errors='coerce') or 0)
+                ]
+                for s_k, b, q in pairs:
+                    if s_k and b not in ["", "0", "NAN"]:
+                        app_summary[(s_k, b)] = app_summary.get((s_k, b), 0) + q
 
             rem_app = app_summary.copy()
             processed_indices = set()
 
             for idx, row in df_res.iterrows():
-                sku_d = clean_sku(row.iloc[3])
+                sku_d_key = self._rto_norm_sku_key(row.iloc[3])
                 bin_d = str(row.iloc[8]).strip().upper()
                 qty_h = pd.to_numeric(row.iloc[7], errors='coerce') or 0
-                key_d = (sku_d, bin_d)
+                key_d = (sku_d_key, bin_d)
 
                 if rem_app.get(key_d, 0) > 0:
                     qty_j = rem_app[key_d]
@@ -3292,8 +3376,8 @@ class AppState:
 
             for idx, row in df_res.iterrows():
                 if idx in processed_indices: continue
-                sku_d = clean_sku(row.iloc[3])
-                possible_bins = [k for k, v in rem_app.items() if k[0] == sku_d and v > 0]
+                sku_d_key = self._rto_norm_sku_key(row.iloc[3])
+                possible_bins = [k for k, v in rem_app.items() if k[0] == sku_d_key and v > 0]
                 if possible_bins:
                     bin_lain = ", ".join([b[1] for b in possible_bins])
                     qty_lain = sum([rem_app[b] for b in possible_bins])
@@ -3301,23 +3385,29 @@ class AppState:
                 else:
                     df_res.loc[idx, ['QTY AMBIL', 'NOTE', 'BIN AMBIL LAIN', 'QTY BIN LAIN', 'STATUS']] = [0, "HAPUS ITEM INI", "", 0, "DELETE ITEM"]
 
-            sku_in_draft = set(df_draft.iloc[:, 3].apply(clean_sku).unique())
+            sku_in_draft = set(df_draft.iloc[:, 3].apply(self._rto_norm_sku_key).unique())
             new_rows = []
-            for (sku_a, bin_a), qty_a in rem_app.items():
-                if qty_a > 0 and sku_a not in sku_in_draft:
+            for (sku_a_key, bin_a), qty_a in rem_app.items():
+                if qty_a > 0 and sku_a_key not in sku_in_draft:
                     new_entry = {col: "" for col in df_res.columns}
                     new_entry[df_res.columns[0]] = "-"
-                    new_entry[df_res.columns[3]] = sku_a
+                    new_entry[df_res.columns[3]] = preferred_sku_map.get(sku_a_key, sku_a_key)
                     new_entry[df_res.columns[7]] = 0
                     new_entry[df_res.columns[8]] = bin_a
                     new_entry['QTY AMBIL'] = qty_a
                     new_entry['NOTE'] = "TAMBAH ITEM BARU"
                     new_entry['STATUS'] = "ADD NEW"
                     new_rows.append(new_entry)
-                    rem_app[(sku_a, bin_a)] = 0
+                    rem_app[(sku_a_key, bin_a)] = 0
 
             if new_rows:
                 df_res = pd.concat([df_res, pd.DataFrame(new_rows)], ignore_index=True)
+
+            # Pastikan tampilan kolom SKU pada tabel Draft Compared bersih & mempertahankan 0 di depan
+            sku_col_draft = df_res.columns[3]
+            df_res[sku_col_draft] = df_res[sku_col_draft].apply(
+                lambda x: preferred_sku_map.get(self._rto_norm_sku_key(x), self._rto_clean_sku_raw(x))
+            )
 
             for col in ['QTY AMBIL', 'QTY BIN LAIN', df_res.columns[7]]:
                 if col in df_res.columns:
@@ -3332,7 +3422,7 @@ class AppState:
             q_ok = int((qty_ambil[mask_ok] + qty_lain[mask_ok]).sum())
             mask_edit = df_res['STATUS'].str.contains('EDIT', na=False)
             q_edit = int((qty_ambil[mask_edit] + qty_lain[mask_edit]).sum())
-            
+
             qty_col_name = df_draft.columns[7]
             q_del = int(pd.to_numeric(df_res[df_res['STATUS'] == 'DELETE ITEM'][qty_col_name], errors='coerce').sum()) if 'DELETE ITEM' in df_res['STATUS'].values else 0
 
@@ -3341,6 +3431,7 @@ class AppState:
             self.rto_q_edit.set(q_edit)
             self.rto_q_del.set(q_del)
 
+            self._rto_preferred_sku_map = preferred_sku_map
             self._raw_df_rto_draft_comp = df_res.copy()
             self.df_rto_draft_comp_headers.set(df_res.columns.tolist())
             self.df_rto_draft_comp_rows.set(df_res.fillna("").astype(str).values.tolist())
@@ -3355,9 +3446,14 @@ class AppState:
             if self._raw_df_rto_draft_comp.empty:
                 return False, "Jalankan Compare Draft Jezpro terlebih dahulu!"
 
+            preferred_sku_map = dict(getattr(self, "_rto_preferred_sku_map", {}))
             dict_final = {}
             for _, row in self._raw_df_rto_draft_comp.iterrows():
-                sku = str(row.iloc[3]).strip().upper()
+                sku_raw = self._rto_clean_sku_raw(row.iloc[3])
+                sku_key = self._rto_norm_sku_key(row.iloc[3])
+                sku = preferred_sku_map.get(sku_key, sku_raw)
+                if not sku:
+                    continue
                 bin_i = str(row.iloc[8]).strip().upper()
                 bin_l = str(row.iloc[11]).strip().upper() if not pd.isna(row.iloc[11]) else ""
                 q_j = pd.to_numeric(row['QTY AMBIL'], errors='coerce') or 0
