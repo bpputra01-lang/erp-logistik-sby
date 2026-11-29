@@ -6924,6 +6924,12 @@ def server(input: Inputs, output: Outputs, session: Session):
             if col_q_sys:
                 sys_qty_total = int(pd.to_numeric(df_stock[col_q_sys], errors='coerce').fillna(0).sum())
 
+        # [TAMBAHKAN] Analisa Penyebab Miss Location Khusus Surabaya (Cek Supabase)
+        selected_branch = str(state.cca_branch_selected() or "").strip().upper()
+        sby_root_cause = None
+        if selected_branch == "SURABAYA":
+            sby_root_cause = state.analyze_surabaya_missloc_root_cause()
+
         data_m = {
             # --- Key Asli Anda Tetap Utuh ---
             "q_real_init": state.cca_qty_real_plus(),
@@ -6939,7 +6945,8 @@ def server(input: Inputs, output: Outputs, session: Session):
             "scan_sku_count": scan_sku_count,
             "scan_qty_total": scan_qty_total,
             "sys_qty_total": sys_qty_total,
-            "df_setup_real": df_setup
+            "df_setup_real": df_setup,
+            "sby_root_cause": sby_root_cause
         }
         modal_content = render_executive_overview_modal("Cycle Count", state.cca_branch_selected() or "SURABAYA", data_m)
         ui.modal_show(ui.modal(

@@ -1940,6 +1940,8 @@ class AppState:
             self.cca_step4_done.set(False)
             self.cca_step5_done.set(False)
             self.cca_step6_done.set(False)
+            self._cca_run_timestamp = pd.Timestamp.now(tz='Asia/Jakarta')
+            self._cca_sby_root_cause_cache = None
 
             df_s_raw = load_data_from_info(f_scan)
             df_t_raw = load_data_from_info(f_stock)
@@ -2078,6 +2080,7 @@ class AppState:
     def run_cca_step2(self, f_bin_cov, selected_bin_cov):
         try:
             if not self.cca_step1_done():
+            self._cca_sby_root_cause_cache = None
                 return False, "Jalankan Step 1 terlebih dahulu!"
 
             df_cov_raw = load_data_from_info(f_bin_cov)
@@ -2603,6 +2606,389 @@ class AppState:
             return True, "Miss Location Report Berhasil Dibuat!"
         except Exception as e:
             return False, f"Gagal Step 6: {e}"
+
+    # ==========================================================================
+    # ANALISA PENYEBAB MISS LOCATION KHUSUS SURABAYA (INSTOCK VS MUTASI VS MISSLOC)
+    # ==========================================================================
+    def analyze_surabaya_missloc_root_cause(self):
+        """
+        Menganalisa penyebab Miss Location khusus cabang SURABAYA dengan mengecek:
+        1. jezpro_surabaya_instock_tracking (aktivitas Instock < waktu running CC)
+        2. jezpro_miss_location_logs (aktivitas Mutasi < waktu running CC, dipisah antara
+           note non-MissLocation -> MUTASI, dan note mengandung Mis/Miss Location -> MISSLOC)
+        3. Tidak ditemukan jejak di kedua tabel -> UNDEFINED
+        """
+        import re
+        import pandas as pd
+
+        # Hanya berlaku untuk cabang SURABAYA
+        if str(self.cca_branch_selected() or "").strip().upper() != "SURABAYA":
+            return None
+
+        # Gunakan cache jika sudah pernah dihitung pada sesi CC ini
+        if getattr(self, "_cca_sby_root_cause_cache", None) is not None:
+            return self._cca_sby_root_cause_cache
+
+        run_ts = getattr(self, "_cca_run_timestamp", None)
+        if run_ts is None:
+            run_ts = pd.Timestamp.now(tz='Asia/Jakarta')
+
+        run_ts_str = run_ts.strftime("%d %b %Y %H:%M:%S WIB")
+
+        # Ambil acuan Miss Location (BIN AWAL, BIN TUJUAN, SKU, QUANTITY)
+        df_src = getattr(self, "_raw_df_cca_setup_real", pd.DataFrame())
+        if df_src is None or df_src.empty:
+            df_src = getattr(self, "_raw_df_cca_miss_loc", pd.DataFrame())
+
+        empty_result = {
+            "run_ts_str": run_ts_str,
+            "total_qty": 0,
+            "total_cases": 0,
+            "stats": {
+                "INSTOCK": {"qty": 0, "cases": 0, "pct": 0.0},
+                "MUTASI": {"qty": 0, "cases": 0, "pct": 0.0},
+                "MISSLOC": {"qty": 0, "cases": 0, "pct": 0.0},
+                "UNDEFINED": {"qty": 0, "cases": 0, "pct": 0.0},
+            },
+            "dominant_cause": "-",
+            "dominant_pct": 0.0,
+            "instock_rows_checked": 0,
+            "mutasi_rows_checked": 0,
+            "details": [],
+            "error_msg": ""
+        }
+
+        if df_src is None or df_src.empty:
+            self._cca_sby_root_cause_cache = empty_result
+            return empty_result
+
+        # Helper normalisasi teks & tanggal
+        def clean_sku(val):
+            if pd.isna(val) or val is None:
+                return ""
+            s = str(val).strip().upper()
+            if s.endswith(".0"):
+                s = s[:-2]
+            return "" if s in ("NAN", "NONE", "-", "") else s
+
+        def norm_sku_key(val):
+            s = clean_sku(val)
+            if not s:
+                return ""
+            s_strip = s.lstrip("0")
+            return s_strip if s_strip else "0"
+
+        def clean_bin(val):
+            if pd.isna(val) or val is None:
+                return ""
+            s = str(val).strip().upper().replace("[", "").replace("]", "")
+            s = re.sub(r"\s+", " ", s)
+            return "" if s in ("NAN", "NONE", "-", "") else s
+
+        def get_rack_prefix(b_str):
+            b = clean_bin(b_str)
+            if not b:
+                return ""
+            parts = b.split("-")
+            if len(parts) >= 3:
+                return "-".join(parts[:3])
+            if len(parts) == 2:
+                return "-".join(parts[:2])
+            return b
+
+        def extract_val(row_dict, candidates, default=""):
+            # Cek exact case-insensitive dulu, lalu substring match
+            lower_map = {str(k).strip().lower(): k for k in row_dict.keys()}
+            for cand in candidates:
+                c_low = cand.lower()
+                if c_low in lower_map:
+                    v = row_dict[lower_map[c_low]]
+                    if v is not None and str(v).strip() != "":
+                        return v
+            for cand in candidates:
+                c_low = cand.lower()
+                for k_low, orig_k in lower_map.items():
+                    if c_low in k_low:
+                        v = row_dict[orig_k]
+                        if v is not None and str(v).strip() != "":
+                            return v
+            return default
+
+        def parse_wib_ts(raw_ts):
+            if raw_ts is None or str(raw_ts).strip() in ("", "None", "nan", "NaT", "-"):
+                return None
+            try:
+                dt = pd.to_datetime(raw_ts, errors="coerce")
+                if pd.isna(dt):
+                    return None
+                if dt.tzinfo is None:
+                    dt = dt.tz_localize("UTC").tz_convert("Asia/Jakarta")
+                else:
+                    dt = dt.tz_convert("Asia/Jakarta")
+                return dt
+            except Exception:
+                return None
+
+        def is_missloc_note(note_val):
+            n = re.sub(r"\s+", " ", str(note_val or "").strip().upper())
+            if not n:
+                return False
+            keywords = ["MIS LOCATION", "MISS LOCATION", "MISLOCATION", "MISSLOCATION"]
+            if any(kw in n for kw in keywords):
+                return True
+            return bool(re.search(r"MIS+\s*LOC", n))
+
+        # ------------------------------------------------------------------
+        # 1. TARIK DATA SUPABASE (SEBELUM WAKTU RUNNING CYCLE COUNT)
+        # ------------------------------------------------------------------
+        instock_by_sku = {}
+        mutasi_ops_by_sku = {}
+        mutasi_missloc_by_sku = {}
+        instock_count = 0
+        mutasi_count = 0
+        err_msg = ""
+
+        try:
+            client = get_supabase()
+            if not client:
+                err_msg = "Koneksi Supabase tidak tersedia."
+            else:
+                # A. Tabel jezpro_surabaya_instock_tracking
+                try:
+                    try:
+                        res_in = client.table("jezpro_surabaya_instock_tracking").select("*").order("created_at", desc=True).execute()
+                    except Exception:
+                        res_in = client.table("jezpro_surabaya_instock_tracking").select("*").execute()
+
+                    in_rows = res_in.data if (res_in and hasattr(res_in, "data") and res_in.data) else []
+                    for r in in_rows:
+                        if not isinstance(r, dict):
+                            continue
+                        raw_dt = extract_val(r, [
+                            "instock_at", "scanned_at", "disappeared_at", "created_at",
+                            "updated_at", "waktu", "timestamp", "tanggal", "date"
+                        ], None)
+                        ev_ts = parse_wib_ts(raw_dt)
+                        # Pastikan hanya transaksi SEBELUM waktu running CC
+                        if ev_ts is not None and ev_ts >= run_ts:
+                            continue
+
+                        s_raw = extract_val(r, ["sku", "barcode_sku", "barcode", "item_code", "kode_sku"], "")
+                        b_raw = extract_val(r, [
+                            "bin_tujuan", "to_bin", "bin_target", "bin_code", "bin", "lokasi", "rak"
+                        ], "")
+                        s_clean = clean_sku(s_raw)
+                        b_clean = clean_bin(b_raw)
+                        if not s_clean:
+                            continue
+
+                        instock_count += 1
+                        rec = {
+                            "bin": b_clean,
+                            "rack": get_rack_prefix(b_clean),
+                            "ts": ev_ts,
+                            "ts_str": ev_ts.strftime("%d/%m %H:%M") if ev_ts is not None else "-",
+                            "note": str(extract_val(r, ["status", "note", "notes", "waiting_status"], "INSTOCK")).strip()
+                        }
+                        for key_s in {s_clean, norm_sku_key(s_clean)}:
+                            if key_s:
+                                instock_by_sku.setdefault(key_s, []).append(rec)
+                except Exception as e_in:
+                    err_msg += f"Instock log: {e_in}. "
+
+                # B. Tabel jezpro_miss_location_logs
+                try:
+                    try:
+                        res_mut = client.table("jezpro_miss_location_logs").select("*").order("created_at", desc=True).execute()
+                    except Exception:
+                        res_mut = client.table("jezpro_miss_location_logs").select("*").execute()
+
+                    mut_rows = res_mut.data if (res_mut and hasattr(res_mut, "data") and res_mut.data) else []
+                    for r in mut_rows:
+                        if not isinstance(r, dict):
+                            continue
+                        raw_dt = extract_val(r, [
+                            "mutated_at", "mutation_at", "created_at", "updated_at",
+                            "scanned_at", "waktu", "timestamp", "tgl_mutasi", "tanggal", "date"
+                        ], None)
+                        ev_ts = parse_wib_ts(raw_dt)
+                        # Pastikan hanya mutasi SEBELUM waktu running CC
+                        if ev_ts is not None and ev_ts >= run_ts:
+                            continue
+
+                        s_raw = extract_val(r, ["sku", "barcode_sku", "barcode", "item_code", "kode_sku"], "")
+                        b_tujuan_raw = extract_val(r, [
+                            "bin_tujuan", "to_bin", "dest_bin", "destination_bin",
+                            "target_bin", "bin_target", "bin_akhir", "new_bin", "bin_to", "bin"
+                        ], "")
+                        b_awal_raw = extract_val(r, [
+                            "bin_awal", "from_bin", "source_bin", "origin_bin",
+                            "old_bin", "bin_asal", "bin_from"
+                        ], "")
+                        note_raw = extract_val(r, [
+                            "note", "notes", "keterangan", "remark", "remarks", "reason", "alasan", "catatan"
+                        ], "")
+
+                        s_clean = clean_sku(s_raw)
+                        b_tuj = clean_bin(b_tujuan_raw)
+                        b_awl = clean_bin(b_awal_raw)
+                        if not s_clean:
+                            continue
+
+                        mutasi_count += 1
+                        rec = {
+                            "bin_awal": b_awl,
+                            "bin_tujuan": b_tuj,
+                            "rack_awal": get_rack_prefix(b_awl),
+                            "rack_tujuan": get_rack_prefix(b_tuj),
+                            "note": str(note_raw).strip(),
+                            "ts": ev_ts,
+                            "ts_str": ev_ts.strftime("%d/%m %H:%M") if ev_ts is not None else "-"
+                        }
+                        target_dict = mutasi_missloc_by_sku if is_missloc_note(note_raw) else mutasi_ops_by_sku
+                        for key_s in {s_clean, norm_sku_key(s_clean)}:
+                            if key_s:
+                                target_dict.setdefault(key_s, []).append(rec)
+                except Exception as e_mut:
+                    err_msg += f"Mutasi log: {e_mut}. "
+
+        except Exception as e_conn:
+            err_msg = str(e_conn)
+
+        # ------------------------------------------------------------------
+        # 2. PETAKAN & KLASIFIKASIKAN SETIAP CASE MISS LOCATION
+        # ------------------------------------------------------------------
+        col_awal = next((c for c in df_src.columns if "AWAL" in str(c).upper()), df_src.columns[0])
+        col_tujuan = next((c for c in df_src.columns if "TUJUAN" in str(c).upper()), df_src.columns[1] if df_src.shape[1] > 1 else df_src.columns[0])
+        col_sku = next((c for c in df_src.columns if "SKU" in str(c).upper()), df_src.columns[2] if df_src.shape[1] > 2 else df_src.columns[0])
+        col_qty = next((c for c in df_src.columns if "QTY" in str(c).upper() or "QUANTITY" in str(c).upper()), df_src.columns[3] if df_src.shape[1] > 3 else df_src.columns[-1])
+
+        stats = {
+            "INSTOCK": {"qty": 0, "cases": 0, "pct": 0.0},
+            "MUTASI": {"qty": 0, "cases": 0, "pct": 0.0},
+            "MISSLOC": {"qty": 0, "cases": 0, "pct": 0.0},
+            "UNDEFINED": {"qty": 0, "cases": 0, "pct": 0.0},
+        }
+        details = []
+        total_qty = 0
+        total_cases = 0
+
+        min_ts = pd.Timestamp("1970-01-01", tz="Asia/Jakarta")
+
+        for _, row in df_src.iterrows():
+            b_awal = clean_bin(row[col_awal])
+            b_tujuan = clean_bin(row[col_tujuan])
+            sku = clean_sku(row[col_sku])
+            qty = safe_int(row[col_qty], 0)
+
+            if not sku or qty <= 0:
+                continue
+
+            total_qty += qty
+            total_cases += 1
+
+            rack_tuj = get_rack_prefix(b_tujuan)
+            rack_awl = get_rack_prefix(b_awal)
+            sku_norm = norm_sku_key(sku)
+
+            # Kumpulkan kandidat pencocokan dari masing-masing sumber
+            candidates = []
+
+            # 1) Kandidat INSTOCK
+            in_records = instock_by_sku.get(sku) or instock_by_sku.get(sku_norm) or []
+            for ir in in_records:
+                b_in = ir["bin"]
+                r_in = ir["rack"]
+                ev_t = ir["ts"] or min_ts
+                if b_in and b_in == b_tujuan:
+                    candidates.append((100, ev_t, "INSTOCK", f"Instock di BIN yang sama ({b_in}) [{ir['ts_str']}]"))
+                elif b_in and b_in == b_awal:
+                    candidates.append((85, ev_t, "INSTOCK", f"Instock tercatat di BIN System ({b_in}), fisik di {b_tujuan} [{ir['ts_str']}]"))
+                elif r_in and (r_in == rack_tuj or r_in == rack_awl):
+                    candidates.append((70, ev_t, "INSTOCK", f"Instock di rak bersebelahan ({b_in}) [{ir['ts_str']}]"))
+                else:
+                    # Aktivitas instock pada SKU yang sama sebelum CC (14 hari terakhir)
+                    if ir["ts"] is not None and (run_ts - ir["ts"]).total_seconds() <= 14 * 86400:
+                        candidates.append((50, ev_t, "INSTOCK", f"Riwayat Instock SKU <14 hari (BIN: {b_in or '-'}) [{ir['ts_str']}]"))
+
+            # 2) Kandidat MUTASI (Note BUKAN Mis/Miss Location)
+            mut_records = mutasi_ops_by_sku.get(sku) or mutasi_ops_by_sku.get(sku_norm) or []
+            for mr in mut_records:
+                m_awl = mr["bin_awal"]
+                m_tuj = mr["bin_tujuan"]
+                ev_t = mr["ts"] or min_ts
+                note_lbl = mr["note"] or "Mutasi"
+
+                if m_tuj and m_tuj == b_tujuan:
+                    candidates.append((100, ev_t, "MUTASI", f"Mutasi ({note_lbl}) tujuan sama ({m_awl or '-'} ➔ {m_tuj}) [{mr['ts_str']}]"))
+                elif (m_tuj and m_tuj == b_awal) or (m_awl and m_awl == b_tujuan):
+                    candidates.append((90, ev_t, "MUTASI", f"Mutasi ({note_lbl}) terkait BIN ({m_awl or '-'} ➔ {m_tuj or '-'}) [{mr['ts_str']}]"))
+                elif (m_awl and m_awl == b_awal) or (mr["rack_tujuan"] and mr["rack_tujuan"] in (rack_tuj, rack_awl)):
+                    candidates.append((70, ev_t, "MUTASI", f"Mutasi ({note_lbl}) di area rak sama ({m_awl or '-'} ➔ {m_tuj or '-'}) [{mr['ts_str']}]"))
+                else:
+                    if mr["ts"] is not None and (run_ts - mr["ts"]).total_seconds() <= 14 * 86400:
+                        candidates.append((50, ev_t, "MUTASI", f"Riwayat Mutasi ({note_lbl}) <14 hari ({m_awl or '-'} ➔ {m_tuj or '-'}) [{mr['ts_str']}]"))
+
+            # 3) Kandidat MISSLOC (Note MENGANDUNG Mis/Miss Location sebelumnya)
+            miss_records = mutasi_missloc_by_sku.get(sku) or mutasi_missloc_by_sku.get(sku_norm) or []
+            for lr in miss_records:
+                l_awl = lr["bin_awal"]
+                l_tuj = lr["bin_tujuan"]
+                ev_t = lr["ts"] or min_ts
+                note_lbl = lr["note"] or "Miss Location"
+
+                if b_tujuan in (l_tuj, l_awl) or b_awal in (l_tuj, l_awl):
+                    candidates.append((95, ev_t, "MISSLOC", f"Berulang dari log '{note_lbl}' ({l_awl or '-'} ➔ {l_tuj or '-'}) [{lr['ts_str']}]"))
+                else:
+                    candidates.append((60, ev_t, "MISSLOC", f"SKU pernah tercatat '{note_lbl}' ({l_awl or '-'} ➔ {l_tuj or '-'}) [{lr['ts_str']}]"))
+
+            # Pilih pemenang terbaik: prioritas skor kecocokan tertinggi, lalu kejadian paling dekat sebelum CC
+            if candidates:
+                candidates.sort(key=lambda x: (x[0], x[1]), reverse=True)
+                _, _, best_cat, best_reason = candidates[0]
+            else:
+                best_cat = "UNDEFINED"
+                best_reason = "Tidak ada jejak Instock/Mutasi sebelum waktu Cycle Count"
+
+            stats[best_cat]["qty"] += qty
+            stats[best_cat]["cases"] += 1
+
+            details.append({
+                "SKU": sku,
+                "BIN AWAL": b_awal,
+                "BIN TUJUAN": b_tujuan,
+                "QTY": qty,
+                "PENYEBAB": best_cat,
+                "KETERANGAN": best_reason
+            })
+
+        # Hitung Persentase berdasarkan QTY
+        for k in stats:
+            stats[k]["pct"] = round((stats[k]["qty"] / total_qty * 100.0), 1) if total_qty > 0 else 0.0
+
+        # Tentukan penyebab dominan
+        if total_qty > 0:
+            dom_key = max(stats.keys(), key=lambda k: (stats[k]["qty"], stats[k]["cases"]))
+            dom_pct = stats[dom_key]["pct"]
+        else:
+            dom_key = "-"
+            dom_pct = 0.0
+
+        result = {
+            "run_ts_str": run_ts_str,
+            "total_qty": total_qty,
+            "total_cases": total_cases,
+            "stats": stats,
+            "dominant_cause": dom_key,
+            "dominant_pct": dom_pct,
+            "instock_rows_checked": instock_count,
+            "mutasi_rows_checked": mutasi_count,
+            "details": details,
+            "error_msg": err_msg.strip()
+        }
+
+        self._cca_sby_root_cause_cache = result
+        return result
 # ==========================================================================
     # COMPARE RTO ALGORITHMS (PORTED FROM STREAMLIT)
     # ==========================================================================
@@ -9003,6 +9389,8 @@ class AppState:
 
         self.cca_saved_sheets_count.set(sheet_count)
         self.cca_report_ready.set(True)
+        self._cca_run_timestamp = None
+        self._cca_sby_root_cause_cache = None
         self.cca_report_status.set(f"✅ Data {step_name} siap ({sheet_count} Sheet siap dirangkum).")
 
     def update_so_master_file(self, step_name: str, sheet_count: int = 0):
