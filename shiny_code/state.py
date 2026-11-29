@@ -2611,15 +2611,17 @@ class AppState:
             return False, f"Gagal Step 6: {e}"
 
     # ==========================================================================
-    # ANALISA PENYEBAB MISS LOCATION KHUSUS SURABAYA (QUERY BY SKU + SINKRON BIN)
+    # ANALISA PENYEBAB MISS LOCATION KHUSUS SURABAYA (SKIP NOTE MISSLOC)
     # ==========================================================================
     def analyze_surabaya_missloc_root_cause(self):
         """
-        Menganalisa penyebab Miss Location khusus cabang SURABAYA secara SINKRON BIN & SKU:
-        1. jezpro_surabaya_instock_tracking (aktivitas Instock < waktu running CC)
-        2. jezpro_miss_location_logs (aktivitas Mutasi < waktu running CC, dipisah antara
-           note non-MissLocation -> MUTASI, dan note mengandung Mis/Miss Location -> MISSLOC)
-        3. Tidak ditemukan jejak pada BIN terkait di kedua tabel -> UNDEFINED
+        Menganalisa penyebab Miss Location khusus cabang SURABAYA:
+        1. jezpro_surabaya_instock_tracking (< waktu running CC) -> INSTOCK
+        2. jezpro_miss_location_logs (< waktu running CC), MELEWATI seluruh baris
+           yang note-nya mengandung Mis Location / Miss Location / Mislocation / Misslocation -> MUTASI
+        3. Tidak ada jejak Instock/Mutasi di BIN terkait:
+           - Salah letak fisik rak/area penyimpanan sejenis -> MISSLOC
+           - Melibatkan area transit/toko/lintas area tanpa log -> UNDEFINED
         """
         import re
         import pandas as pd
@@ -2689,10 +2691,6 @@ class AppState:
             return "" if s in ("NAN", "NONE", "-", "") else s
 
         def is_same_non_koli_rack(bin1, bin2):
-            """
-            Hanya true jika kedua BIN adalah rak shelving identik yang hanya berbeda
-            nomor slot terakhir (contoh: GL2-A-LOG-A1-2 vs GL2-A-LOG-A1-3).
-            """
             b1 = clean_bin(bin1)
             b2 = clean_bin(bin2)
             if not b1 or not b2 or b1 == b2:
@@ -2705,6 +2703,36 @@ class AppState:
             if len(p1) >= 4 and len(p2) >= 4 and len(p1) == len(p2):
                 return p1[:-1] == p2[:-1]
             return False
+
+        def is_pure_rack_missloc(b_awal, b_tujuan):
+            b1 = clean_bin(b_awal)
+            b2 = clean_bin(b_tujuan)
+            if not b1 or not b2:
+                return False, ""
+            non_storage_kw = (
+                "TOKO", "STAG", "INB", "OUT", "KARANTINA", "PUTAWAY",
+                "DEFECT", "REJECT", "REFUND", "EVENT", "LIVE",
+                "MARKOM", "RESELLER", "GARAGE", "PERBAIKAN", "QC"
+            )
+            if any(k in b1 for k in non_storage_kw) or any(k in b2 for k in non_storage_kw):
+                return False, ""
+
+            p1 = b1.split("-")
+            p2 = b2.split("-")
+
+            if is_same_non_koli_rack(b1, b2):
+                return True, f"Murni salah letak slot rak berdekatan ({b1} ➔ {b2})"
+
+            if len(p1) >= 3 and len(p2) >= 3 and p1[-2:] == p2[-2:]:
+                return True, f"Murni salah blok/lantai pada nomor rak sama ({b1} ➔ {b2})"
+
+            if len(p1) >= 2 and len(p2) >= 2 and p1[0] == p2[0]:
+                is_kl1 = any(k in b1 for k in ("KL", "KOLI", "CTN"))
+                is_kl2 = any(k in b2 for k in ("KL", "KOLI", "CTN"))
+                if is_kl1 == is_kl2:
+                    return True, f"Murni salah letak di area penyimpanan yang sama ({b1} ➔ {b2})"
+
+            return False, ""
 
         def extract_val(row_dict, candidates, default=""):
             lower_map = {str(k).strip().lower(): k for k in row_dict.keys()}
@@ -2759,13 +2787,13 @@ class AppState:
                 return None
 
         def is_missloc_note(note_val):
-            n = re.sub(r"\s+", " ", str(note_val or "").strip().upper())
+            n = re.sub(r"\s+", " ", str(note_val or "").strip().lower())
             if not n:
                 return False
-            keywords = ["MIS LOCATION", "MISS LOCATION", "MISLOCATION", "MISSLOCATION"]
-            if any(kw in n for kw in keywords):
+            forbidden = ("misslocation", "mislocation", "mis location", "miss location", "misloc", "missloc")
+            if any(kw in n for kw in forbidden):
                 return True
-            return bool(re.search(r"MIS+\s*LOC", n))
+            return bool(re.search(r"mis+\s*loc", n))
 
         def is_other_branch(row_dict):
             br_raw = extract_val(row_dict, ["store_name", "branch", "store", "cabang"], "")
@@ -2778,7 +2806,6 @@ class AppState:
             )
             return any(ob in br_up for ob in other_branches) and ("SURABAYA" not in br_up)
 
-        # Identifikasi kolom df_src lebih awal agar bisa ambil target SKUs
         col_awal = next((c for c in df_src.columns if "AWAL" in str(c).upper()), df_src.columns[0])
         col_tujuan = next((c for c in df_src.columns if "TUJUAN" in str(c).upper()), df_src.columns[1] if df_src.shape[1] > 1 else df_src.columns[0])
         col_sku = next((c for c in df_src.columns if "SKU" in str(c).upper()), df_src.columns[2] if df_src.shape[1] > 2 else df_src.columns[0])
@@ -2791,7 +2818,6 @@ class AppState:
         }))
 
         def fetch_rows_by_skus_or_pages(client, table_name, sku_candidates, order_candidates):
-            # 1. Probe 1 baris untuk mengetahui nama kolom asli tabel
             sample_rows = []
             try:
                 q1 = client.table(table_name).select("*")
@@ -2818,8 +2844,6 @@ class AppState:
             real_sku_col = find_col_name(sample_keys, sku_candidates)
             real_order_col = find_col_name(sample_keys, order_candidates)
 
-            # 2. Fast & Complete Path: Query langsung pakai .in_(real_sku_col, chunk)
-            #    sehingga histori lama (mis. 26-10-2026) pasti ikut tertarik!
             if real_sku_col and target_skus:
                 matched_rows = []
                 in_ok = True
@@ -2839,7 +2863,6 @@ class AppState:
                 if in_ok and matched_rows:
                     return matched_rows
 
-            # 3. Fallback Path: Paginasi memakai kolom order yang sudah terverifikasi ada
             all_rows = []
             page_size = 1000
             max_pages = 25
@@ -2872,7 +2895,6 @@ class AppState:
         # ------------------------------------------------------------------
         instock_by_sku = {}
         mutasi_ops_by_sku = {}
-        mutasi_missloc_by_sku = {}
         instock_count = 0
         mutasi_count = 0
         err_msg = ""
@@ -2898,7 +2920,6 @@ class AppState:
                             "updated_at", "waktu", "timestamp", "tanggal", "date"
                         ], None)
                         ev_ts = parse_wib_ts(raw_dt)
-                        # Hanya transaksi SEBELUM waktu running CC
                         if ev_ts is not None and ev_ts >= run_ts:
                             continue
 
@@ -2931,7 +2952,7 @@ class AppState:
                 except Exception as e_in:
                     err_msg += f"Instock log: {e_in}. "
 
-                # B. Tabel jezpro_miss_location_logs
+                # B. Tabel jezpro_miss_location_logs (LEWATI note Misslocation/Mislocation/Mis Location/Miss Location)
                 try:
                     mut_rows = fetch_rows_by_skus_or_pages(
                         client,
@@ -2942,12 +2963,19 @@ class AppState:
                     for r in mut_rows:
                         if not isinstance(r, dict) or is_other_branch(r):
                             continue
+
+                        note_raw = extract_val(r, [
+                            "note", "notes", "keterangan", "remark", "remarks", "reason", "alasan", "catatan"
+                        ], "")
+                        # WAJIB LEWATI jika note mengandung misslocation / mislocation / mis location / miss location
+                        if is_missloc_note(note_raw):
+                            continue
+
                         raw_dt = extract_val(r, [
                             "mutated_at", "mutation_at", "created_at", "updated_at",
                             "scanned_at", "waktu", "timestamp", "tgl_mutasi", "tanggal", "date"
                         ], None)
                         ev_ts = parse_wib_ts(raw_dt)
-                        # Hanya mutasi SEBELUM waktu running CC
                         if ev_ts is not None and ev_ts >= run_ts:
                             continue
 
@@ -2959,9 +2987,6 @@ class AppState:
                         b_awal_raw = extract_val(r, [
                             "bin_awal", "from_bin", "source_bin", "origin_bin", "asal_bin",
                             "old_bin", "bin_asal", "bin_from"
-                        ], "")
-                        note_raw = extract_val(r, [
-                            "note", "notes", "keterangan", "remark", "remarks", "reason", "alasan", "catatan"
                         ], "")
 
                         s_clean = clean_sku(s_raw)
@@ -2978,10 +3003,9 @@ class AppState:
                             "ts": ev_ts,
                             "ts_str": ev_ts.strftime("%d/%m %H:%M") if ev_ts is not None else "-"
                         }
-                        target_dict = mutasi_missloc_by_sku if is_missloc_note(note_raw) else mutasi_ops_by_sku
                         for key_s in {s_clean, norm_sku_key(s_clean)}:
                             if key_s:
-                                target_dict.setdefault(key_s, []).append(rec)
+                                mutasi_ops_by_sku.setdefault(key_s, []).append(rec)
                 except Exception as e_mut:
                     err_msg += f"Mutasi log: {e_mut}. "
 
@@ -2989,7 +3013,7 @@ class AppState:
             err_msg = str(e_conn)
 
         # ------------------------------------------------------------------
-        # 2. PETAKAN & KLASIFIKASIKAN SETIAP CASE MISS LOCATION (WAJIB SINKRON BIN)
+        # 2. PETAKAN & KLASIFIKASIKAN SETIAP CASE MISS LOCATION
         # ------------------------------------------------------------------
         stats = {
             "INSTOCK": {"qty": 0, "cases": 0, "pct": 0.0},
@@ -3018,7 +3042,7 @@ class AppState:
 
             candidates = []
 
-            # 1) Kandidat INSTOCK (Hanya cocok jika BIN Instock sinkron dengan b_tujuan / b_awal / slot rak sebelah)
+            # 1) Kandidat INSTOCK
             in_records = instock_by_sku.get(sku) or instock_by_sku.get(sku_norm) or []
             for ir in in_records:
                 in_tuj = ir["bin_tujuan"]
@@ -3035,7 +3059,7 @@ class AppState:
                     b_match = in_tuj if is_same_non_koli_rack(in_tuj, b_tujuan) else in_awl
                     candidates.append((70, ev_t, "INSTOCK", f"Instock di slot sebelah rak sama ({b_match} vs {b_tujuan}) [{ir['ts_str']}]"))
 
-            # 2) Kandidat MUTASI (Note BUKAN Mis/Miss Location — WAJIB sinkron BIN!)
+            # 2) Kandidat MUTASI (Note BUKAN Mis/Miss Location)
             mut_records = mutasi_ops_by_sku.get(sku) or mutasi_ops_by_sku.get(sku_norm) or []
             for mr in mut_records:
                 m_awl = mr["bin_awal"]
@@ -3054,26 +3078,19 @@ class AppState:
                 elif is_same_non_koli_rack(m_tuj, b_tujuan) or is_same_non_koli_rack(m_awl, b_tujuan):
                     candidates.append((70, ev_t, "MUTASI", f"Mutasi ({note_lbl}) di slot sebelah rak sama ({m_awl or '-'} ➔ {m_tuj or '-'}) [{mr['ts_str']}]"))
 
-            # 3) Kandidat MISSLOC (Note MENGANDUNG Mis/Miss Location — WAJIB sinkron BIN!)
-            miss_records = mutasi_missloc_by_sku.get(sku) or mutasi_missloc_by_sku.get(sku_norm) or []
-            for lr in miss_records:
-                l_awl = lr["bin_awal"]
-                l_tuj = lr["bin_tujuan"]
-                ev_t = lr["ts"] or min_ts
-                note_lbl = lr["note"] or "Miss Location"
-
-                if (l_tuj and l_tuj in (b_tujuan, b_awal)) or (l_awl and l_awl in (b_tujuan, b_awal)):
-                    candidates.append((95, ev_t, "MISSLOC", f"Berulang dari log '{note_lbl}' ({l_awl or '-'} ➔ {l_tuj or '-'}) [{lr['ts_str']}]"))
-                elif is_same_non_koli_rack(l_tuj, b_tujuan) or is_same_non_koli_rack(l_awl, b_tujuan):
-                    candidates.append((75, ev_t, "MISSLOC", f"Riwayat '{note_lbl}' di slot sebelah rak sama ({l_awl or '-'} ➔ {l_tuj or '-'}) [{lr['ts_str']}]"))
-
-            # Pilih kandidat terbaik; jika tidak ada BIN yang sinkron -> UNDEFINED
             if candidates:
                 candidates.sort(key=lambda x: (x[0], x[1]), reverse=True)
                 _, _, best_cat, best_reason = candidates[0]
             else:
-                best_cat = "UNDEFINED"
-                best_reason = "Tidak ada jejak Instock/Mutasi di BIN terkait sebelum waktu Cycle Count"
+                # 3) Jika tidak ada jejak Instock maupun Mutasi non-Missloc:
+                #    Bedakan antara salah letak rak/penyimpanan murni (MISSLOC) vs anomali lain (UNDEFINED)
+                is_pure, pure_reason = is_pure_rack_missloc(b_awal, b_tujuan)
+                if is_pure:
+                    best_cat = "MISSLOC"
+                    best_reason = pure_reason
+                else:
+                    best_cat = "UNDEFINED"
+                    best_reason = "Tidak ada jejak Instock/Mutasi di BIN terkait sebelum waktu Cycle Count"
 
             stats[best_cat]["qty"] += qty
             stats[best_cat]["cases"] += 1
