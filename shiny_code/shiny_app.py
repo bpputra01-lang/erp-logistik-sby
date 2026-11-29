@@ -18,7 +18,7 @@ from views import (
     cycle_count_analyzer_view, global_header, cross_check_real_system_view,
     balancing_stock_view, physical_inventory_list_view, validation_barcode_sku_view, percentage_display_view,excel_practice_view,
     auditor_view, memo_pengajuan_view, warehouse_activity_monitor_view, compliance_audit_view, instock_validation_view, target_progress_view, fdr_controller_view,
-    cycle_count_monitoring_view, store_leader_rto_decision_view
+    cycle_count_monitoring_view, store_leader_rto_decision_view, reloc_koli_to_koli_view
 )
 
 app_ui = ui.page_fluid(
