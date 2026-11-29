@@ -2611,7 +2611,7 @@ class AppState:
             return False, f"Gagal Step 6: {e}"
 
     # ==========================================================================
-    # ANALISA PENYEBAB MISS LOCATION KHUSUS SURABAYA (KETAT & SINKRON BIN)
+    # ANALISA PENYEBAB MISS LOCATION KHUSUS SURABAYA (QUERY BY SKU + SINKRON BIN)
     # ==========================================================================
     def analyze_surabaya_missloc_root_cause(self):
         """
@@ -2692,7 +2692,6 @@ class AppState:
             """
             Hanya true jika kedua BIN adalah rak shelving identik yang hanya berbeda
             nomor slot terakhir (contoh: GL2-A-LOG-A1-2 vs GL2-A-LOG-A1-3).
-            Koli (KL/KOLI/CTN) dan area staging/toko/out tidak dianggap satu rak.
             """
             b1 = clean_bin(bin1)
             b2 = clean_bin(bin2)
@@ -2724,15 +2723,35 @@ class AppState:
                             return v
             return default
 
+        def find_col_name(sample_keys, candidates):
+            lower_map = {str(k).strip().lower(): k for k in sample_keys}
+            for cand in candidates:
+                if cand.lower() in lower_map:
+                    return lower_map[cand.lower()]
+            for cand in candidates:
+                for k_low, orig_k in lower_map.items():
+                    if cand.lower() in k_low:
+                        return orig_k
+            return None
+
         def parse_wib_ts(raw_ts):
             if raw_ts is None or str(raw_ts).strip() in ("", "None", "nan", "NaT", "-"):
                 return None
+            s = str(raw_ts).strip()
             try:
-                dt = pd.to_datetime(raw_ts, errors="coerce")
+                if re.match(r"^\d{4}-\d{2}-\d{2}", s):
+                    dt = pd.to_datetime(s, errors="coerce")
+                else:
+                    dt = pd.to_datetime(s, dayfirst=True, errors="coerce")
+                    if pd.isna(dt):
+                        dt = pd.to_datetime(s, errors="coerce")
                 if pd.isna(dt):
                     return None
                 if dt.tzinfo is None:
-                    dt = dt.tz_localize("UTC").tz_convert("Asia/Jakarta")
+                    if re.match(r"^\d{4}-\d{2}-\d{2}", s):
+                        dt = dt.tz_localize("UTC").tz_convert("Asia/Jakarta")
+                    else:
+                        dt = dt.tz_localize("Asia/Jakarta")
                 else:
                     dt = dt.tz_convert("Asia/Jakarta")
                 return dt
@@ -2748,47 +2767,103 @@ class AppState:
                 return True
             return bool(re.search(r"MIS+\s*LOC", n))
 
-        def fetch_table_rows_safe(client, table_name, order_cols):
-            # Cari kolom order yang valid dulu
-            valid_order_col = None
-            for col_c in order_cols:
-                try:
-                    test_q = client.table(table_name).select("*").order(col_c, desc=True)
-                    if hasattr(test_q, "params"):
-                        test_q.params.append("limit=1")
-                    test_res = test_q.execute()
-                    if test_res is not None:
-                        valid_order_col = col_c
-                        break
-                except Exception:
-                    continue
+        def is_other_branch(row_dict):
+            br_raw = extract_val(row_dict, ["store_name", "branch", "store", "cabang"], "")
+            if not br_raw:
+                return False
+            br_up = str(br_raw).strip().upper()
+            other_branches = (
+                "MALANG", "MLG", "SIDOARJO", "SDA", "KEDIRI", "KDR",
+                "JEMBER", "JBR", "SEMARANG", "SMG", "JAKARTA", "JKT"
+            )
+            return any(ob in br_up for ob in other_branches) and ("SURABAYA" not in br_up)
 
-            # Tarik hingga 5.000 baris terbaru (paginasi aman jika didukung wrapper)
+        # Identifikasi kolom df_src lebih awal agar bisa ambil target SKUs
+        col_awal = next((c for c in df_src.columns if "AWAL" in str(c).upper()), df_src.columns[0])
+        col_tujuan = next((c for c in df_src.columns if "TUJUAN" in str(c).upper()), df_src.columns[1] if df_src.shape[1] > 1 else df_src.columns[0])
+        col_sku = next((c for c in df_src.columns if "SKU" in str(c).upper()), df_src.columns[2] if df_src.shape[1] > 2 else df_src.columns[0])
+        col_qty = next((c for c in df_src.columns if "QTY" in str(c).upper() or "QUANTITY" in str(c).upper()), df_src.columns[3] if df_src.shape[1] > 3 else df_src.columns[-1])
+
+        target_skus = sorted(list({
+            k for s in df_src[col_sku].tolist()
+            for k in (clean_sku(s), norm_sku_key(s))
+            if k
+        }))
+
+        def fetch_rows_by_skus_or_pages(client, table_name, sku_candidates, order_candidates):
+            # 1. Probe 1 baris untuk mengetahui nama kolom asli tabel
+            sample_rows = []
+            try:
+                q1 = client.table(table_name).select("*")
+                if hasattr(q1, "params"):
+                    q1.params.append("limit=1")
+                r1 = q1.execute()
+                if r1 and getattr(r1, "data", None):
+                    sample_rows = r1.data
+            except Exception:
+                pass
+
+            if not sample_rows:
+                try:
+                    r1 = client.table(table_name).select("*").execute()
+                    if r1 and getattr(r1, "data", None):
+                        sample_rows = r1.data
+                except Exception:
+                    return []
+
+            if not sample_rows or not isinstance(sample_rows[0], dict):
+                return []
+
+            sample_keys = list(sample_rows[0].keys())
+            real_sku_col = find_col_name(sample_keys, sku_candidates)
+            real_order_col = find_col_name(sample_keys, order_candidates)
+
+            # 2. Fast & Complete Path: Query langsung pakai .in_(real_sku_col, chunk)
+            #    sehingga histori lama (mis. 26-10-2026) pasti ikut tertarik!
+            if real_sku_col and target_skus:
+                matched_rows = []
+                in_ok = True
+                chunk_size = 50
+                for i in range(0, len(target_skus), chunk_size):
+                    chunk = target_skus[i:i + chunk_size]
+                    try:
+                        q = client.table(table_name).select("*").in_(real_sku_col, chunk)
+                        if hasattr(q, "params"):
+                            q.params.append("limit=5000")
+                        res = q.execute()
+                        if res and hasattr(res, "data") and isinstance(res.data, list):
+                            matched_rows.extend(res.data)
+                    except Exception:
+                        in_ok = False
+                        break
+                if in_ok and matched_rows:
+                    return matched_rows
+
+            # 3. Fallback Path: Paginasi memakai kolom order yang sudah terverifikasi ada
             all_rows = []
             page_size = 1000
-            max_pages = 5
+            max_pages = 25
             for page_i in range(max_pages):
                 offset = page_i * page_size
                 try:
                     q = client.table(table_name).select("*")
-                    if valid_order_col:
-                        q = q.order(valid_order_col, desc=True)
+                    if real_order_col:
+                        q = q.order(real_order_col, desc=True)
                     if hasattr(q, "params"):
                         q.params.append(f"limit={page_size}")
                         q.params.append(f"offset={offset}")
                         res = q.execute()
-                        chunk = res.data if (res and hasattr(res, "data") and res.data) else []
+                        chunk = res.data if (res and getattr(res, "data", None)) else []
                         all_rows.extend(chunk)
                         if len(chunk) < page_size:
                             break
                     else:
                         res = q.execute()
-                        all_rows = res.data if (res and hasattr(res, "data") and res.data) else []
+                        all_rows = res.data if (res and getattr(res, "data", None)) else []
                         break
                 except Exception:
                     if page_i == 0:
-                        res = client.table(table_name).select("*").execute()
-                        all_rows = res.data if (res and hasattr(res, "data") and res.data) else []
+                        return sample_rows if len(sample_rows) > 1 else []
                     break
             return all_rows
 
@@ -2809,13 +2884,14 @@ class AppState:
             else:
                 # A. Tabel jezpro_surabaya_instock_tracking
                 try:
-                    in_rows = fetch_table_rows_safe(
+                    in_rows = fetch_rows_by_skus_or_pages(
                         client,
                         "jezpro_surabaya_instock_tracking",
-                        ["instock_at", "scanned_at", "disappeared_at", "created_at", "updated_at", "id"]
+                        ["sku", "barcode_sku", "barcode", "item_code", "kode_sku"],
+                        ["instock_at", "scanned_at", "disappeared_at", "created_at", "updated_at", "tanggal", "id"]
                     )
                     for r in in_rows:
-                        if not isinstance(r, dict):
+                        if not isinstance(r, dict) or is_other_branch(r):
                             continue
                         raw_dt = extract_val(r, [
                             "instock_at", "scanned_at", "disappeared_at", "created_at",
@@ -2828,10 +2904,11 @@ class AppState:
 
                         s_raw = extract_val(r, ["sku", "barcode_sku", "barcode", "item_code", "kode_sku"], "")
                         b_tuj_raw = extract_val(r, [
-                            "bin_tujuan", "to_bin", "bin_target", "target_bin", "bin_code", "bin", "lokasi", "rak"
+                            "bin_tujuan", "to_bin", "bin_target", "target_bin", "tujuan_bin",
+                            "bin_code", "bin", "lokasi", "rak"
                         ], "")
                         b_awl_raw = extract_val(r, [
-                            "bin_awal", "from_bin", "source_bin", "bin_asal"
+                            "bin_awal", "from_bin", "source_bin", "bin_asal", "asal_bin"
                         ], "")
 
                         s_clean = clean_sku(s_raw)
@@ -2856,13 +2933,14 @@ class AppState:
 
                 # B. Tabel jezpro_miss_location_logs
                 try:
-                    mut_rows = fetch_table_rows_safe(
+                    mut_rows = fetch_rows_by_skus_or_pages(
                         client,
                         "jezpro_miss_location_logs",
-                        ["mutated_at", "mutation_at", "created_at", "updated_at", "scanned_at", "id"]
+                        ["sku", "barcode_sku", "barcode", "item_code", "kode_sku"],
+                        ["mutated_at", "mutation_at", "created_at", "updated_at", "scanned_at", "tanggal", "tgl_mutasi", "id"]
                     )
                     for r in mut_rows:
-                        if not isinstance(r, dict):
+                        if not isinstance(r, dict) or is_other_branch(r):
                             continue
                         raw_dt = extract_val(r, [
                             "mutated_at", "mutation_at", "created_at", "updated_at",
@@ -2875,11 +2953,11 @@ class AppState:
 
                         s_raw = extract_val(r, ["sku", "barcode_sku", "barcode", "item_code", "kode_sku"], "")
                         b_tujuan_raw = extract_val(r, [
-                            "bin_tujuan", "to_bin", "dest_bin", "destination_bin",
+                            "bin_tujuan", "to_bin", "dest_bin", "destination_bin", "tujuan_bin",
                             "target_bin", "bin_target", "bin_akhir", "new_bin", "bin_to", "bin"
                         ], "")
                         b_awal_raw = extract_val(r, [
-                            "bin_awal", "from_bin", "source_bin", "origin_bin",
+                            "bin_awal", "from_bin", "source_bin", "origin_bin", "asal_bin",
                             "old_bin", "bin_asal", "bin_from"
                         ], "")
                         note_raw = extract_val(r, [
@@ -2913,11 +2991,6 @@ class AppState:
         # ------------------------------------------------------------------
         # 2. PETAKAN & KLASIFIKASIKAN SETIAP CASE MISS LOCATION (WAJIB SINKRON BIN)
         # ------------------------------------------------------------------
-        col_awal = next((c for c in df_src.columns if "AWAL" in str(c).upper()), df_src.columns[0])
-        col_tujuan = next((c for c in df_src.columns if "TUJUAN" in str(c).upper()), df_src.columns[1] if df_src.shape[1] > 1 else df_src.columns[0])
-        col_sku = next((c for c in df_src.columns if "SKU" in str(c).upper()), df_src.columns[2] if df_src.shape[1] > 2 else df_src.columns[0])
-        col_qty = next((c for c in df_src.columns if "QTY" in str(c).upper() or "QUANTITY" in str(c).upper()), df_src.columns[3] if df_src.shape[1] > 3 else df_src.columns[-1])
-
         stats = {
             "INSTOCK": {"qty": 0, "cases": 0, "pct": 0.0},
             "MUTASI": {"qty": 0, "cases": 0, "pct": 0.0},
@@ -2970,7 +3043,9 @@ class AppState:
                 ev_t = mr["ts"] or min_ts
                 note_lbl = mr["note"] or "Mutasi"
 
-                if m_tuj and m_tuj == b_tujuan:
+                if m_awl and m_tuj and m_awl == b_tujuan and m_tuj == b_awal:
+                    candidates.append((100, ev_t, "MUTASI", f"Mutasi ({note_lbl}) exact berlawanan ({m_awl} ➔ {m_tuj}) [{mr['ts_str']}]"))
+                elif m_tuj and m_tuj == b_tujuan:
                     candidates.append((100, ev_t, "MUTASI", f"Mutasi ({note_lbl}) BIN Tujuan sama ({m_awl or '-'} ➔ {m_tuj}) [{mr['ts_str']}]"))
                 elif (m_tuj and m_tuj == b_awal) or (m_awl and m_awl == b_tujuan):
                     candidates.append((90, ev_t, "MUTASI", f"Mutasi ({note_lbl}) terkait BIN ({m_awl or '-'} ➔ {m_tuj or '-'}) [{mr['ts_str']}]"))
