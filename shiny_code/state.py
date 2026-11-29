@@ -148,6 +148,43 @@ class AppState:
         self._raw_df_ppa_uputaway = pd.DataFrame()
         self._raw_df_ppa_final = pd.DataFrame()
 
+        # --- RELOC KOLI TO KOLI STATE ---
+        self.rk_processed = reactive.Value(False)
+        self.rk_last_sync = reactive.Value("-")
+        self.rk_filter_branch = reactive.Value("SEMUA")
+        self.rk_filter_type = reactive.Value("SEMUA")
+
+        self.rk_total_bin = reactive.Value(0)
+        self.rk_genap_bin = reactive.Value(0)
+        self.rk_reloc_bin = reactive.Value(0)
+        self.rk_pct_genap = reactive.Value(0.0)
+        self.rk_pct_reloc = reactive.Value(0.0)
+
+        self.rk_kl1_total = reactive.Value(0)
+        self.rk_kl1_genap = reactive.Value(0)
+        self.rk_kl1_reloc = reactive.Value(0)
+        self.rk_kl2_total = reactive.Value(0)
+        self.rk_kl2_genap = reactive.Value(0)
+        self.rk_kl2_reloc = reactive.Value(0)
+        self.rk_other_bin = reactive.Value(0)
+
+        self.df_rk_reloc_headers = reactive.Value([])
+        self.df_rk_reloc_rows = reactive.Value([])
+        self.df_rk_detail_headers = reactive.Value([])
+        self.df_rk_detail_rows = reactive.Value([])
+        self.df_rk_genap_headers = reactive.Value([])
+        self.df_rk_genap_rows = reactive.Value([])
+        self.df_rk_other_headers = reactive.Value([])
+        self.df_rk_other_rows = reactive.Value([])
+
+        self._raw_df_rk_bin_base = pd.DataFrame()
+        self._raw_df_rk_item_base = pd.DataFrame()
+        self._raw_df_rk_other_base = pd.DataFrame()
+        self._raw_df_rk_reloc = pd.DataFrame()
+        self._raw_df_rk_detail = pd.DataFrame()
+        self._raw_df_rk_genap = pd.DataFrame()
+        self._raw_df_rk_other = pd.DataFrame()
+
         # --- CYCLE COUNT ANALYZER STATE ---
         self.cca_branch = reactive.Value("SURABAYA")
         self.cca_step1_done = reactive.Value(False)
@@ -10713,3 +10750,349 @@ class AppState:
             self._raw_df_rto_dec = df.copy()
             self.df_rto_dec_headers.set(df.columns.tolist() if not df.empty else [])
             self.df_rto_dec_rows.set(df.fillna("").astype(str).values.tolist() if not df.empty else [])
+
+    # ==========================================================================
+    # LOGIKA RELOC KOLI TO KOLI (DARI SUPABASE stock_live_cache)
+    # ==========================================================================
+    def load_reloc_koli_from_supabase(self):
+        """
+        1. Ambil stock_live_cache untuk JEZ SURABAYA dan ONLINE HUB SURABAYA
+        2. Cek BIN di kolom 2 (index 1) yang mengandung KL atau KOLI
+        3. KL2 wajib genap 12, KL1 wajib genap 6 (qty di kolom J / index 9)
+        4. Hitung % Genap vs % Perlu Reloc & daftar detail BIN yang perlu di-reloc
+        """
+        try:
+            import re
+            import json
+            client = get_supabase()
+            if not client:
+                return False, "Koneksi ke Supabase gagal!"
+
+            res_meta = client.table("stock_live_cache").select("id, branch, updated_at").execute()
+            meta_rows = res_meta.data if res_meta and hasattr(res_meta, "data") and res_meta.data else []
+
+            sby_ids = []
+            onl_hub_ids = []
+            for mr in meta_rows:
+                if not isinstance(mr, dict):
+                    continue
+                r_id = str(mr.get("id", "")).strip()
+                r_id_up = r_id.upper()
+                r_br_up = str(mr.get("branch", "")).strip().upper()
+
+                if ("ONLINE" in r_br_up and "SURABAYA" in r_br_up) or \
+                   ("ONLINE" in r_id_up and "SURABAYA" in r_id_up) or \
+                   ("ONL" in r_id_up and "SURABAYA" in r_id_up):
+                    onl_hub_ids.append(r_id)
+                elif r_id_up == "SURABAYA_LATEST" or (r_br_up in ["SURABAYA", "JEZ SURABAYA"]):
+                    sby_ids.append(r_id)
+
+            target_fetch_ids = list(dict.fromkeys(sby_ids + onl_hub_ids))
+            if not target_fetch_ids:
+                return False, "Data JEZ SURABAYA dan ONLINE HUB SURABAYA tidak ditemukan di stock_live_cache!"
+
+            res_live = client.table("stock_live_cache") \
+                             .select("id, branch, stock_data, updated_at") \
+                             .in_("id", target_fetch_ids) \
+                             .execute()
+
+            df_parts = []
+            latest_upd = ""
+
+            for row in (res_live.data or []):
+                r_id = str(row.get("id", "")).strip()
+                branch_label = "ONLINE HUB SURABAYA" if r_id in onl_hub_ids else "JEZ SURABAYA"
+                upd_str = str(row.get("updated_at", ""))[:19]
+                if upd_str > latest_upd:
+                    latest_upd = upd_str
+
+                raw_data = row.get("stock_data", [])
+                if isinstance(raw_data, str):
+                    try:
+                        raw_data = json.loads(raw_data)
+                    except Exception:
+                        raw_data = []
+
+                if not isinstance(raw_data, list) or len(raw_data) == 0:
+                    continue
+
+                df_part = pd.DataFrame(raw_data)
+                if df_part.empty:
+                    continue
+
+                if all(isinstance(c, int) for c in df_part.columns) and df_part.shape[1] >= 10:
+                    df_std = pd.DataFrame({
+                        "Identify": df_part.iloc[:, 0],
+                        "BIN": df_part.iloc[:, 1],
+                        "SKU": df_part.iloc[:, 2],
+                        "BRAND": df_part.iloc[:, 3],
+                        "ITEM NAME": df_part.iloc[:, 4],
+                        "VARIANT": df_part.iloc[:, 5],
+                        "SUB KATEGORI": df_part.iloc[:, 6],
+                        "Harga Beli": df_part.iloc[:, 7],
+                        "Harga Jual": df_part.iloc[:, 8],
+                        "QTY SYSTEM": df_part.iloc[:, 9]
+                    })
+                else:
+                    df_std = self._standardize_to_manual_excel_format(df_part)
+
+                if not df_std.empty:
+                    df_std["CABANG"] = branch_label
+                    df_parts.append(df_std)
+
+            if not df_parts:
+                return False, "Data stock_data untuk JEZ SURABAYA dan ONLINE HUB SURABAYA kosong!"
+
+            df_all = pd.concat(df_parts, ignore_index=True)
+
+            # Ambil kolom B (index 1 = BIN) dan kolom J (index 9 = QTY SYSTEM)
+            col_bin = df_all.columns[1]
+            col_sku = df_all.columns[2]
+            col_brand = df_all.columns[3]
+            col_item = df_all.columns[4]
+            col_var = df_all.columns[5]
+            col_sub = df_all.columns[6]
+            col_qty = df_all.columns[9]
+
+            df_clean = pd.DataFrame({
+                "CABANG": df_all["CABANG"].astype(str).str.strip().str.upper(),
+                "BIN": df_all[col_bin].fillna("").astype(str).str.strip().str.upper(),
+                "SKU": df_all[col_sku].fillna("").astype(str).str.split(".").str[0].str.strip().str.upper(),
+                "BRAND": df_all[col_brand].fillna("-").astype(str).str.strip().str.upper(),
+                "ITEM NAME": df_all[col_item].fillna("-").astype(str).str.strip(),
+                "VARIANT": df_all[col_var].fillna("-").astype(str).str.strip().str.upper(),
+                "SUB KATEGORI": df_all[col_sub].fillna("-").astype(str).str.strip().str.upper(),
+                "QTY": pd.to_numeric(df_all[col_qty], errors="coerce").fillna(0).astype(int)
+            })
+
+            # Filter BIN yang mengandung kata KL atau KOLI dan qty > 0
+            mask_koli = df_clean["BIN"].str.contains(r"KL|KOLI", na=False, regex=True)
+            df_koli = df_clean[mask_koli & (df_clean["QTY"] > 0)].copy()
+
+            if df_koli.empty:
+                self._raw_df_rk_bin_base = pd.DataFrame()
+                self._raw_df_rk_item_base = pd.DataFrame()
+                self._raw_df_rk_other_base = pd.DataFrame()
+                self.rk_last_sync.set(latest_upd or datetime.now(WIB).strftime("%Y-%m-%d %H:%M:%S"))
+                self.apply_reloc_koli_filters()
+                self.rk_processed.set(True)
+                return True, "Tidak ditemukan BIN KL/KOLI dengan stok > 0."
+
+            def classify_koli_bin(bin_name: str):
+                b = str(bin_name).strip().upper()
+                if re.search(r"(?:KL|KOLI)\s*2(?![0-9])", b):
+                    return "KL2", 12
+                elif re.search(r"(?:KL|KOLI)\s*1(?![0-9])", b):
+                    return "KL1", 6
+                return "LAINNYA", 0
+
+            cls_res = df_koli["BIN"].apply(classify_koli_bin)
+            df_koli["TIPE_CODE"] = [x[0] for x in cls_res]
+            df_koli["WAJIB GENAP"] = [x[1] for x in cls_res]
+            df_koli["TIPE KOLI"] = df_koli["TIPE_CODE"].map({
+                "KL1": "KL1 (WAJIB 6)",
+                "KL2": "KL2 (WAJIB 12)",
+                "LAINNYA": "KL/KOLI LAINNYA"
+            })
+
+            # Rekap per CABANG + BIN
+            bin_records = []
+            other_records = []
+
+            for (cab, bn), grp in df_koli.groupby(["CABANG", "BIN"], as_index=False):
+                tipe_code = grp["TIPE_CODE"].iloc[0]
+                tipe_lbl = grp["TIPE KOLI"].iloc[0]
+                target_qty = int(grp["WAJIB GENAP"].iloc[0])
+                total_qty = int(grp["QTY"].sum())
+                sku_cnt = int(grp["SKU"].nunique())
+                brands_str = ", ".join(sorted([b for b in grp["BRAND"].unique() if b not in ["", "-", "NAN"]])) or "-"
+                sku_preview = ", ".join([f"{r['SKU']} ({r['QTY']})" for _, r in grp.head(5).iterrows()])
+                if len(grp) > 5:
+                    sku_preview += f" ... (+{len(grp) - 5} SKU)"
+
+                if tipe_code in ("KL1", "KL2"):
+                    selisih = total_qty - target_qty
+                    if selisih == 0:
+                        status_txt = "✅ GENAP (SESUAI)"
+                        perlu_reloc = False
+                        ket = f"Sudah genap {target_qty} pcs"
+                    elif selisih < 0:
+                        status_txt = "🚨 PERLU RELOC (KURANG)"
+                        perlu_reloc = True
+                        ket = f"Kurang {abs(selisih)} pcs untuk genap {target_qty}"
+                    else:
+                        status_txt = "⚠️ PERLU RELOC (LEBIH)"
+                        perlu_reloc = True
+                        ket = f"Lebih {selisih} pcs dari kapasitas {target_qty}"
+
+                    bin_records.append({
+                        "CABANG": cab,
+                        "BIN": bn,
+                        "TIPE_CODE": tipe_code,
+                        "TIPE KOLI": tipe_lbl,
+                        "WAJIB GENAP": target_qty,
+                        "QTY SAAT INI": total_qty,
+                        "SELISIH": selisih,
+                        "JUMLAH SKU": sku_cnt,
+                        "BRAND": brands_str,
+                        "STATUS": status_txt,
+                        "KETERANGAN": ket,
+                        "DETAIL ISI (SKU & QTY)": sku_preview,
+                        "PERLU_RELOC": perlu_reloc
+                    })
+                else:
+                    other_records.append({
+                        "CABANG": cab,
+                        "BIN": bn,
+                        "TIPE KOLI": tipe_lbl,
+                        "QTY SAAT INI": total_qty,
+                        "JUMLAH SKU": sku_cnt,
+                        "BRAND": brands_str,
+                        "DETAIL ISI (SKU & QTY)": sku_preview
+                    })
+
+            df_bin_base = pd.DataFrame(bin_records)
+            df_other_base = pd.DataFrame(other_records)
+
+            # Detail SKU untuk BIN yang masuk kategori KL1 / KL2
+            df_items_kl12 = df_koli[df_koli["TIPE_CODE"].isin(["KL1", "KL2"])].copy()
+            if not df_bin_base.empty and not df_items_kl12.empty:
+                bin_tot_map = df_bin_base.set_index(["CABANG", "BIN"])[["QTY SAAT INI", "STATUS", "PERLU_RELOC"]].to_dict("index")
+                df_items_kl12["TOTAL QTY BIN"] = [
+                    bin_tot_map.get((c, b), {}).get("QTY SAAT INI", 0)
+                    for c, b in zip(df_items_kl12["CABANG"], df_items_kl12["BIN"])
+                ]
+                df_items_kl12["STATUS BIN"] = [
+                    bin_tot_map.get((c, b), {}).get("STATUS", "-")
+                    for c, b in zip(df_items_kl12["CABANG"], df_items_kl12["BIN"])
+                ]
+                df_items_kl12["PERLU_RELOC"] = [
+                    bin_tot_map.get((c, b), {}).get("PERLU_RELOC", False)
+                    for c, b in zip(df_items_kl12["CABANG"], df_items_kl12["BIN"])
+                ]
+
+            self._raw_df_rk_bin_base = df_bin_base
+            self._raw_df_rk_item_base = df_items_kl12
+            self._raw_df_rk_other_base = df_other_base
+            self.rk_last_sync.set(latest_upd or datetime.now(WIB).strftime("%Y-%m-%d %H:%M:%S"))
+
+            self.apply_reloc_koli_filters()
+            self.rk_processed.set(True)
+
+            tot_b = self.rk_total_bin()
+            rel_b = self.rk_reloc_bin()
+            return True, f"Sinkronisasi Reloc Koli berhasil! ({tot_b:,} BIN KL1/KL2 dicek, {rel_b:,} BIN perlu reloc)"
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            return False, f"Gagal memproses Reloc Koli: {str(e)}"
+
+    def apply_reloc_koli_filters(self, branch_filter=None, type_filter=None):
+        """Menerapkan filter Cabang & Tipe Koli serta menghitung persentase Genap vs Perlu Reloc"""
+        if branch_filter is not None:
+            self.rk_filter_branch.set(branch_filter)
+        if type_filter is not None:
+            self.rk_filter_type.set(type_filter)
+
+        f_br = self.rk_filter_branch()
+        f_tp = self.rk_filter_type()
+
+        df_bin = self._raw_df_rk_bin_base.copy()
+        df_item = self._raw_df_rk_item_base.copy()
+        df_other = self._raw_df_rk_other_base.copy()
+
+        if not df_bin.empty:
+            if f_br != "SEMUA":
+                df_bin = df_bin[df_bin["CABANG"] == f_br].copy()
+            if f_tp != "SEMUA":
+                df_bin = df_bin[df_bin["TIPE_CODE"] == f_tp].copy()
+
+        if not df_item.empty:
+            if f_br != "SEMUA":
+                df_item = df_item[df_item["CABANG"] == f_br].copy()
+            if f_tp != "SEMUA":
+                df_item = df_item[df_item["TIPE_CODE"] == f_tp].copy()
+
+        if not df_other.empty and f_br != "SEMUA":
+            df_other = df_other[df_other["CABANG"] == f_br].copy()
+
+        # Hitung Metrik & Persentase
+        if not df_bin.empty:
+            tot_bin = len(df_bin)
+            reloc_cnt = int(df_bin["PERLU_RELOC"].sum())
+            genap_cnt = tot_bin - reloc_cnt
+            pct_genap = round((genap_cnt / tot_bin * 100.0), 1) if tot_bin > 0 else 0.0
+            pct_reloc = round((reloc_cnt / tot_bin * 100.0), 1) if tot_bin > 0 else 0.0
+
+            df_kl1 = df_bin[df_bin["TIPE_CODE"] == "KL1"]
+            df_kl2 = df_bin[df_bin["TIPE_CODE"] == "KL2"]
+
+            kl1_tot = len(df_kl1)
+            kl1_rel = int(df_kl1["PERLU_RELOC"].sum()) if kl1_tot > 0 else 0
+            kl1_gen = kl1_tot - kl1_rel
+
+            kl2_tot = len(df_kl2)
+            kl2_rel = int(df_kl2["PERLU_RELOC"].sum()) if kl2_tot > 0 else 0
+            kl2_gen = kl2_tot - kl2_rel
+        else:
+            tot_bin = genap_cnt = reloc_cnt = 0
+            pct_genap = pct_reloc = 0.0
+            kl1_tot = kl1_gen = kl1_rel = 0
+            kl2_tot = kl2_gen = kl2_rel = 0
+
+        self.rk_total_bin.set(tot_bin)
+        self.rk_genap_bin.set(genap_cnt)
+        self.rk_reloc_bin.set(reloc_cnt)
+        self.rk_pct_genap.set(pct_genap)
+        self.rk_pct_reloc.set(pct_reloc)
+        self.rk_kl1_total.set(kl1_tot)
+        self.rk_kl1_genap.set(kl1_gen)
+        self.rk_kl1_reloc.set(kl1_rel)
+        self.rk_kl2_total.set(kl2_tot)
+        self.rk_kl2_genap.set(kl2_gen)
+        self.rk_kl2_reloc.set(kl2_rel)
+        self.rk_other_bin.set(len(df_other) if not df_other.empty else 0)
+
+        bin_cols_disp = [
+            "CABANG", "BIN", "TIPE KOLI", "WAJIB GENAP", "QTY SAAT INI",
+            "SELISIH", "JUMLAH SKU", "BRAND", "STATUS", "KETERANGAN", "DETAIL ISI (SKU & QTY)"
+        ]
+        item_cols_disp = [
+            "CABANG", "BIN", "TIPE KOLI", "SKU", "BRAND", "ITEM NAME",
+            "VARIANT", "SUB KATEGORI", "QTY", "TOTAL QTY BIN", "WAJIB GENAP", "STATUS BIN"
+        ]
+
+        if not df_bin.empty:
+            df_reloc = df_bin[df_bin["PERLU_RELOC"]].sort_values(
+                by=["CABANG", "TIPE KOLI", "QTY SAAT INI", "BIN"], ascending=[True, True, True, True]
+            )[bin_cols_disp].reset_index(drop=True)
+            df_genap = df_bin[~df_bin["PERLU_RELOC"]].sort_values(
+                by=["CABANG", "TIPE KOLI", "BIN"]
+            )[bin_cols_disp].reset_index(drop=True)
+        else:
+            df_reloc = pd.DataFrame(columns=bin_cols_disp)
+            df_genap = pd.DataFrame(columns=bin_cols_disp)
+
+        if not df_item.empty:
+            df_detail = df_item[df_item["PERLU_RELOC"]].sort_values(
+                by=["CABANG", "BIN", "SKU"]
+            )[item_cols_disp].reset_index(drop=True)
+        else:
+            df_detail = pd.DataFrame(columns=item_cols_disp)
+
+        self._raw_df_rk_reloc = df_reloc
+        self._raw_df_rk_detail = df_detail
+        self._raw_df_rk_genap = df_genap
+        self._raw_df_rk_other = df_other
+
+        self.df_rk_reloc_headers.set(df_reloc.columns.tolist())
+        self.df_rk_reloc_rows.set(df_reloc.fillna("").astype(str).values.tolist() if not df_reloc.empty else [])
+
+        self.df_rk_detail_headers.set(df_detail.columns.tolist())
+        self.df_rk_detail_rows.set(df_detail.fillna("").astype(str).values.tolist() if not df_detail.empty else [])
+
+        self.df_rk_genap_headers.set(df_genap.columns.tolist())
+        self.df_rk_genap_rows.set(df_genap.fillna("").astype(str).values.tolist() if not df_genap.empty else [])
+
+        self.df_rk_other_headers.set(df_other.columns.tolist() if not df_other.empty else ["CABANG", "BIN", "TIPE KOLI", "QTY SAAT INI", "JUMLAH SKU", "BRAND", "DETAIL ISI (SKU & QTY)"])
+        self.df_rk_other_rows.set(df_other.fillna("").astype(str).values.tolist() if not df_other.empty else [])

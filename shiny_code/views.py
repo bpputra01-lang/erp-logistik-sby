@@ -3919,6 +3919,66 @@ def store_leader_rto_decision_view(state: AppState):
         style="width: 100%; padding: 1rem;"
     )
 
+# ==============================================================================
+# VIEW: RELOC KOLI TO KOLI (JEZ SURABAYA & ONLINE HUB SURABAYA)
+# ==============================================================================
+def reloc_koli_to_koli_view(state: AppState):
+    cur_branch = state.rk_filter_branch()
+    cur_type = state.rk_filter_type()
+
+    top_bar = ui.div(
+        ui.div(
+            ui.div(
+                ui.h4("📦 Reloc Koli to Koli Analyzer", style="font-size: 16px; font-weight: 800; color: #1A202C; margin: 0 0 4px 0;"),
+                ui.p(
+                    "Sumber Data: Supabase stock_live_cache (JEZ SURABAYA & ONLINE HUB SURABAYA). "
+                    "Validasi BIN KL1 (Wajib Genap 6) & KL2 (Wajib Genap 12).",
+                    style="color: #718096; font-size: 12.5px; margin: 0;"
+                ),
+            ),
+            ui.tags.button(
+                ui.tags.span(ui.tags.i(class_="fa-solid fa-cloud-arrow-down", style="margin-right: 6px; font-size: 14px;"), "SYNC DATA SUPABASE"),
+                onclick="window.showGlobalSpinner(); Shiny.setInputValue('btn_sync_reloc_koli', Math.random(), {priority: 'event'});",
+                style="background: linear-gradient(135deg, #10B981 0%, #059669 100%); color: white; font-weight: 800; border: none; padding: 10px 18px; border-radius: 8px; cursor: pointer; font-size: 13px; box-shadow: 0 4px 12px rgba(16, 185, 129, 0.3);"
+            ),
+            style="display: flex; justify-content: space-between; align-items: center; width: 100%; flex-wrap: wrap; gap: 10px; margin-bottom: 1rem;"
+        ),
+        ui.div(
+            ui.div(
+                ui.span("🏢 Filter Cabang:", style="font-size: 11px; font-weight: 800; color: #4A5568; margin-bottom: 3px; display: block;"),
+                ui.tags.select(
+                    ui.tags.option("SEMUA (JEZ SBY + ONLINE HUB SBY)", value="SEMUA", selected=(cur_branch == "SEMUA")),
+                    ui.tags.option("JEZ SURABAYA", value="JEZ SURABAYA", selected=(cur_branch == "JEZ SURABAYA")),
+                    ui.tags.option("ONLINE HUB SURABAYA", value="ONLINE HUB SURABAYA", selected=(cur_branch == "ONLINE HUB SURABAYA")),
+                    id="rk_filter_branch_select",
+                    onchange="Shiny.setInputValue('change_rk_branch', this.value, {priority: 'event'})",
+                    style="padding: 8px 12px; border-radius: 8px; border: 1.5px solid #CBD5E0; font-weight: 700; font-size: 12.5px; background: white; cursor: pointer; min-width: 240px;"
+                ),
+                style="flex: 1; min-width: 220px;"
+            ),
+            ui.div(
+                ui.span("📦 Filter Tipe Koli:", style="font-size: 11px; font-weight: 800; color: #4A5568; margin-bottom: 3px; display: block;"),
+                ui.tags.select(
+                    ui.tags.option("SEMUA TIPE (KL1 & KL2)", value="SEMUA", selected=(cur_type == "SEMUA")),
+                    ui.tags.option("KL1 (Wajib Genap 6)", value="KL1", selected=(cur_type == "KL1")),
+                    ui.tags.option("KL2 (Wajib Genap 12)", value="KL2", selected=(cur_type == "KL2")),
+                    id="rk_filter_type_select",
+                    onchange="Shiny.setInputValue('change_rk_type', this.value, {priority: 'event'})",
+                    style="padding: 8px 12px; border-radius: 8px; border: 1.5px solid #CBD5E0; font-weight: 700; font-size: 12.5px; background: white; cursor: pointer; min-width: 220px;"
+                ),
+                style="flex: 1; min-width: 220px;"
+            ),
+            style="display: flex; gap: 1rem; flex-wrap: wrap; width: 100%;"
+        ),
+        style="background: white; padding: 1.5rem; border-radius: 12px; border: 1px solid #E2E8F0; margin-bottom: 1.25rem; box-shadow: 0 2px 8px rgba(0,0,0,0.02);"
+    )
+
+    return ui.div(
+        top_bar,
+        ui.output_ui("reloc_koli_results_container"),
+        style="width: 100%; padding: 1rem;"
+    )
+
 def menu_item(label: str, target_menu: str, current_menu: str):
     import re
     is_active = (current_menu == target_menu)

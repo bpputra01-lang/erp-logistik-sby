@@ -662,6 +662,33 @@ def server(input: Inputs, output: Outputs, session: Session):
                 )
             )
 
+
+        elif cur == "Reloc Koli to Koli":
+            guide_body = ui.div(
+                ui.tags.details(
+                    ui.tags.summary("📋 Sumber Data & Kriteria Koli"),
+                    ui.div(
+                        ui.tags.ul(
+                            ui.tags.li(ui.strong("Sumber Data:"), " Ditarik langsung dari Supabase tabel ", ui.code("stock_live_cache"), " untuk ", ui.strong("JEZ SURABAYA"), " dan ", ui.strong("ONLINE HUB SURABAYA"), "."),
+                            ui.tags.li(ui.strong("Filter BIN (Kolom B):"), " Hanya memproses BIN yang mengandung kata ", ui.code("KL"), " atau ", ui.code("KOLI"), " dengan stok > 0."),
+                            ui.tags.li(ui.strong("Aturan KL1:"), " BIN mengandung ", ui.code("KL1"), " total qty di dalamnya wajib ", ui.strong("Genap 6 pcs"), "."),
+                            ui.tags.li(ui.strong("Aturan KL2:"), " BIN mengandung ", ui.code("KL2"), " total qty di dalamnya wajib ", ui.strong("Genap 12 pcs"), ".")
+                        ),
+                        class_="accordion-content"
+                    ), open=True
+                ),
+                ui.tags.details(
+                    ui.tags.summary("💡 Output & Persentase Reloc"),
+                    ui.div(
+                        ui.tags.ul(
+                            ui.tags.li(ui.strong("% Genap vs % Perlu Reloc:"), " Menghitung proporsi BIN yang sudah genap (6/12) dibanding BIN yang belum genap."),
+                            ui.tags.li(ui.strong("Detail BIN Perlu Reloc:"), " Menampilkan seluruh BIN yang tidak genap beserta kekurangan/kelebihannya dan rincian SKU di dalamnya.")
+                        ),
+                        class_="accordion-content"
+                    ), open=True
+                )
+            )
+
 # 8. PANDUAN: CROSS CHECK REAL & SYSTEM
         elif cur in ["Cross Check Real & System", "Match Real & System"]:
             guide_body = ui.div(
@@ -1219,7 +1246,7 @@ def server(input: Inputs, output: Outputs, session: Session):
         elif content_type in ["cycle_count_monitoring", "cycle-count-monitoring"]:
             from views import cycle_count_monitoring_view
             return cycle_count_monitoring_view(state)
-        
+        elif content_type == "reloc_koli_to_koli": return reloc_koli_to_koli_view(state)       
         elif content_type in ["store_leader_rto_decision", "Store Leader RTO Decission"]:
             from views import store_leader_rto_decision_view
             return store_leader_rto_decision_view(state)
@@ -7962,6 +7989,150 @@ def server(input: Inputs, output: Outputs, session: Session):
                 if subs != curr_subs or tocs != curr_tocs:
                     state.apply_rto_dec_combined_filter(subs, tocs)
                     
+
+    # ==========================================================================
+    # RELOC KOLI TO KOLI CONTROLLER (SUPABASE stock_live_cache)
+    # ==========================================================================
+    @reactive.Effect
+    def _auto_load_reloc_koli_on_menu():
+        if state.main_menu() in ["Reloc Koli to Koli", "reloc-koli-to-koli", "reloc_koli_to_koli"]:
+            if not state.rk_processed():
+                state.load_reloc_koli_from_supabase()
+
+    @reactive.Effect
+    @reactive.event(input.btn_sync_reloc_koli)
+    def _on_sync_reloc_koli():
+        succ, msg = state.load_reloc_koli_from_supabase()
+        ui.insert_ui(ui.tags.script("if (window.hideGlobalSpinner) window.hideGlobalSpinner();"), selector="head", where="beforeEnd")
+        if succ:
+            state.show_success_modal.set(True)
+            ui.notification_show(f"✅ {msg}", type="message", duration=4)
+        else:
+            state.error_modal_message.set(msg)
+            state.show_error_modal.set(True)
+
+    @reactive.Effect
+    @reactive.event(input.change_rk_branch)
+    def _on_change_rk_branch():
+        state.apply_reloc_koli_filters(branch_filter=input.change_rk_branch())
+
+    @reactive.Effect
+    @reactive.event(input.change_rk_type)
+    def _on_change_rk_type():
+        state.apply_reloc_koli_filters(type_filter=input.change_rk_type())
+
+    @render.ui
+    def reloc_koli_results_container():
+        if not state.rk_processed():
+            return ui.div()
+
+        tot_bin = state.rk_total_bin()
+        genap_bin = state.rk_genap_bin()
+        reloc_bin = state.rk_reloc_bin()
+        pct_genap = state.rk_pct_genap()
+        pct_reloc = state.rk_pct_reloc()
+
+        kl1_tot = state.rk_kl1_total()
+        kl1_gen = state.rk_kl1_genap()
+        kl1_rel = state.rk_kl1_reloc()
+        kl1_pct_ok = round((kl1_gen / kl1_tot * 100.0), 1) if kl1_tot > 0 else 0.0
+
+        kl2_tot = state.rk_kl2_total()
+        kl2_gen = state.rk_kl2_genap()
+        kl2_rel = state.rk_kl2_reloc()
+        kl2_pct_ok = round((kl2_gen / kl2_tot * 100.0), 1) if kl2_tot > 0 else 0.0
+
+        other_cnt = state.rk_other_bin()
+
+        # Progress bar proporsi Genap vs Perlu Reloc
+        proportion_bar = ui.div(
+            ui.div(
+                ui.span(f"Proporsi Kepatuhan Isi Koli (Last Sync: {state.rk_last_sync()})", style="font-size: 12.5px; font-weight: 800; color: #1A202C;"),
+                ui.span(f"Genap: {pct_genap:.1f}%  |  Perlu Reloc: {pct_reloc:.1f}%", style="font-size: 12px; font-weight: 800; color: #4A5568;"),
+                style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; flex-wrap: wrap; gap: 6px;"
+            ),
+            ui.div(
+                ui.div(
+                    style=f"width: {pct_genap:.1f}%; height: 16px; background: #10B981; transition: width 0.4s ease;" if pct_genap > 0 else "display: none;",
+                    title=f"Sudah Genap: {pct_genap:.1f}%"
+                ),
+                ui.div(
+                    style=f"width: {pct_reloc:.1f}%; height: 16px; background: #E53E3E; transition: width 0.4s ease;" if pct_reloc > 0 else "display: none;",
+                    title=f"Perlu Reloc: {pct_reloc:.1f}%"
+                ),
+                style="display: flex; width: 100%; background: #E2E8F0; border-radius: 8px; overflow: hidden; height: 16px;"
+            ),
+            style="background: #F8FAFC; border: 1px solid #CBD5E0; padding: 1rem 1.25rem; border-radius: 10px; margin-bottom: 1.25rem;"
+        )
+
+        # Breakdown KPI Cards
+        kpi_row1 = ui.div(
+            dark_metric_box("📦 TOTAL BIN KOLI (KL1 & KL2)", f"{tot_bin:,} BIN", "#3182CE"),
+            dark_metric_box("✅ BIN SUDAH GENAP", f"{genap_bin:,} BIN ({pct_genap:.1f}%)", "#10B981"),
+            dark_metric_box("🚨 BIN PERLU RELOC", f"{reloc_bin:,} BIN ({pct_reloc:.1f}%)", "#E53E3E"),
+            dark_metric_box("📦 KL1 (WAJIB GENAP 6)", f"{kl1_gen:,}/{kl1_tot:,} ({kl1_pct_ok:.1f}%)", "#C5A059"),
+            dark_metric_box("📦 KL2 (WAJIB GENAP 12)", f"{kl2_gen:,}/{kl2_tot:,} ({kl2_pct_ok:.1f}%)", "#805AD5"),
+            style="display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 1rem; width: 100%; margin-bottom: 1.25rem;"
+        )
+
+        sub_info_kl = ui.div(
+            ui.span(f"• KL1 Perlu Reloc: {kl1_rel:,} BIN   |   • KL2 Perlu Reloc: {kl2_rel:,} BIN   |   • BIN KL/KOLI Lainnya (Non KL1/KL2): {other_cnt:,} BIN", style="font-size: 12px; font-weight: 700; color: #4A5568;"),
+            ui.download_button(
+                "btn_dl_reloc_koli",
+                ui.tags.span(ui.tags.i(class_="fa-solid fa-file-excel", style="margin-right: 6px;"), "DOWNLOAD REPORT RELOC KOLI (.XLSX)"),
+                style="background: linear-gradient(135deg, #10B981 0%, #059669 100%); color: white; font-weight: 800; border-radius: 6px; border: none; padding: 8px 16px; cursor: pointer; font-size: 12px; box-shadow: 0 2px 6px rgba(16,185,129,0.3);"
+            ),
+            style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem; flex-wrap: wrap; gap: 10px;"
+        )
+
+        return ui.div(
+            kpi_row1,
+            proportion_bar,
+            sub_info_kl,
+            ui.navset_card_tab(
+                ui.nav_panel(
+                    f"🚨 BIN PERLU RELOC ({reloc_bin})",
+                    ui.div(
+                        render_clean_table(state.df_rk_reloc_headers(), state.df_rk_reloc_rows(), "tbl_rk_reloc"),
+                        style="padding: 0.75rem 0;"
+                    )
+                ),
+                ui.nav_panel(
+                    f"📦 DETAIL SKU DALAM BIN RELOC ({len(state.df_rk_detail_rows())})",
+                    ui.div(
+                        render_clean_table(state.df_rk_detail_headers(), state.df_rk_detail_rows(), "tbl_rk_detail"),
+                        style="padding: 0.75rem 0;"
+                    )
+                ),
+                ui.nav_panel(
+                    f"✅ BIN SUDAH GENAP ({genap_bin})",
+                    ui.div(
+                        render_clean_table(state.df_rk_genap_headers(), state.df_rk_genap_rows(), "tbl_rk_genap"),
+                        style="padding: 0.75rem 0;"
+                    )
+                ),
+                ui.nav_panel(
+                    f"ℹ️ KL / KOLI LAINNYA ({other_cnt})",
+                    ui.div(
+                        render_clean_table(state.df_rk_other_headers(), state.df_rk_other_rows(), "tbl_rk_other"),
+                        style="padding: 0.75rem 0;"
+                    )
+                )
+            ),
+            style="width: 100%; background: white; padding: 1.5rem; border-radius: 12px; border: 1px solid #E2E8F0;"
+        )
+
+    @render.download(
+        filename=lambda: f"RELOC_KOLI_TO_KOLI_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx"
+    )
+    def btn_dl_reloc_koli():
+        sheets_list = [
+            ("1_BIN_PERLU_RELOC", getattr(state, "_raw_df_rk_reloc", pd.DataFrame())),
+            ("2_DETAIL_SKU_RELOC", getattr(state, "_raw_df_rk_detail", pd.DataFrame())),
+            ("3_BIN_SUDAH_GENAP", getattr(state, "_raw_df_rk_genap", pd.DataFrame())),
+            ("4_KL_KOLI_LAINNYA", getattr(state, "_raw_df_rk_other", pd.DataFrame())),
+        ]
+        yield build_full_report_bytes(sheets_list)
 from pathlib import Path
 
 app = App(app_ui, server)
