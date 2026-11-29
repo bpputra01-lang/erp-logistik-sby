@@ -367,6 +367,8 @@ class AppState:
         self.cca_report_status = reactive.Value("Belum ada step yang dijalankan.")
         self.cca_report_ready = reactive.Value(False)
         self.cca_saved_sheets_count = reactive.Value(0)
+        self._cca_run_timestamp = None
+        self._cca_sby_root_cause_cache = None
 
         self.so_report_path = tempfile.mktemp(prefix="master_so_", suffix=".xlsx")
         self.so_report_status = reactive.Value("Belum ada step yang dijalankan.")
@@ -420,6 +422,7 @@ class AppState:
         self.ccm_blank_bins_list = reactive.Value([])
         self.ccm_total_stock_val = reactive.Value(0)
         self.ccm_sales_period_label = reactive.Value("")
+        
 
        # --- JUSTIFICATION SO STATE ---
         self.jso_mode = reactive.Value("")  # "JUSTIFIKASI REVERSAL" atau "JUSTIFIKASI NON REVERSAL"
@@ -2079,8 +2082,8 @@ class AppState:
     # ==========================================================================
     def run_cca_step2(self, f_bin_cov, selected_bin_cov):
         try:
-            if not self.cca_step1_done():
             self._cca_sby_root_cause_cache = None
+            if not self.cca_step1_done():
                 return False, "Jalankan Step 1 terlebih dahulu!"
 
             df_cov_raw = load_data_from_info(f_bin_cov)
@@ -9389,8 +9392,6 @@ class AppState:
 
         self.cca_saved_sheets_count.set(sheet_count)
         self.cca_report_ready.set(True)
-        self._cca_run_timestamp = None
-        self._cca_sby_root_cause_cache = None
         self.cca_report_status.set(f"✅ Data {step_name} siap ({sheet_count} Sheet siap dirangkum).")
 
     def update_so_master_file(self, step_name: str, sheet_count: int = 0):
