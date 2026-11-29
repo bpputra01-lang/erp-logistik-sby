@@ -3319,7 +3319,6 @@ def render_executive_overview_modal(title_menu: str, branch: str, metrics: dict)
         rc_stats = sby_rc.get("stats", {})
         s_in = rc_stats.get("INSTOCK", {"qty": 0, "cases": 0, "pct": 0.0})
         s_mut = rc_stats.get("MUTASI", {"qty": 0, "cases": 0, "pct": 0.0})
-        s_mis = rc_stats.get("MISSLOC", {"qty": 0, "cases": 0, "pct": 0.0})
         s_und = rc_stats.get("UNDEFINED", {"qty": 0, "cases": 0, "pct": 0.0})
 
         dom_cause = sby_rc.get("dominant_cause", "-")
@@ -3330,8 +3329,7 @@ def render_executive_overview_modal(title_menu: str, branch: str, metrics: dict)
 
         label_map = {
             "INSTOCK": "Aktivitas Instock",
-            "MUTASI": "Aktivitas Mutasi (Non-Missloc)",
-            "MISSLOC": "Riwayat Missloc Sebelumnya",
+            "MUTASI": "Aktivitas Mutasi",
             "UNDEFINED": "Undefined (Tanpa Jejak Log)"
         }
         dom_text = label_map.get(dom_cause, dom_cause)
@@ -3348,16 +3346,15 @@ def render_executive_overview_modal(title_menu: str, branch: str, metrics: dict)
                 style=f"background: #1A1D24; padding: 0.95rem 1.1rem; border-radius: 10px; border: 1px solid #2D3748; border-left: 4px solid {color};"
             )
 
-        # Tabel rincian item dalam <details> agar tetap ringkas
         detail_rows_ui = []
         for idx_d, d in enumerate(rc_details[:200], start=1):
             p_cat = d.get("PENYEBAB", "UNDEFINED")
-            c_badge = "#38BDF8" if p_cat == "INSTOCK" else ("#A855F7" if p_cat == "MUTASI" else ("#F59E0B" if p_cat == "MISSLOC" else "#94A3B8"))
+            c_badge = "#38BDF8" if p_cat == "INSTOCK" else ("#A855F7" if p_cat == "MUTASI" else "#94A3B8")
             detail_rows_ui.append(ui.tags.tr(
                 ui.tags.td(str(idx_d), style="text-align: center; color: #CBD5E0;"),
                 ui.tags.td(str(d.get("SKU", "-")), style="font-weight: 700; color: #FFFFFF;"),
-                ui.tags.td(str(d.get("BIN AWAL", "-")), style="color: #A0AEC0;"),
-                ui.tags.td(str(d.get("BIN TUJUAN", "-")), style="font-weight: 700; color: #38BDF8;"),
+                ui.tags.td(str(d.get("BIN AWAL", "-")), style="font-weight: 700; color: #38BDF8;"),
+                ui.tags.td(str(d.get("BIN TUJUAN", "-")), style="color: #A0AEC0;"),
                 ui.tags.td(str(d.get("QTY", 0)), style="text-align: right; font-weight: 800; color: #FFFFFF;"),
                 ui.tags.td(
                     ui.span(p_cat, style=f"background: {c_badge}22; color: {c_badge}; border: 1px solid {c_badge}55; padding: 2px 7px; border-radius: 4px; font-size: 10.5px; font-weight: 800;"),
@@ -3376,7 +3373,7 @@ def render_executive_overview_modal(title_menu: str, branch: str, metrics: dict)
                     ui.tags.thead(ui.tags.tr(
                         ui.tags.th("NO", style="background: #111318; color: #A0AEC0; padding: 6px 8px; font-size: 11px; text-align: center;"),
                         ui.tags.th("SKU", style="background: #111318; color: #A0AEC0; padding: 6px 8px; font-size: 11px;"),
-                        ui.tags.th("BIN AWAL", style="background: #111318; color: #A0AEC0; padding: 6px 8px; font-size: 11px;"),
+                        ui.tags.th("BIN AWAL (ACUAN)", style="background: #111318; color: #A0AEC0; padding: 6px 8px; font-size: 11px;"),
                         ui.tags.th("BIN TUJUAN", style="background: #111318; color: #A0AEC0; padding: 6px 8px; font-size: 11px;"),
                         ui.tags.th("QTY", style="background: #111318; color: #A0AEC0; padding: 6px 8px; font-size: 11px; text-align: right;"),
                         ui.tags.th("PENYEBAB", style="background: #111318; color: #A0AEC0; padding: 6px 8px; font-size: 11px; text-align: center;"),
@@ -3418,23 +3415,21 @@ def render_executive_overview_modal(title_menu: str, branch: str, metrics: dict)
                 style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px;"
             ),
             ui.p(
-                f"Cross-check otomatis SKU & BIN Tujuan Miss Location ke tabel Instock ({sby_rc.get('instock_rows_checked', 0):,} log) "
-                f"dan Mutasi ({sby_rc.get('mutasi_rows_checked', 0):,} log) sebelum waktu running Cycle Count.",
+                f"Acuan BIN Awal Miss Location dicek terlebih dahulu ke Instock ({sby_rc.get('instock_rows_checked', 0):,} log) "
+                f"lalu ke BIN Tujuan Mutasi non-Misslocation ({sby_rc.get('mutasi_rows_checked', 0):,} log) sebelum waktu running Cycle Count.",
                 style="color: #A0AEC0; font-size: 11.5px; margin: 0 0 12px 0;"
             ),
-            # 4 Kartu Persentase Penyebab
+            # 3 Kartu Persentase Penyebab (INSTOCK, MUTASI, UNDEFINED)
             ui.div(
                 rc_card("KARENA INSTOCK", "fa-solid fa-dolly", s_in["pct"], s_in["qty"], s_in["cases"], "#38BDF8"),
                 rc_card("KARENA MUTASI", "fa-solid fa-right-left", s_mut["pct"], s_mut["qty"], s_mut["cases"], "#A855F7"),
-                rc_card("KARENA MISSLOC", "fa-solid fa-location-crosshairs", s_mis["pct"], s_mis["qty"], s_mis["cases"], "#F59E0B"),
                 rc_card("UNDEFINED", "fa-solid fa-circle-question", s_und["pct"], s_und["qty"], s_und["cases"], "#94A3B8"),
-                style="display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 0.85rem; width: 100%; margin-bottom: 12px;"
+                style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0.85rem; width: 100%; margin-bottom: 12px;"
             ),
-            # Bar Proporsi 4 Segmen
+            # Bar Proporsi 3 Segmen
             ui.div(
                 ui.div(style=f"width: {s_in['pct']:.1f}%; height: 14px; background: #38BDF8; transition: width 0.5s;" if s_in['pct'] > 0 else "display: none;", title=f"Instock: {s_in['pct']:.1f}%"),
                 ui.div(style=f"width: {s_mut['pct']:.1f}%; height: 14px; background: #A855F7; transition: width 0.5s;" if s_mut['pct'] > 0 else "display: none;", title=f"Mutasi: {s_mut['pct']:.1f}%"),
-                ui.div(style=f"width: {s_mis['pct']:.1f}%; height: 14px; background: #F59E0B; transition: width 0.5s;" if s_mis['pct'] > 0 else "display: none;", title=f"Missloc: {s_mis['pct']:.1f}%"),
                 ui.div(style=f"width: {s_und['pct']:.1f}%; height: 14px; background: #94A3B8; transition: width 0.5s;" if s_und['pct'] > 0 else "display: none;", title=f"Undefined: {s_und['pct']:.1f}%"),
                 style="display: flex; width: 100%; background: #2D3748; border-radius: 6px; overflow: hidden; height: 14px;"
             ),
