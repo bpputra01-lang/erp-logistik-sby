@@ -53,7 +53,6 @@ def safe_int(val, default=0):
         elif "," in s:
             s = s.replace(",", ".")
         elif s.count(".") >= 1:
-            # Handle format ribuan Indonesia misal 150.000
             parts = s.split(".")
             if all(len(p) == 3 for p in parts[1:]):
                 s = "".join(parts)
@@ -145,7 +144,6 @@ def extract_po_approval_date(row):
                 return val
         return ""
 
-    # Fallback: kolom stock_in_at atau tanggal di dalam status_approval
     val_stock_in = strip_html(row.get("stock_in_at")).strip()
     if val_stock_in and val_stock_in.lower() not in ["-", "null", "none", "nan", "0000-00-00", "0000-00-00 00:00:00"]:
         return val_stock_in
@@ -413,33 +411,43 @@ def run_po_approval_scraper(session):
 
 
 # ==============================================================================
-# MAIN LOOP (KHUSUS JALAN PUKUL 22:30 WIB SAJA)
+# MAIN LOOP: SCRAPING AWAL LANGSUNG JALAN, SELANJUTNYA TIAP PUKUL 22:30 WIB
 # ==============================================================================
 if __name__ == "__main__":
     print("=" * 75)
-    print("🚀 STANDALONE SCRAPER: PO APPROVAL JEZPRO -> SUPABASE (22:30 WIB ONLY)")
+    print("🚀 STANDALONE SCRAPER: PO APPROVAL JEZPRO -> SUPABASE")
     print("=" * 75)
 
     jez_session = create_jezpro_session()
-    last_run_date = ""
+    last_scheduled_run_date = ""
     last_standby_log = 0
 
+    # 1. Eksekusi awal langsung saat script pertama kali dijalankan
+    startup_wib = datetime.now(WIB)
+    print("⚡ Menjalankan scraping awal (initial run)...")
+    try:
+        run_po_approval_scraper(jez_session)
+        # Jika kebetulan dijalankan pas pukul 22:30, tandai agar tidak dobel di menit yang sama
+        if startup_wib.hour == 22 and startup_wib.minute == 30:
+            last_scheduled_run_date = startup_wib.strftime("%Y-%m-%d")
+    except Exception as e:
+        print(f"❌ [INITIAL RUN Error]: {e}")
+
+    # 2. Masuk mode standby menunggu jadwal pukul 22:30 WIB
     while True:
         now_wib = datetime.now(WIB)
         today_str = now_wib.strftime("%Y-%m-%d")
         curr_ts = time.time()
 
-        # Hanya eksekusi tepat pada pukul 22:30 WIB (1x sehari)
-        if now_wib.hour == 22 and now_wib.minute == 30 and last_run_date != today_str:
+        if now_wib.hour == 22 and now_wib.minute == 30 and last_scheduled_run_date != today_str:
             try:
                 run_po_approval_scraper(jez_session)
-                last_run_date = today_str
+                last_scheduled_run_date = today_str
             except Exception as e:
                 print(f"❌ [PO SCRAPER Error]: {e}")
 
-        # Log standby setiap 10 menit
         if curr_ts - last_standby_log >= 600:
-            print(f"💤 [{now_wib.strftime('%H:%M:%S')}] Standby menunggu jadwal 22:30 WIB (Terakhir jalan: {last_run_date or 'Belum'}).")
+            print(f"💤 [{now_wib.strftime('%H:%M:%S')}] Standby menunggu jadwal berikutnya pukul 22:30 WIB (Terakhir jadwal 22:30: {last_scheduled_run_date or 'Belum'}).")
             last_standby_log = curr_ts
 
         time.sleep(15)
