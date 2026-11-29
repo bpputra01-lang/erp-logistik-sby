@@ -130,10 +130,7 @@ def relogin_jezpro(session):
 # PARSER TANGGAL APPROVAL & SCRAPER PO
 # ==============================================================================
 def extract_po_approval_date(row):
-    """
-    Mengambil tanggal approval (stock_in_at) dari /ap_datatables.
-    Mengembalikan "" jika blank atau "-".
-    """
+    """Mengambil tanggal approval (stock_in_at) dari /ap_datatables."""
     val_stock_in = strip_html(row.get("stock_in_at")).strip()
     if val_stock_in and val_stock_in.lower() not in ["-", "null", "none", "nan", "0000-00-00", "0000-00-00 00:00:00"]:
         return val_stock_in
@@ -141,7 +138,6 @@ def extract_po_approval_date(row):
 
 
 def fetch_po_detail_items(session, po_id, poads_invoice, header_info, today_str, now_wib):
-    """Mengambil rincian barang (SKU, Qty, Harga, dll.) dari /apd_datatables."""
     url_apd = "https://jezpro.id/apd_datatables"
     headers_apd = {
         "Accept": "application/json, text/javascript, */*; q=0.01",
@@ -184,56 +180,51 @@ def fetch_po_detail_items(session, po_id, poads_invoice, header_info, today_str,
             "_": int(time.time() * 1000),
         }
 
-        try:
-            res = session.get(url_apd, params=params, headers=headers_apd, timeout=30)
-            if res.status_code in [401, 419] or "login" in res.url:
-                if relogin_jezpro(session):
-                    res = session.get(url_apd, params=params, headers=headers_apd, timeout=30)
+        res = session.get(url_apd, params=params, headers=headers_apd, timeout=30)
+        if res.status_code in [401, 419] or "login" in res.url:
+            if relogin_jezpro(session):
+                res = session.get(url_apd, params=params, headers=headers_apd, timeout=30)
 
-            if res.status_code != 200:
-                print(f"   ⚠️ [PO DETAIL] HTTP {res.status_code} untuk PO {po_id} ({poads_invoice})")
-                break
+        if res.status_code != 200:
+            raise Exception(f"HTTP {res.status_code} detail PO {po_id} ({poads_invoice})")
 
-            j_data = res.json()
-            chunk = j_data.get("data", [])
-            if not chunk:
-                break
-
-            total_expected = safe_int(j_data.get("recordsFiltered") or j_data.get("recordsTotal"), 0)
-
-            for it in chunk:
-                items.append({
-                    "po_id": int(po_id),
-                    "poads_invoice": poads_invoice,
-                    "po_invoice": header_info["po_invoice"],
-                    "store_name": header_info["store_name"],
-                    "supplier_name": header_info["supplier_name"],
-                    "approval_date": header_info["approval_date"],
-                    "created_at_item": strip_html(it.get("created_at_show") or it.get("created_at")) or "-",
-                    "barcode_sku": clean_sku_key(it.get("ps_barcode")),
-                    "brand": strip_html(it.get("br_name")) or "-",
-                    "article_name": strip_html(it.get("p_name")) or "-",
-                    "color": strip_html(it.get("p_color")) or "-",
-                    "size_variant": strip_html(it.get("sz_name")) or "-",
-                    "stock_type": strip_html(it.get("stkt_name")) or "-",
-                    "qty_po": safe_int(it.get("poads_qty"), 0),
-                    "qty_current": safe_int(it.get("pls_qty_current"), 0),
-                    "current_price_tag": safe_int(it.get("current_price_tag"), 0),
-                    "po_price_tag": safe_int(it.get("poads_price_tag"), 0),
-                    "purchase_price": safe_int(it.get("poads_purchase_price"), 0),
-                    "total_price": safe_int(it.get("poads_total_price"), 0),
-                    "sync_date": today_str,
-                    "synced_at": now_wib.isoformat(),
-                })
-
-            start_row += len(chunk)
-            draw_count += 1
-            if (total_expected > 0 and start_row >= total_expected) or len(chunk) < batch_size:
-                break
-            time.sleep(0.05)
-        except Exception as e:
-            print(f"   ⚠️ [PO DETAIL] Error PO {po_id} ({poads_invoice}): {e}")
+        j_data = res.json()
+        chunk = j_data.get("data", [])
+        if not chunk:
             break
+
+        total_expected = safe_int(j_data.get("recordsFiltered") or j_data.get("recordsTotal"), 0)
+
+        for it in chunk:
+            items.append({
+                "po_id": int(po_id),
+                "poads_invoice": poads_invoice,
+                "po_invoice": header_info["po_invoice"],
+                "store_name": header_info["store_name"],
+                "supplier_name": header_info["supplier_name"],
+                "approval_date": header_info["approval_date"],
+                "created_at_item": strip_html(it.get("created_at_show") or it.get("created_at")) or "-",
+                "barcode_sku": clean_sku_key(it.get("ps_barcode")),
+                "brand": strip_html(it.get("br_name")) or "-",
+                "article_name": strip_html(it.get("p_name")) or "-",
+                "color": strip_html(it.get("p_color")) or "-",
+                "size_variant": strip_html(it.get("sz_name")) or "-",
+                "stock_type": strip_html(it.get("stkt_name")) or "-",
+                "qty_po": safe_int(it.get("poads_qty"), 0),
+                "qty_current": safe_int(it.get("pls_qty_current"), 0),
+                "current_price_tag": safe_int(it.get("current_price_tag"), 0),
+                "po_price_tag": safe_int(it.get("poads_price_tag"), 0),
+                "purchase_price": safe_int(it.get("poads_purchase_price"), 0),
+                "total_price": safe_int(it.get("poads_total_price"), 0),
+                "sync_date": today_str,
+                "synced_at": now_wib.isoformat(),
+            })
+
+        start_row += len(chunk)
+        draw_count += 1
+        if (total_expected > 0 and start_row >= total_expected) or len(chunk) < batch_size:
+            break
+        time.sleep(0.05)
 
     return items
 
@@ -241,16 +232,14 @@ def fetch_po_detail_items(session, po_id, poads_invoice, header_info, today_str,
 def run_po_approval_scraper(session):
     now_wib = datetime.now(WIB)
     today_str = now_wib.strftime("%Y-%m-%d")
-    date_param = f"{today_str}|{today_str}"  # Range hari ini saja
+    date_param = f"{today_str}|{today_str}"
 
     print(f"\n📥 [{now_wib.strftime('%H:%M:%S')}] Memulai scraping PO Approval (Range: {date_param})...")
 
-    try:
-        chk = session.get("https://jezpro.id/approval_penerimaan", timeout=20)
-        if chk.status_code in [401, 419] or "login" in chk.url:
-            relogin_jezpro(session)
-    except Exception:
-        relogin_jezpro(session)
+    chk = session.get("https://jezpro.id/approval_penerimaan", timeout=20)
+    if chk.status_code in [401, 419] or "login" in chk.url:
+        if not relogin_jezpro(session):
+            raise Exception("Gagal relogin ke Jezpro")
 
     url_ap = "https://jezpro.id/ap_datatables"
     headers_ap = {
@@ -290,47 +279,38 @@ def run_po_approval_scraper(session):
             "_": int(time.time() * 1000),
         }
 
-        try:
-            res = session.get(url_ap, params=params, headers=headers_ap, timeout=30)
-            if res.status_code in [401, 419] or "login" in res.url:
-                if relogin_jezpro(session):
-                    res = session.get(url_ap, params=params, headers=headers_ap, timeout=30)
+        res = session.get(url_ap, params=params, headers=headers_ap, timeout=30)
+        if res.status_code in [401, 419] or "login" in res.url:
+            if relogin_jezpro(session):
+                res = session.get(url_ap, params=params, headers=headers_ap, timeout=30)
 
-            if res.status_code != 200:
-                print(f"   ⚠️ Gagal tarik header PO (HTTP {res.status_code})")
-                break
+        if res.status_code != 200:
+            raise Exception(f"Gagal tarik header PO (HTTP {res.status_code})")
 
-            j_data = res.json()
-            chunk = j_data.get("data", [])
-            if not chunk:
-                break
-
-            total_expected = safe_int(j_data.get("recordsFiltered") or j_data.get("recordsTotal"), 0)
-            raw_po_rows.extend(chunk)
-            start_row += len(chunk)
-            draw_count += 1
-            if (total_expected > 0 and start_row >= total_expected) or len(chunk) < batch_size:
-                break
-            time.sleep(0.05)
-        except Exception as e:
-            print(f"   ⚠️ Error request ap_datatables: {e}")
+        j_data = res.json()
+        chunk = j_data.get("data", [])
+        if not chunk:
             break
 
-    print(f"   -> Total baris mentah hari ini: {len(raw_po_rows)}")
-    if raw_po_rows:
-        print(f"   🔎 [DEBUG KEYS] {list(raw_po_rows[0].keys())}")
+        total_expected = safe_int(j_data.get("recordsFiltered") or j_data.get("recordsTotal"), 0)
+        raw_po_rows.extend(chunk)
+        start_row += len(chunk)
+        draw_count += 1
+        if (total_expected > 0 and start_row >= total_expected) or len(chunk) < batch_size:
+            break
+        time.sleep(0.05)
 
     po_headers = []
     po_items = []
     seen_po_keys = set()
 
     for row in raw_po_rows:
-        # 1. Wajib memiliki tanggal approval (stock_in_at TIDAK blank dan TIDAK "-")
+        # 1. Wajib punya tanggal approval (stock_in_at tidak blank & bukan "-")
         approval_date_val = extract_po_approval_date(row)
         if not approval_date_val or approval_date_val == "-":
             continue
 
-        # 2. Skip jika di-reject / dibatalkan / belum diterima
+        # 2. Skip jika di-reject / dibatalkan / belum diterima (AMAN terhadap "Belum Dibayar")
         if row.get("u_id_reject"):
             continue
 
@@ -377,66 +357,76 @@ def run_po_approval_scraper(session):
         po_items.extend(detail_list)
         time.sleep(0.05)
 
-    # Simpan ke Supabase (bersihkan data sync_date hari ini agar tidak duplikat)
-    try:
-        requests.delete(f"{SUPABASE_URL}/rest/v1/jezpro_po_headers?sync_date=eq.{today_str}", headers=HEADERS_SB, timeout=20)
-        requests.delete(f"{SUPABASE_URL}/rest/v1/jezpro_po_items?sync_date=eq.{today_str}", headers=HEADERS_SB, timeout=20)
-    except Exception as e:
-        print(f"   ⚠️ Gagal bersihkan data lama hari ini: {e}")
+    # Simpan ke Supabase (bersihkan sync_date hari ini dulu agar tidak dobel)
+    r_del_h = requests.delete(f"{SUPABASE_URL}/rest/v1/jezpro_po_headers?sync_date=eq.{today_str}", headers=HEADERS_SB, timeout=20)
+    r_del_i = requests.delete(f"{SUPABASE_URL}/rest/v1/jezpro_po_items?sync_date=eq.{today_str}", headers=HEADERS_SB, timeout=20)
+    if r_del_h.status_code not in [200, 204] or r_del_i.status_code not in [200, 204]:
+        raise Exception("Gagal menghapus data lama hari ini di Supabase")
 
     if po_headers:
         for i in range(0, len(po_headers), 200):
             r_h = requests.post(f"{SUPABASE_URL}/rest/v1/jezpro_po_headers", json=po_headers[i:i + 200], headers=HEADERS_SB, timeout=60)
             if r_h.status_code not in [200, 201, 204]:
-                print(f"   ❌ Gagal insert headers ({r_h.status_code}): {r_h.text}")
+                raise Exception(f"Gagal insert headers ({r_h.status_code}): {r_h.text}")
 
     if po_items:
         for i in range(0, len(po_items), 200):
             r_i = requests.post(f"{SUPABASE_URL}/rest/v1/jezpro_po_items", json=po_items[i:i + 200], headers=HEADERS_SB, timeout=60)
             if r_i.status_code not in [200, 201, 204]:
-                print(f"   ❌ Gagal insert items ({r_i.status_code}): {r_i.text}")
+                raise Exception(f"Gagal insert items ({r_i.status_code}): {r_i.text}")
 
     print(f"✅ [{datetime.now(WIB).strftime('%H:%M:%S')}] Selesai! {len(po_headers)} Header Approved & {len(po_items)} Detail Item disimpan ke Supabase.\n")
 
 
 # ==============================================================================
-# MAIN LOOP: SCRAPING AWAL LANGSUNG JALAN, SELANJUTNYA TIAP PUKUL 22:30 WIB
+# MAIN LOOP: INITIAL RUN + CATCH-UP JADWAL 22:30 - 23:59 WIB
 # ==============================================================================
 if __name__ == "__main__":
     print("=" * 75)
-    print("🚀 STANDALONE SCRAPER: PO APPROVAL JEZPRO -> SUPABASE")
+    print("🚀 STANDALONE SCRAPER: PO APPROVAL + CATCH-UP (22:30 - 23:59 WIB)")
     print("=" * 75)
 
-    jez_session = create_jezpro_session()
+    jez_session = None
+    while jez_session is None:
+        try:
+            jez_session = create_jezpro_session()
+        except Exception as e:
+            print(f"⚠️ Gagal login awal ({e}), coba lagi 15 detik...")
+            time.sleep(15)
+
     last_scheduled_run_date = ""
     last_standby_log = 0
 
-    # 1. Eksekusi awal langsung saat script pertama kali dijalankan
+    # 1. Eksekusi awal langsung saat script pertama kali dibuka
     startup_wib = datetime.now(WIB)
     print("⚡ Menjalankan scraping awal (initial run)...")
     try:
         run_po_approval_scraper(jez_session)
-        # Jika kebetulan dijalankan pas pukul 22:30, tandai agar tidak dobel di menit yang sama
-        if startup_wib.hour == 22 and startup_wib.minute == 30:
+        # Jika dijalankan saat sudah masuk window >= 22:30, tandai jadwal malam ini sudah tuntas
+        if (startup_wib.hour == 22 and startup_wib.minute >= 30) or startup_wib.hour == 23:
             last_scheduled_run_date = startup_wib.strftime("%Y-%m-%d")
     except Exception as e:
         print(f"❌ [INITIAL RUN Error]: {e}")
 
-    # 2. Masuk mode standby menunggu jadwal pukul 22:30 WIB
+    # 2. Loop standby + Catch-Up window (22:30 - 23:59 WIB)
     while True:
         now_wib = datetime.now(WIB)
         today_str = now_wib.strftime("%Y-%m-%d")
         curr_ts = time.time()
 
-        if now_wib.hour == 22 and now_wib.minute == 30 and last_scheduled_run_date != today_str:
+        in_po_window = (now_wib.hour == 22 and now_wib.minute >= 30) or (now_wib.hour == 23)
+
+        if in_po_window and last_scheduled_run_date != today_str:
             try:
                 run_po_approval_scraper(jez_session)
                 last_scheduled_run_date = today_str
             except Exception as e:
-                print(f"❌ [PO SCRAPER Error]: {e}")
+                print(f"❌ [PO SCRAPER Error]: {e} (coba ulang 60 detik lagi...)")
+                time.sleep(60)
+                continue
 
         if curr_ts - last_standby_log >= 600:
-            print(f"💤 [{now_wib.strftime('%H:%M:%S')}] Standby menunggu jadwal berikutnya pukul 22:30 WIB (Terakhir jadwal 22:30: {last_scheduled_run_date or 'Belum'}).")
+            print(f"💤 [{now_wib.strftime('%H:%M:%S')}] Standby menunggu jadwal 22:30 - 23:59 WIB (Terakhir jadwal malam: {last_scheduled_run_date or 'Belum'}).")
             last_standby_log = curr_ts
 
         time.sleep(15)

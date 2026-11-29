@@ -21,7 +21,6 @@ JEZPRO_PASSWORD = os.environ.get("JEZPRO_PASSWORD", "131199")
 
 WIB = timezone(timedelta(hours=7))
 
-# 3 Cabang Target: Surabaya, Sidoarjo, Semarang
 TARGET_BRANCHES = [
     {"st_id": 3,  "branch": "JEZ SURABAYA", "code": "SURABAYA", "display": "Surabaya"},
     {"st_id": 8,  "branch": "JEZ SIDOARJO", "code": "SIDOARJO", "display": "Sidoarjo"},
@@ -92,14 +91,12 @@ def relogin_jezpro(session):
 
 
 # ==============================================================================
-# LOGIKA PEMILIHAN SLOT ROLLING (4 TIMELINE PER CABANG)
+# CEK & PENENTUAN SLOT ROLLING (FAIL-SAFE)
 # ==============================================================================
-def resolve_target_slot(branch_name, branch_code, phase, today_str):
+def fetch_existing_slots(branch_name, phase):
     """
-    Menentukan slot (1 atau 2) untuk cabang & phase ('BEFORE' / 'AFTER'):
-    - Jika slot untuk tanggal hari ini sudah ada -> timpa slot tersebut.
-    - Jika masih ada slot kosong (1 atau 2) -> isi slot kosong.
-    - Jika 2 slot penuh -> timpa slot dengan snapshot_date paling tua.
+    Mengambil status slot di Supabase untuk (branch, phase).
+    Raise exception jika gagal konek agar tidak salah menimpa slot!
     """
     url_chk = (
         f"{SUPABASE_URL}/rest/v1/jezpro_stock_snapshots"
@@ -107,29 +104,41 @@ def resolve_target_slot(branch_name, branch_code, phase, today_str):
         f"&branch=eq.{requests.utils.quote(branch_name)}"
         f"&phase=eq.{phase}"
     )
-    existing_by_slot = {}
-    try:
-        res = requests.get(url_chk, headers=HEADERS_SB, timeout=20)
-        if res.status_code == 200:
-            for row in res.json():
-                s_no = int(row.get("slot_no", 0))
-                if s_no in (1, 2):
-                    existing_by_slot[s_no] = row
-    except Exception as e:
-        print(f"   ⚠️ Gagal cek slot Supabase ({branch_name} {phase}): {e}")
+    res = requests.get(url_chk, headers=HEADERS_SB, timeout=20)
+    if res.status_code != 200:
+        raise Exception(f"Supabase GET slot error HTTP {res.status_code}: {res.text}")
 
-    # 1. Jika tanggal hari ini sudah tercatat di salah satu slot, timpa slot itu
+    existing_by_slot = {}
+    for row in res.json():
+        s_no = int(row.get("slot_no", 0))
+        if s_no in (1, 2):
+            existing_by_slot[s_no] = row
+    return existing_by_slot
+
+
+def has_snapshot_for_today(existing_by_slot, today_str):
+    for s_no in (1, 2):
+        if s_no in existing_by_slot and existing_by_slot[s_no].get("snapshot_date") == today_str:
+            return True
+    return False
+
+
+def resolve_target_slot(existing_by_slot, branch_code, phase, today_str):
+    """
+    Menentukan slot (1 atau 2) sesuai aturan rolling 2 hari:
+    - Jika tanggal hari ini sudah ada -> timpa slot hari ini.
+    - Jika masih ada slot kosong (1 atau 2) -> isi slot kosong.
+    - Jika 2 slot penuh -> timpa slot dengan snapshot_date paling lama.
+    """
     for s_no in (1, 2):
         if s_no in existing_by_slot and existing_by_slot[s_no].get("snapshot_date") == today_str:
             return s_no, f"{branch_code}_{phase}_{s_no}", existing_by_slot[s_no].get("snapshot_date")
 
-    # 2. Jika slot 1 atau slot 2 masih belum ada
     if 1 not in existing_by_slot:
         return 1, f"{branch_code}_{phase}_1", "SLOT BARU"
     if 2 not in existing_by_slot:
         return 2, f"{branch_code}_{phase}_2", "SLOT BARU"
 
-    # 3. Keduanya penuh -> timpa yang snapshot_date-nya paling lama
     date_1 = existing_by_slot[1].get("snapshot_date") or "0000-00-00"
     date_2 = existing_by_slot[2].get("snapshot_date") or "0000-00-00"
     target_slot = 1 if date_1 <= date_2 else 2
@@ -178,14 +187,37 @@ def export_branch_stock_excel(session, st_id, branch_name):
     return df_stk.fillna("").to_dict(orient="records")
 
 
-def run_stock_snapshot(session, phase, schedule_time):
+def run_stock_snapshot(session, phase, schedule_time, force_overwrite=False, cooldown_map=None):
     now_wib = datetime.now(WIB)
     today_str = now_wib.strftime("%Y-%m-%d")
     tgl_display = now_wib.strftime("%d/%m/%Y")
+    now_ts = time.time()
 
-    print(f"\n📦 [{now_wib.strftime('%H:%M:%S')}] Memulai Scraping Stock {phase} ({schedule_time} WIB) untuk 3 Cabang...")
+    # Cek dulu cabang mana yang belum punya snapshot hari ini (kecuali force_overwrite)
+    pending_branches = []
+    for info in TARGET_BRANCHES:
+        b_name = info["branch"]
+        if cooldown_map is not None:
+            last_fail = cooldown_map.get((b_name, phase), 0)
+            if now_ts - last_fail < 180:  # Cooldown 3 menit jika baru saja gagal
+                continue
 
-    # Pastikan sesi masih aktif
+        try:
+            existing_by_slot = fetch_existing_slots(b_name, phase)
+        except Exception as e:
+            print(f"⚠️ [{now_wib.strftime('%H:%M:%S')}] Gagal cek Supabase ({b_name} {phase}), tunda dulu: {e}")
+            if cooldown_map is not None:
+                cooldown_map[(b_name, phase)] = now_ts
+            continue
+
+        if force_overwrite or not has_snapshot_for_today(existing_by_slot, today_str):
+            pending_branches.append((info, existing_by_slot))
+
+    if not pending_branches:
+        return False  # Semua cabang untuk phase & tanggal hari ini sudah lengkap
+
+    print(f"\n📦 [{now_wib.strftime('%H:%M:%S')}] Menjalankan Stock {phase} ({schedule_time} WIB) untuk {len(pending_branches)} cabang...")
+
     try:
         chk = session.get("https://jezpro.id/mass_adjustment", timeout=20)
         if chk.status_code in [401, 419] or "login" in chk.url:
@@ -193,7 +225,7 @@ def run_stock_snapshot(session, phase, schedule_time):
     except Exception:
         relogin_jezpro(session)
 
-    for info in TARGET_BRANCHES:
+    for info, existing_by_slot in pending_branches:
         st_id = info["st_id"]
         branch_name = info["branch"]
         branch_code = info["code"]
@@ -203,7 +235,7 @@ def run_stock_snapshot(session, phase, schedule_time):
             print(f"   ⏳ Mengunduh stok {branch_name}...")
             stock_payload = export_branch_stock_excel(session, st_id, branch_name)
 
-            slot_no, row_id, replaced_info = resolve_target_slot(branch_name, branch_code, phase, today_str)
+            slot_no, row_id, replaced_info = resolve_target_slot(existing_by_slot, branch_code, phase, today_str)
             timeline_label = f"{tgl_display} {branch_display} {schedule_time}"
 
             sb_body = {
@@ -234,62 +266,62 @@ def run_stock_snapshot(session, phase, schedule_time):
                 )
             else:
                 print(f"   ❌ Gagal simpan {branch_name} ({res_sb.status_code}): {res_sb.text}")
+                if cooldown_map is not None:
+                    cooldown_map[(branch_name, phase)] = time.time()
 
         except Exception as e:
             print(f"   ⚠️ Gagal scraping stok {branch_name}: {e}")
+            if cooldown_map is not None:
+                cooldown_map[(branch_name, phase)] = time.time()
 
-    print(f"🏁 [{datetime.now(WIB).strftime('%H:%M:%S')}] Snapshot Stock {phase} ({schedule_time}) selesai!\n")
+    print(f"🏁 [{datetime.now(WIB).strftime('%H:%M:%S')}] Proses Stock {phase} ({schedule_time}) selesai!\n")
+    return True
 
 
 # ==============================================================================
-# MAIN SCHEDULER: JAM 06.00 WIB (BEFORE) & JAM 23.00 WIB (AFTER)
+# MAIN SCHEDULER DENGAN CATCH-UP AMAN
 # ==============================================================================
 if __name__ == "__main__":
     print("=" * 78)
-    print("🚀 STANDALONE SCRAPER: STOCK TIMELINE (SURABAYA, SIDOARJO, SEMARANG)")
-    print("   Jadwal Otomatis: 06:00 WIB (BEFORE) & 23:00 WIB (AFTER) | 4 Slot/Cabang")
+    print("🚀 STANDALONE SCRAPER: STOCK TIMELINE + CATCH-UP (SBY, SDA, SMG)")
+    print("   Window BEFORE (06.00): 06:00 - 21:59 WIB")
+    print("   Window AFTER  (23.00): 23:00 - 23:59 WIB")
     print("=" * 78)
 
-    jez_session = create_jezpro_session()
-    last_before_date = ""
-    last_after_date = ""
-    last_standby_log = 0
+    # Retry login di awal jika laptop baru bangun dan Wi-Fi belum siap
+    jez_session = None
+    while jez_session is None:
+        try:
+            jez_session = create_jezpro_session()
+        except Exception as e:
+            print(f"⚠️ Gagal login awal ({e}), coba lagi 15 detik...")
+            time.sleep(15)
 
-    # Opsional untuk tes langsung sekarang: jalankan `python sync_stock_timeline.py --test-now`
     if "--test-now" in sys.argv:
         now_test = datetime.now(WIB)
         if now_test.hour >= 18:
-            run_stock_snapshot(jez_session, phase="AFTER", schedule_time="23.00")
+            run_stock_snapshot(jez_session, phase="AFTER", schedule_time="23.00", force_overwrite=True)
         else:
-            run_stock_snapshot(jez_session, phase="BEFORE", schedule_time="06.00")
+            run_stock_snapshot(jez_session, phase="BEFORE", schedule_time="06.00", force_overwrite=True)
+
+    cooldown_map = {}
+    last_standby_log = 0
 
     while True:
         now_wib = datetime.now(WIB)
-        today_str = now_wib.strftime("%Y-%m-%d")
         curr_ts = time.time()
 
-        # 1. Jadwal BEFORE: Pukul 06:00 WIB
-        if now_wib.hour == 6 and now_wib.minute == 0 and last_before_date != today_str:
-            try:
-                run_stock_snapshot(jez_session, phase="BEFORE", schedule_time="06.00")
-                last_before_date = today_str
-            except Exception as e:
-                print(f"❌ [BEFORE 06:00 Error]: {e}")
+        # 1. Catch-Up / Jadwal BEFORE (06:00 s/d 21:59 WIB)
+        if 6 <= now_wib.hour < 22:
+            run_stock_snapshot(jez_session, phase="BEFORE", schedule_time="06.00", cooldown_map=cooldown_map)
 
-        # 2. Jadwal AFTER: Pukul 23:00 WIB
-        if now_wib.hour == 23 and now_wib.minute == 0 and last_after_date != today_str:
-            try:
-                run_stock_snapshot(jez_session, phase="AFTER", schedule_time="23.00")
-                last_after_date = today_str
-            except Exception as e:
-                print(f"❌ [AFTER 23:00 Error]: {e}")
+        # 2. Catch-Up / Jadwal AFTER (23:00 s/d 23:59 WIB)
+        elif now_wib.hour == 23:
+            run_stock_snapshot(jez_session, phase="AFTER", schedule_time="23.00", cooldown_map=cooldown_map)
 
         # Log standby setiap 10 menit
         if curr_ts - last_standby_log >= 600:
-            print(
-                f"💤 [{now_wib.strftime('%H:%M:%S')}] Standby jadwal 06:00 & 23:00 WIB "
-                f"(Last BEFORE: {last_before_date or '-'} | Last AFTER: {last_after_date or '-'})"
-            )
+            print(f"💤 [{now_wib.strftime('%H:%M:%S')}] Standby aktif (cek otomatis Supabase setiap 30 detik).")
             last_standby_log = curr_ts
 
-        time.sleep(15)
+        time.sleep(30)
