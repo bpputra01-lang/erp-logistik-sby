@@ -10099,19 +10099,30 @@ class AppState:
             self.ccm_branches_status.set({b: (b in uploaded_branches) for b in all_branches})
 
             # ------------------------------------------------------------------
-            # 3. Tarik Eksekusi CC dari Supabase (cycle_count_executions)
+            # 3. Tarik Eksekusi CC dari Supabase (FILTER BULAN & TAHUN + ANTI DOUBLE COUNT)
             # ------------------------------------------------------------------
-            exec_res = client.table("cycle_count_executions").select("*").eq("branch", branch).execute()
+            target_ym = f"{year}-{mo_num}"  # contoh: "2026-12"
+            exec_res = client.table("cycle_count_executions") \
+                             .select("*") \
+                             .eq("branch", branch) \
+                             .gte("created_at", f"{target_ym}-01T00:00:00") \
+                             .order("created_at", desc=True) \
+                             .execute()
             executed_records = exec_res.data or []
 
             executed_bin_date_pairs = set()  # {(BIN, TANGGAL_EKSEKUSI)}
             all_executed_bins = set()        # {BIN}
             bin_to_exec_dates = {}           # {BIN: [dates]}
             total_miss_location_qty = 0
+            seen_miss_sessions = set()       # Anti double-count jika Step 2 / Step 6 diklik berulang
 
             for ex in executed_records:
                 if not isinstance(ex, dict): continue
                 dt_created = str(ex.get("created_at", ""))[:10]
+
+                # Pastikan hanya data pada Bulan & Tahun terpilih
+                if not dt_created.startswith(target_ym):
+                    continue
 
                 tbins = ex.get("target_bins", [])
                 if isinstance(tbins, str):
@@ -10119,21 +10130,27 @@ class AppState:
                     except Exception: tbins = [tbins]
                 if not isinstance(tbins, list): tbins = []
 
-                for b in tbins:
-                    b_clean = str(b).strip().upper()
-                    if b_clean:
-                        executed_bin_date_pairs.add((b_clean, dt_created))
-                        all_executed_bins.add(b_clean)
-                        if b_clean not in bin_to_exec_dates:
-                            bin_to_exec_dates[b_clean] = []
-                        bin_to_exec_dates[b_clean].append(dt_created)
+                clean_tbins = sorted([str(b).strip().upper() for b in tbins if str(b).strip()])
+                for b_clean in clean_tbins:
+                    executed_bin_date_pairs.add((b_clean, dt_created))
+                    all_executed_bins.add(b_clean)
+                    if b_clean not in bin_to_exec_dates:
+                        bin_to_exec_dates[b_clean] = []
+                    bin_to_exec_dates[b_clean].append(dt_created)
 
-                summary = ex.get("summary", {})
-                if isinstance(summary, str):
-                    try: summary = json.loads(summary)
-                    except Exception: summary = {}
-                if isinstance(summary, dict):
-                    total_miss_location_qty += safe_int(summary.get("qty_miss_loc", 0))
+                # Hitung qty_miss_loc HANYA dari step_no == 2 (atau step_no == 6) agar tidak 2x lipat,
+                # dan deduplikasi per (tanggal, kombinasi BIN) agar re-run di hari yang sama tidak mengganda
+                step_no = safe_int(ex.get("step_no", 0))
+                if step_no == 2:
+                    session_key = (dt_created, tuple(clean_tbins))
+                    if session_key not in seen_miss_sessions:
+                        seen_miss_sessions.add(session_key)
+                        summary = ex.get("summary", {})
+                        if isinstance(summary, str):
+                            try: summary = json.loads(summary)
+                            except Exception: summary = {}
+                        if isinstance(summary, dict):
+                            total_miss_location_qty += safe_int(summary.get("qty_miss_loc", 0))
 
             # ------------------------------------------------------------------
             # Evaluasi Per-Slot BIN: MATCH (Tepat Waktu & Lebih Awal), UNMATCH, & BLANK
