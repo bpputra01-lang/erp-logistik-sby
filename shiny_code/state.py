@@ -9815,8 +9815,7 @@ class AppState:
             return []
 
     def auto_save_cc_step_to_supabase(self, step_no: int, step_title: str, summary_data: dict):
-        """Menyimpan progress eksekusi Cycle Count ke Supabase secara otomatis"""
-        # Semua cabang jika memilih TRIAL / LATIHAN tidak disimpan ke riwayat monitoring
+        """Menyimpan progress eksekusi Cycle Count ke Supabase (Update jika hari & BIN sama)"""
         if self.cca_tujuan() != "ON SCHEDULE CC":
             return
 
@@ -9825,19 +9824,55 @@ class AppState:
             if not client:
                 return
 
+            branch = self.cca_branch_selected()
             scanned_bins = getattr(self, "_cca_scanned_bins", [])
             dropdown_bins = list(self.cca_target_bins_schedule())
             all_completed_bins = sorted(list(set(scanned_bins) | set(dropdown_bins)))
 
+            now_wib = datetime.now(WIB)
+            today_wib = now_wib.strftime("%Y-%m-%d")
+
             payload = {
-                "branch": self.cca_branch_selected(),
+                "branch": branch,
                 "step_no": step_no,
                 "step_title": step_title,
                 "target_bins": all_completed_bins,
                 "summary": summary_data,
-                "created_at": datetime.now(WIB).isoformat()
+                "created_at": now_wib.isoformat()
             }
-            client.table("cycle_count_executions").insert(payload).execute()
+
+            # Cek apakah hari ini sudah ada record untuk branch + step_no + target_bins yang sama
+            existing_id = None
+            res_chk = client.table("cycle_count_executions") \
+                            .select("id, target_bins, created_at") \
+                            .eq("branch", branch) \
+                            .eq("step_no", step_no) \
+                            .order("created_at", desc=True) \
+                            .execute()
+
+            for r in (res_chk.data or []):
+                try:
+                    dt_r = pd.to_datetime(r.get("created_at", ""))
+                    dt_r = dt_r.tz_localize("UTC").tz_convert("Asia/Jakarta") if dt_r.tzinfo is None else dt_r.tz_convert("Asia/Jakarta")
+                    if dt_r.strftime("%Y-%m-%d") != today_wib:
+                        continue
+                except Exception:
+                    continue
+
+                tb = r.get("target_bins", [])
+                if isinstance(tb, str):
+                    try:
+                        tb = json.loads(tb)
+                    except Exception:
+                        tb = []
+                if sorted([str(x).strip().upper() for x in tb]) == all_completed_bins:
+                    existing_id = r.get("id")
+                    break
+
+            if existing_id is not None:
+                client.table("cycle_count_executions").update(payload).eq("id", existing_id).execute()
+            else:
+                client.table("cycle_count_executions").insert(payload).execute()
         except Exception as e:
             print(f"Auto-save step {step_no} error (non-fatal):", e)
 
@@ -10252,6 +10287,8 @@ class AppState:
             if total_stock_branch > 0:
                 pct_miss = (total_miss_location_qty / total_stock_branch) * 100.0
                 pct_accuracy_stock = round(max(0.0, 100.0 - pct_miss), 2)
+                if total_miss_location_qty > 0 and pct_accuracy_stock >= 100.0:
+                    pct_accuracy_stock = 99.99
             else:
                 pct_accuracy_stock = 100.0
 
