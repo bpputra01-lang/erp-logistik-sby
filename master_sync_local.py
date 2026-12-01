@@ -23,7 +23,20 @@ STORE_ID_SURABAYA = 3
 BRANCH_SURABAYA = "JEZ SURABAYA"
 WIB = timezone(timedelta(hours=7))
 
-# Tambahkan map khusus 4 cabang untuk Warehouse Monitor (taruh di bawah BRANCH_MAP)
+# Map 9 cabang lengkap untuk stock_live_cache (Modul 3)
+BRANCH_MAP = {
+    "JEZ SURABAYA": {"st_id": 3, "db_id": "SURABAYA_LATEST"},
+    "JEZ KEDIRI": {"st_id": 5, "db_id": "KEDIRI_LATEST"},
+    "JEZ MALANG": {"st_id": 2, "db_id": "MALANG_LATEST"},
+    "JEZ JEMBER": {"st_id": 40, "db_id": "JEMBER_LATEST"},
+    "JEZ SIDOARJO": {"st_id": 8, "db_id": "SIDOARJO_LATEST"},
+    "JEZ SEMARANG": {"st_id": 53, "db_id": "SEMARANG_LATEST"},
+    "HUB JAKARTA": {"st_id": 55, "db_id": "JAKARTA_LATEST"},
+    "ONLINE HUB SURABAYA": {"st_id": 30, "db_id": "ONL_SBY_LATEST"},
+    "ONLINE HUB MALANG": {"st_id": 20, "db_id": "ONL_MLG_LATEST"},
+}
+
+# Map khusus 4 cabang untuk Warehouse Monitor (Modul 2)
 MONITOR_BRANCH_MAP = {
     "JEZ SURABAYA": {"st_id": 3, "db_id": "SURABAYA_LATEST"},
     "ONLINE HUB SURABAYA": {"st_id": 30, "db_id": "ONL_SBY_LATEST"},
