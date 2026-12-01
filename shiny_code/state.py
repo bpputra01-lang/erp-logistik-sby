@@ -769,6 +769,8 @@ class AppState:
         self.df_iv_setup_rows = reactive.Value([])
         self._raw_df_iv_setup = pd.DataFrame()
 
+        
+
     # --- FDR CONTROLLER STATE ---
         self.fdr_processed = reactive.Value(False)
         self.fdr_total_order = reactive.Value(0)

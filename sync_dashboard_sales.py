@@ -236,34 +236,29 @@ def upsert_to_supabase(records: list):
 # ==============================================================================
 # MAIN (LOOPING DARI SEPTEMBER 2026 SAMPAI SEKARANG)
 # ==============================================================================
-def run_sync_sales():
+def run_sync_sales(full_history=True):
     jez = create_jezpro_session()
     store_list = get_store_list_from_page(jez)
 
-    # Mulai dari September 2026 (2026-09-01) hingga bulan/tahun saat ini
-    start_year, start_month = 2026, 9
     now_wib = datetime.now(WIB)
     end_year, end_month = now_wib.year, now_wib.month
+    start_year, start_month = (2026, 9) if full_history else (end_year, end_month)
 
     print(f"\n🏢 Mengambil data detail untuk {len(store_list)} cabang:")
-    print(f"   Periode: September 2026 s/d {now_wib.strftime('%Y-%m-%d')}\n")
+    print(f"   Periode: {start_year}-{start_month:02d}-01 s/d {now_wib.strftime('%Y-%m-%d')}\n")
 
     current_year, current_month = start_year, start_month
 
-    # Loop bulan demi bulan agar aman dari batasan payload/timeout web dashboard
     while (current_year < end_year) or (current_year == end_year and current_month <= end_month):
         start_date = f"{current_year}-{current_month:02d}-01"
-        
-        # Jika bulan berjalan saat ini, end_date dibatasi sampai hari ini
+
         if current_year == end_year and current_month == end_month:
             end_date = now_wib.strftime("%Y-%m-%d")
         else:
             last_day = calendar.monthrange(current_year, current_month)[1]
             end_date = f"{current_year}-{current_month:02d}-{last_day:02d}"
 
-        print(f"📅 ----------------------------------------")
         print(f"📅 Memproses Bulan: {current_year}-{current_month:02d} ({start_date} s/d {end_date})")
-        print(f"📅 ----------------------------------------")
 
         month_records = []
         for idx, store in enumerate(store_list, 1):
@@ -272,25 +267,34 @@ def run_sync_sales():
             if raw_data:
                 store_rows = parse_single_store_data(raw_data, store, channel="ALL")
                 month_records.extend(store_rows)
-                print(f"         -> Ditemukan {len(store_rows)} data harian.")
-            time.sleep(0.15)  # Jeda halus
+            time.sleep(0.15)
 
         if month_records:
             upsert_to_supabase(month_records)
-        else:
-            print(f"⚠️ Tidak ada data untuk bulan {current_year}-{current_month:02d}.")
 
-        # Pindah ke bulan berikutnya
         if current_month == 12:
             current_month = 1
             current_year += 1
         else:
             current_month += 1
 
-    print("\n🎉 SEMUA PROSES SCRAPING DARI SEPTEMBER 2026 SELESAI!")
+    print("\n🎉 PROSES SCRAPING NET SALES SELESAI!")
+
 
 if __name__ == "__main__":
+    INTERVAL_DETIK = 7200  # 2 jam sekali
     print("=" * 70)
-    print("🚀 JEZPRO DASHBOARD NET SALES SCRAPER (SEPT 2026 ONWARDS) -> SUPABASE")
+    print("🚀 JEZPRO DASHBOARD NET SALES SCRAPER (LOOP TIAP 2 JAM) -> SUPABASE")
     print("=" * 70)
-    run_sync_sales()
+
+    first_run = True
+    while True:
+        try:
+            run_sync_sales(full_history=first_run)
+            first_run = False
+        except Exception as e:
+            print(f"❌ [NET SALES ERROR]: {e}")
+
+        next_time = (datetime.now(WIB) + timedelta(seconds=INTERVAL_DETIK)).strftime("%H:%M:%S")
+        print(f"💤 Standby 2 jam. Sync Net Sales berikutnya pukul {next_time} WIB...\n")
+        time.sleep(INTERVAL_DETIK)

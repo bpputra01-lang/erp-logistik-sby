@@ -21,7 +21,9 @@ SPREADSHEET_URL = os.environ.get(
 )
 
 # Interval pengecekan otomatis (dalam detik, misal: 60 = 1 menit)
-CHECK_INTERVAL_SECONDS = 60 
+CHECK_INTERVAL_SECONDS = 3600
+
+_STOCK_CACHE_MEM = {"data": {}, "loaded_at": 0}
 
 WIB = timezone(timedelta(hours=7))
 
@@ -60,9 +62,15 @@ def clean_sku(val):
     return s if s not in ["", "NAN", "NONE", "NULL", "-"] else ""
 
 def get_stock_cache():
+    now_ts = time.time()
+    # Pakai cache RAM 2 jam agar tidak terus-terusan download JSON stok
+    if _STOCK_CACHE_MEM["data"] and (now_ts - _STOCK_CACHE_MEM["loaded_at"] < 7200):
+        return _STOCK_CACHE_MEM["data"]
+
     lookup = {}
     try:
-        url = f"{SUPABASE_URL}/rest/v1/stock_live_cache?select=*"
+        # Cukup tarik SURABAYA_LATEST saja (bukan select=* semua 9 cabang!)
+        url = f"{SUPABASE_URL}/rest/v1/stock_live_cache?id=eq.SURABAYA_LATEST&select=stock_data"
         res = requests.get(url, headers=HEADERS, timeout=30)
         if res.status_code == 200:
             for row in res.json():
@@ -77,18 +85,21 @@ def get_stock_cache():
 
                     name_v = str(it.get("ITEM NAME") or it.get("item_name") or it.get("ARTIKEL") or it.get("article_name") or "-").strip()
                     cogs_raw = (
-                        it.get("HARGA BELI") or it.get("Harga Beli") or 
-                        it.get("cogs") or it.get("purchase") or 
+                        it.get("HARGA BELI") or it.get("Harga Beli") or
+                        it.get("cogs") or it.get("purchase") or
                         it.get("cogs_price") or it.get("harga_beli") or 0
                     )
                     cogs_v = safe_int(cogs_raw, 0)
                     norm_k = sku_k.lstrip('0')
                     entry = {"name": name_v, "cogs": cogs_v}
-                    
+
                     if sku_k not in lookup or lookup[sku_k]["cogs"] == 0:
                         lookup[sku_k] = entry
                     if norm_k and (norm_k not in lookup or lookup[norm_k]["cogs"] == 0):
                         lookup[norm_k] = entry
+
+            _STOCK_CACHE_MEM["data"] = lookup
+            _STOCK_CACHE_MEM["loaded_at"] = now_ts
     except Exception as e:
         print(f"   ⚠️ [STOCK CACHE] Gagal load stock_live_cache: {e}")
     return lookup
@@ -96,7 +107,8 @@ def get_stock_cache():
 def get_existing_database_memos():
     existing_map = {}
     try:
-        url = f"{SUPABASE_URL}/rest/v1/memo_pengajuan?select=*"
+        # Hanya tarik 4 kolom ringan (JANGAN select=* dengan items JSON)
+        url = f"{SUPABASE_URL}/rest/v1/memo_pengajuan?select=id,tanggal,tujuan,status_adj"
         res = requests.get(url, headers=HEADERS, timeout=30)
         if res.status_code == 200:
             for m in res.json():
