@@ -130,30 +130,22 @@ def run_sync():
     print(f"   📂 Ditemukan {len(existing_db_memos)} riwayat memo di database.")
 
     download_url = SPREADSHEET_URL
+    sheet_id = ""
     match = re.search(r'/spreadsheets/d/([a-zA-Z0-9-_]+)', SPREADSHEET_URL)
     if match:
         sheet_id = match.group(1)
         download_url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/export?format=xlsx"
 
-    try:
-        xl = pd.ExcelFile(download_url)
-        all_sheets = xl.sheet_names
-        # Cari sheet yang namanya mengandung MARKOM, jika tidak ada pakai sheet pertama
-        target_sheet = next((s for s in all_sheets if "MARKOM" in s.strip().upper()), all_sheets[0])
-        print(f"   🎯 Mengakses Sheet: '{target_sheet}'...")
-        df = pd.read_excel(xl, sheet_name=target_sheet)
-    except Exception as e:
-        print(f"   ⚠️ Gagal via Excel, mencoba direct CSV: {e}")
-        try:
-            csv_url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/export?format=csv"
-            df = pd.read_csv(csv_url)
-        except Exception as e2:
-            print(f"   ❌ [MARKOM SYNC] Gagal mengunduh spreadsheet: {e2}")
-            return False
+    if not download_url:
+        return False, "SPREADSHEET_URL kosong."
 
-    if df.empty or df.shape[1] < 4:
-        print("   ⚠️ [MARKOM SYNC] Sheet kosong atau jumlah kolom kurang.")
-        return False
+    try:
+        resp = requests.get(download_url, timeout=30)
+        if resp.status_code != 200:
+            return False, f"Gagal unduh spreadsheet (HTTP {resp.status_code})"
+        df = pd.read_excel(io.BytesIO(resp.content))
+    except Exception as e:
+        return False, f"Gagal membaca file spreadsheet: {e}"
 
     def find_col(candidates, default_idx):
         for cand in candidates:

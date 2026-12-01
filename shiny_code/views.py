@@ -2278,11 +2278,14 @@ def warehouse_activity_monitor_view(state: AppState):
         ui.div(
             ui.span("Choose branch:", style="font-size: 11px; font-weight: 800; color: #4A5568; margin-bottom: 2px; display: block;"),
             ui.tags.select(
-                *[ui.tags.option(opt, value=opt, selected=(opt == state.ll01_global_store())) for opt in [
+                *[ui.tags.option(
+                    opt if opt in ["SEMUA", "JEZ SURABAYA", "ONLINE HUB SURABAYA", "JEZ SIDOARJO", "JEZ SEMARANG"] else f"{opt} (Tab 4 Only)",
+                    value=opt,
+                    selected=(opt == state.ll01_global_store())
+                ) for opt in [
                     "SEMUA", 
-                    "JEZ SURABAYA", "JEZ KEDIRI", "JEZ MALANG", 
-                    "JEZ JEMBER", "JEZ SIDOARJO", "JEZ SEMARANG",
-                    "HUB JAKARTA", "ONLINE HUB SURABAYA", "ONLINE HUB MALANG"
+                    "JEZ SURABAYA", "ONLINE HUB SURABAYA", "JEZ SIDOARJO", "JEZ SEMARANG",
+                    "JEZ KEDIRI", "JEZ MALANG", "JEZ JEMBER", "HUB JAKARTA", "ONLINE HUB MALANG"
                 ]],
                 id="ll01_global_store",
                 onchange="Shiny.setInputValue('change_ll01_global_store', this.value, {priority: 'event'})",
@@ -3798,7 +3801,6 @@ def cycle_count_monitoring_view(state: AppState):
             ),
             style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.75rem; flex-wrap: wrap; gap: 8px;"
         ),
-        ui.output_ui("ccm_schedule_table_ui"),
         ui.output_ui("ccm_schedule_table_ui"),
         style="padding: 0.5rem 0;"
     )

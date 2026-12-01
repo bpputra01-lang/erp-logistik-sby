@@ -4708,14 +4708,11 @@ def server(input: Inputs, output: Outputs, session: Session):
     @reactive.event(input.btn_open_audit_detail_modal)
     def _open_audit_detail():
         a_id = input.btn_open_audit_detail_modal()
-        target = next((h for h in state.auditor_history_list() if h.get("id") == a_id), None)
+        target = state.fetch_audit_session_detail(a_id)
         if not target:
             ui.notification_show("Data sesi audit tidak ditemukan!", type="error")
             return
-        
-        # Set data detail ke state agar UI reaktif merender halaman detail
         state.auditor_selected_detail.set(target)
-        # Buka modal menggunakan UI interaktif Shiny yang aman
         from views import show_audit_detail_modal
         show_audit_detail_modal(target)
 
@@ -4781,11 +4778,11 @@ def server(input: Inputs, output: Outputs, session: Session):
     @reactive.event(input.btn_prepare_audit_pdf)
     def _prep_audit_pdf():
         a_id = input.btn_prepare_audit_pdf()
-        matches = [h for h in state.auditor_history_list() if h.get("id") == a_id]
-        if matches:
-            state.auditor_selected_for_pdf.set(matches[0])
+        target = state.fetch_audit_session_detail(a_id)
+        if target:
+            state.auditor_selected_for_pdf.set(target)
             ui.notification_show(f"File PDF untuk {a_id} siap diunduh!", type="message", duration=3)
-
+            
     @render.download(filename=lambda: f"{str(state.auditor_selected_for_pdf().get('id', 'AUDIT')).replace('/', '_')}.pdf" if state.auditor_selected_for_pdf() else "AUDIT_REPORT.pdf")
     def btn_dl_audit_pdf_file_hidden():
         from config import generate_audit_pack_pdf_bytes
@@ -4950,11 +4947,10 @@ def server(input: Inputs, output: Outputs, session: Session):
             client = get_supabase()
             if client and ma_id > 0:
                 # 🌟 SINTAKS RESMI SUPABASE PYTHON (.eq dan .limit)
-                res_items = client.table("jezpro_adjustment_items") \
-                                  .select("*") \
-                                  .eq("ma_id", ma_id) \
-                                  .limit(1000) \
-                                  .execute()
+                q_ma = client.table("jezpro_adjustment_items").select("*").eq("ma_id", ma_id)
+                if hasattr(q_ma, "params"):
+                    q_ma.params.append("limit=1000")
+                res_items = q_ma.execute()
                 if res_items and hasattr(res_items, 'data') and res_items.data:
                     matched_items = res_items.data
         except Exception as e:
@@ -5455,8 +5451,7 @@ def server(input: Inputs, output: Outputs, session: Session):
     def _auto_scrape_markom_timer():
         reactive.invalidate_later(900)  # 15 menit
         with reactive.isolate():
-            if state.logged_in():
-                # Jalankan sync secara aman di loop Shiny tanpa membuat thread liar
+            if state.logged_in() and state.main_menu() in ["Memo Pengajuan", "memo_pengajuan", "memo-pengajuan"]:
                 try:
                     state.load_memo_data()
                 except Exception as e:

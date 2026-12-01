@@ -2914,7 +2914,7 @@ class AppState:
                         if not isinstance(r, dict) or is_other_branch(r):
                             continue
                         raw_dt = extract_val(r, [
-                            "instock_at", "scanned_at", "disappeared_at", "created_at",
+                            "datetime", "instock_at", "scanned_at", "disappeared_at", "created_at",
                             "updated_at", "waktu", "timestamp", "tanggal", "date"
                         ], None)
                         ev_ts = parse_wib_ts(raw_dt)
@@ -2923,7 +2923,7 @@ class AppState:
 
                         s_raw = extract_val(r, ["sku", "barcode_sku", "barcode", "item_code", "kode_sku"], "")
                         b_in_raw = extract_val(r, [
-                            "bin_instock", "bin_code", "bin", "bin_target", "bin_tujuan",
+                            "product_location", "bin_instock", "bin_code", "bin", "bin_target", "bin_tujuan",
                             "to_bin", "target_bin", "lokasi", "rak"
                         ], "")
 
@@ -7934,7 +7934,14 @@ class AppState:
         try:
             client = get_supabase()
             if client:
-                res = client.table("audit_sessions").select("*").order("created_at", desc=True).execute()
+                # Hemat Egress: Jangan tarik 'items' JSON dan gambar TTD base64 saat login!
+                cols = (
+                    "id,company,branch,count_date,start_time,end_time,count_method,"
+                    "lead_auditor,manager,supervisor,counter_name,currency,"
+                    "total_sku,total_qty_system,total_qty_physical,total_variance_qty,"
+                    "total_findings,findings,created_at"
+                )
+                res = client.table("audit_sessions").select(cols).order("created_at", desc=True).execute()
                 if res and hasattr(res, 'data') and res.data:
                     self.auditor_history_list.set(res.data)
                 else:
@@ -7942,6 +7949,23 @@ class AppState:
         except Exception as e:
             print("Supabase load audit history error:", e)
 
+    def fetch_audit_session_detail(self, audit_id: str):
+        """Tarik items & tanda tangan base64 HANYA saat user membuka detail / menyiapkan PDF."""
+        target = next((h for h in self.auditor_history_list() if h.get("id") == audit_id), None)
+        if target and "items" in target and "sign_counter_img" in target:
+            return target
+        try:
+            client = get_supabase()
+            if client:
+                res = client.table("audit_sessions").select("*").eq("id", audit_id).execute()
+                if res and hasattr(res, "data") and res.data:
+                    full_row = res.data[0]
+                    updated = [full_row if h.get("id") == audit_id else h for h in self.auditor_history_list()]
+                    self.auditor_history_list.set(updated)
+                    return full_row
+        except Exception as e:
+            print("Gagal fetch detail audit session:", e)
+        return target
     def save_audit_session_to_supabase(self, form_meta: dict):
         try:
             if self._raw_df_auditor_filtered.empty:
@@ -8242,13 +8266,10 @@ class AppState:
             client = get_supabase()
             if not client: return False, "Koneksi Supabase gagal!"
 
-            # 1. Ambil Header Dokumen
+            # Cukup tarik header; rincian item ditarik on-demand saat klik 'Lihat Item' di app.py
             res_h = client.table("jezpro_transfer_headers").select("*").order("aging_hours", desc=True).execute()
-            # 2. Ambil Detail Item Barang
-            res_i = client.table("jezpro_transfer_items").select("*").execute()
-
             self.ll01_tf_headers.set(res_h.data if res_h and res_h.data else [])
-            self.ll01_tf_items.set(res_i.data if res_i and res_i.data else [])
+            self.ll01_tf_items.set([])
             return True, "Data Transfer Stok berhasil dimuat!"
         except Exception as e:
             return False, f"Gagal load transfer: {e}"
@@ -8290,14 +8311,29 @@ class AppState:
     # TAB 4: BUFFER & TRANSIT STOCK DARI SUPABASE (LENGKAP DENGAN QC & REFUND)
     # ==========================================================================
     def load_special_buffer_stock_from_supabase(self):
-        """Menarik seluruh data stock dari table 'stock_live_cache' dan memfilter BIN transit/buffer"""
+        """Ambil stok buffer/transit dari row ringkas BUFFER_TRANSIT_LATEST (~150 KB), fallback ke scan penuh bila belum ada."""
         try:
             import json
             client = get_supabase()
             if not client:
                 return False, "Koneksi ke Supabase gagal!"
 
-            res = client.table("stock_live_cache").select("*").execute()
+            # 1. Coba tarik cache buffer ringan yang sudah diekstrak scraper
+            res_fast = client.table("stock_live_cache").select("stock_data").eq("id", "BUFFER_TRANSIT_LATEST").execute()
+            if res_fast and res_fast.data:
+                raw_buf = res_fast.data[0].get("stock_data", [])
+                if isinstance(raw_buf, str):
+                    try: raw_buf = json.loads(raw_buf)
+                    except Exception: raw_buf = []
+                if isinstance(raw_buf, list) and len(raw_buf) > 0:
+                    self.ll01_special_stock_list.set(raw_buf)
+                    return True, f"Berhasil memuat {len(raw_buf):,} baris stok buffer/transit."
+
+            # 2. Fallback (kecualikan row SYSTEM_META)
+            q = client.table("stock_live_cache").select("branch,stock_data")
+            if hasattr(q, "params"):
+                q.params.append("branch=neq.SYSTEM_META")
+            res = q.execute()
             if not res or not res.data:
                 self.ll01_special_stock_list.set([])
                 return True, "Data stock_live_cache kosong di Supabase."
@@ -8308,52 +8344,35 @@ class AppState:
                         return item_dict[c]
                 return default
 
-            # 🌟 TAMBAHKAN KATA KUNCI "GAGAL QC", "QC", DAN "REFUND"
-            target_keywords = ["KARANTINA", "INB", "PUTAWAY", "OUT", "GAGAL QC", "QC", "REFUND"]
             matched_records = []
-
             for row in res.data:
                 branch_name = row.get("branch", "-")
+                if str(branch_name).upper() == "SYSTEM_META":
+                    continue
                 stock_raw = row.get("stock_data", [])
-
                 if isinstance(stock_raw, str):
-                    try:
-                        stock_items = json.loads(stock_raw)
-                    except Exception:
-                        stock_items = []
+                    try: stock_items = json.loads(stock_raw)
+                    except Exception: stock_items = []
                 elif isinstance(stock_raw, list):
                     stock_items = stock_raw
                 else:
                     stock_items = []
 
                 for it in stock_items:
-                    if not isinstance(it, dict):
-                        continue
-
+                    if not isinstance(it, dict): continue
                     bin_val = str(extract_field(it, ["BIN", "bin", "lokasi", "LOKASI", "Bin Code", "BIN CODE"], "")).strip().upper()
-                    if not bin_val:
-                        continue
+                    if not bin_val: continue
 
-                    # Klasifikasi tipe buffer
                     matched_types = []
-                    if "KARANTINA" in bin_val:
-                        matched_types.append("KARANTINA")
-                    if "INB" in bin_val or "INBOUND" in bin_val:
-                        matched_types.append("INBOUND")
-                    if "PUTAWAY" in bin_val:
-                        matched_types.append("PUTAWAY")
-                    if "OUT" in bin_val or "OUTBOUND" in bin_val:
-                        matched_types.append("OUT")
-                    # 🌟 DETEKSI BIN GAGAL QC & REFUND
-                    if "GAGAL QC" in bin_val or "QC" in bin_val:
-                        matched_types.append("GAGAL QC")
-                    if "REFUND" in bin_val:
-                        matched_types.append("REFUND")
+                    if "KARANTINA" in bin_val: matched_types.append("KARANTINA")
+                    if "INB" in bin_val or "INBOUND" in bin_val: matched_types.append("INBOUND")
+                    if "PUTAWAY" in bin_val: matched_types.append("PUTAWAY")
+                    if "OUT" in bin_val or "OUTBOUND" in bin_val: matched_types.append("OUT")
+                    if "GAGAL QC" in bin_val or "QC" in bin_val: matched_types.append("GAGAL QC")
+                    if "REFUND" in bin_val: matched_types.append("REFUND")
 
                     if matched_types:
-                        qty_raw = extract_field(it, ["QTY SYSTEM", "QTY SYS", "QTY", "qty", "STOK", "QUANTITY", "stok", "Jumlah"], 0)
-                        qty_val = safe_int(qty_raw, 0)
-
+                        qty_val = safe_int(extract_field(it, ["QTY SYSTEM", "QTY SYS", "QTY", "qty", "STOK", "QUANTITY", "stok", "Jumlah"], 0), 0)
                         if qty_val > 0:
                             matched_records.append({
                                 "branch": branch_name,
@@ -8527,7 +8546,12 @@ class AppState:
         try:
             client = get_supabase()
             if client:
-                res = client.table("warehouse_compliance_audits").select("*").order("created_at", desc=True).execute()
+                cols = (
+                    "id,company,branch,address,lead_auditor,auditee,audit_date,"
+                    "audit_type,doc_no,trading_period,scope,total_poin_maks,"
+                    "total_poin_diraih,score_pct,grade,passed,created_at"
+                )
+                res = client.table("warehouse_compliance_audits").select(cols).order("created_at", desc=True).execute()
                 if res and hasattr(res, 'data') and res.data:
                     self.comp_audit_history_list.set(res.data)
                 else:
@@ -8989,9 +9013,13 @@ class AppState:
             # 2. Jika hari ini kosong atau gagal, ambil data tabel (tanpa .limit())
             if not all_data:
                 try:
-                    res_all = client.table("jezpro_instock_daily").select("*").execute()
+                    q_all = client.table("jezpro_instock_daily").select("*")
+                    if hasattr(q_all, "params"):
+                        q_all.params.append("order=id.desc")
+                        q_all.params.append("limit=300")
+                    res_all = q_all.execute()
                     if res_all and hasattr(res_all, "data") and res_all.data:
-                        all_data = res_all.data[:300]  # 👈 Batasi 300 data langsung di Python
+                        all_data = res_all.data[:300]
                 except Exception as e_select:
                     print("Query fallback select gagal:", e_select)
                     self.iv_processed.set(True)
@@ -9204,15 +9232,6 @@ class AppState:
         else:
             return False, "Item tidak ada di list!"
         
-        def get_instock_diff_minutes(r):
-            ts = r.get("disappeared_at") or r.get("created_at")
-            if not ts or str(ts).strip() in ["", "-", "None", "nan"]: return 999999.0
-            try:
-                dt = pd.to_datetime(ts)
-                if dt.tzinfo is None: dt = dt.tz_localize('UTC').tz_convert('Asia/Jakarta')
-                else: dt = dt.tz_convert('Asia/Jakarta')
-                return max(0.0, (now_jakarta - dt).total_seconds() / 60.0)
-            except Exception: return 999999.0
 
         # 1. Refresh Tab 1 (Pending)
         transit_records = []
@@ -9774,14 +9793,14 @@ class AppState:
     # LOGIKA BARU: LOAD UNIQUE BIN DARI SUPABASE (stock_live_cache)
     # ==============================================================================
     def load_bins_from_stock_cache(self, branch_name: str):
-        """Mengambil unique BIN dari kolom B (index 1) di stock_live_cache"""
+        """Mengambil unique BIN dari _META (~2 KB), fallback ke stock_data bila belum ada."""
         try:
             client = get_supabase()
             if not client:
                 return []
 
             BRANCH_KEY_MAP = {
-                "HUB JAKARTA": "HUB_JAKARTA_LATEST",
+                "HUB JAKARTA": "JAKARTA_LATEST",
                 "SEMARANG": "SEMARANG_LATEST",
                 "SIDOARJO": "SIDOARJO_LATEST",
                 "KEDIRI": "KEDIRI_LATEST",
@@ -9790,17 +9809,28 @@ class AppState:
                 "MALANG": "MALANG_LATEST"
             }
             cache_id = BRANCH_KEY_MAP.get(branch_name.upper(), f"{branch_name.upper()}_LATEST")
+
+            # 1. Coba tarik dari _META (ringan ~2 KB)
+            res_meta = client.table("stock_live_cache").select("stock_data").eq("id", f"{cache_id}_META").execute()
+            if res_meta and res_meta.data:
+                meta_raw = res_meta.data[0].get("stock_data", [])
+                if isinstance(meta_raw, str):
+                    meta_raw = json.loads(meta_raw)
+                if isinstance(meta_raw, list) and meta_raw and isinstance(meta_raw[0], dict):
+                    bins_meta = meta_raw[0].get("unique_bins", [])
+                    if bins_meta:
+                        self.cca_available_bins_from_db.set(bins_meta)
+                        return bins_meta
+
+            # 2. Fallback ke full stock_data
             res = client.table("stock_live_cache").select("stock_data").eq("id", cache_id).execute()
-            
             unique_bins = set()
             if res and res.data:
                 raw_stock = res.data[0].get("stock_data", [])
                 if isinstance(raw_stock, str):
                     raw_stock = json.loads(raw_stock)
-                
                 for item in raw_stock:
                     if isinstance(item, dict):
-                        # Ambil dari Kolom B / Key 'BIN' / 'LOKASI'
                         b_val = str(item.get("BIN", item.get("bin", item.get("lokasi", "")))).strip().upper()
                         if b_val and b_val not in ["NAN", "NONE", "-"]:
                             unique_bins.add(b_val)
@@ -10256,33 +10286,42 @@ class AppState:
             self.ccm_blank_bins_list.set(blank_list)
 
             # ------------------------------------------------------------------
-            # 5. Akurasi Stok: 100% - (Total Miss / Total Stok) (Poin 2)
+            # 5. Akurasi Stok: Ambil total stok dari _META (ringan), fallback ke full JSON
             # ------------------------------------------------------------------
             BRANCH_KEY_MAP = {
-                "HUB JAKARTA": "HUB_JAKARTA_LATEST", "SEMARANG": "SEMARANG_LATEST",
+                "HUB JAKARTA": "JAKARTA_LATEST", "SEMARANG": "SEMARANG_LATEST",
                 "SIDOARJO": "SIDOARJO_LATEST", "KEDIRI": "KEDIRI_LATEST",
                 "JEMBER": "JEMBER_LATEST", "SURABAYA": "SURABAYA_LATEST", "MALANG": "MALANG_LATEST"
             }
             cache_id = BRANCH_KEY_MAP.get(branch, f"{branch.replace(' ', '_')}_LATEST")
 
-            stock_res = client.table("stock_live_cache").select("stock_data").eq("id", cache_id).execute()
-            if not stock_res or not stock_res.data:
-                stock_res = client.table("stock_live_cache").select("stock_data").eq("branch", branch).execute()
-
             total_stock_branch = 0
-            if stock_res and stock_res.data:
-                first_row = stock_res.data[0]
-                if isinstance(first_row, dict):
-                    s_data = first_row.get("stock_data", [])
-                    if isinstance(s_data, str):
-                        try: s_data = json.loads(s_data)
-                        except Exception: s_data = []
-                    if isinstance(s_data, list):
-                        for item in s_data:
-                            if isinstance(item, dict):
-                                total_stock_branch += safe_int(item.get("QTY SYSTEM", item.get("qty", 0)))
-                            elif isinstance(item, list) and len(item) > 9:
-                                total_stock_branch += safe_int(item[9])
+            meta_res = client.table("stock_live_cache").select("total_rows,stock_data").eq("id", f"{cache_id}_META").execute()
+            if meta_res and meta_res.data:
+                m_row = meta_res.data[0]
+                total_stock_branch = safe_int(m_row.get("total_rows", 0))
+                if total_stock_branch == 0:
+                    m_sd = m_row.get("stock_data", [])
+                    if isinstance(m_sd, list) and m_sd and isinstance(m_sd[0], dict):
+                        total_stock_branch = safe_int(m_sd[0].get("total_stock_qty", 0))
+            else:
+                stock_res = client.table("stock_live_cache").select("stock_data").eq("id", cache_id).execute()
+                if not stock_res or not stock_res.data:
+                    stock_res = client.table("stock_live_cache").select("stock_data").ilike("branch", f"%{branch}%").execute()
+
+                if stock_res and stock_res.data:
+                    first_row = stock_res.data[0]
+                    if isinstance(first_row, dict):
+                        s_data = first_row.get("stock_data", [])
+                        if isinstance(s_data, str):
+                            try: s_data = json.loads(s_data)
+                            except Exception: s_data = []
+                        if isinstance(s_data, list):
+                            for item in s_data:
+                                if isinstance(item, dict):
+                                    total_stock_branch += safe_int(item.get("QTY SYSTEM", item.get("qty", 0)))
+                                elif isinstance(item, list) and len(item) > 9:
+                                    total_stock_branch += safe_int(item[9])
 
             self.ccm_total_stock_val.set(total_stock_branch)
 
@@ -10297,7 +10336,8 @@ class AppState:
             # ------------------------------------------------------------------
             # 6. Adjustment Items (jezpro_adjustment_headers & items)
             # ------------------------------------------------------------------
-            adj_res = client.table("jezpro_adjustment_headers").select("*").eq("store_name", branch).execute()
+            branch_kw = branch.replace("JEZ ", "").strip().upper()
+            adj_res = client.table("jezpro_adjustment_headers").select("ma_id,store_name,note").ilike("store_name", f"%{branch_kw}%").execute()
             valid_ma_ids = []
             if adj_res and adj_res.data:
                 for ah in adj_res.data:
@@ -10310,11 +10350,11 @@ class AppState:
             qty_adj_m, val_adj_m = 0, 0
 
             if valid_ma_ids:
-                items_res = client.table("jezpro_adjustment_items").select("*").in_("ma_id", valid_ma_ids).execute()
+                items_res = client.table("jezpro_adjustment_items").select("ma_id,qty_so,qty_system,cogs_price").in_("ma_id", valid_ma_ids).execute()
                 for it in (items_res.data or []):
                     if not isinstance(it, dict): continue
                     diff_q = safe_int(it.get("qty_so", 0)) - safe_int(it.get("qty_system", 0))
-                    cogs = safe_int(it.get("cogs", it.get("harga_beli", 0)))
+                    cogs = safe_int(it.get("cogs_price") if it.get("cogs_price") is not None else it.get("cogs", it.get("harga_beli", 0)))
                     if diff_q > 0:
                         qty_adj_p += diff_q
                         val_adj_p += diff_q * cogs
@@ -10326,36 +10366,14 @@ class AppState:
             val_adj_sub = val_adj_p - val_adj_m
 
             # ------------------------------------------------------------------
-            # 7. Net Sales (jezpro_daily_net_sales) - (Poin 3 & Poin 6)
+            # 7. Net Sales (Surabaya & Malang otomatis gabung JEZ + Online Hub)
             # ------------------------------------------------------------------
-            branch_keyword = branch.replace("JEZ ", "").strip().upper()
-            sales_res = client.table("jezpro_daily_net_sales").select("*").execute()
-            
-            net_sales = 0
-            if sales_res and sales_res.data:
-                for r in sales_res.data:
-                    if not isinstance(r, dict): continue
-                    st_name = str(r.get("store_name", "")).strip().upper()
-                    
-                    # Cocokkan nama toko (misal 'JEZ SIDOARJO' untuk cabang SIDOARJO)
-                    if branch_keyword not in st_name:
-                        continue
-
-                    dt_s = str(r.get("date", r.get("created_at", "")))[:10]
-
-                    # Filter tanggal hanya jika tanggal awal & akhir di Tab 2 diisi
-                    if tgl_s and tgl_e:
-                        if tgl_s <= dt_s <= tgl_e:
-                            net_sales += safe_int(r.get("net_sales", 0))
-                    else:
-                        # Default: Ikuti Bulan dan Tahun terpilih
-                        if dt_s.startswith(f"{year}-{mo_num}"):
-                            net_sales += safe_int(r.get("net_sales", 0))
+            net_sales = self._calculate_net_sales(client, branch_kw, tgl_s, tgl_e, year, mo_num)
 
             sales_label = f"{tgl_s} s/d {tgl_e}" if (tgl_s and tgl_e) else f"Bulan {month} {year}"
             self.ccm_sales_period_label.set(sales_label)
 
-            btsb_val = net_sales * 0.00015
+            btsb_val = net_sales * 0.0015
             btsb_abs_pct = (val_adj_abs / net_sales * 100.0) if net_sales > 0 else 0.0
             btsb_sub_pct = (val_adj_sub / net_sales * 100.0) if net_sales > 0 else 0.0
 
@@ -10417,28 +10435,38 @@ class AppState:
     # HELPER TERPUSAT: PENJUMLAHAN HARIAN NET SALES (MENDUKUNG RENTANG TANGGAL)
     # ==============================================================================
     def _calculate_net_sales(self, client, branch_keyword, tgl_s, tgl_e, year, mo_num):
-        """Menjumlahkan seluruh data harian net_sales berdasarkan rentang tanggal atau bulan"""
+        """Menjumlahkan net_sales harian (Surabaya & Malang otomatis gabung JEZ + Online Hub)."""
         try:
-            res = client.table("jezpro_daily_net_sales").select("*").execute()
-            if not res or not hasattr(res, 'data') or not res.data:
-                return 0
+            q = client.table("jezpro_daily_net_sales").select("date,created_at,store_name,net_sales")
+            q = q.ilike("store_name", f"%{branch_keyword}%")
 
             d_start = pd.to_datetime(tgl_s).date() if tgl_s and tgl_s != "None" else None
             d_end = pd.to_datetime(tgl_e).date() if tgl_e and tgl_e != "None" else None
 
+            # Filter tanggal di level query Supabase jika tersedia params
+            if hasattr(q, "params"):
+                if d_start and d_end:
+                    q.params.append(f"date=gte.{d_start.strftime('%Y-%m-%d')}")
+                    q.params.append(f"date=lte.{d_end.strftime('%Y-%m-%d')}")
+                elif not d_start and not d_end:
+                    import calendar
+                    last_d = calendar.monthrange(int(year), int(mo_num))[1]
+                    q.params.append(f"date=gte.{year}-{int(mo_num):02d}-01")
+                    q.params.append(f"date=lte.{year}-{int(mo_num):02d}-{last_d:02d}")
+
+            res = q.execute()
+            if not res or not hasattr(res, 'data') or not res.data:
+                return 0
+
             net_sales = 0
             for r in res.data:
-                if not isinstance(r, dict):
-                    continue
-                
+                if not isinstance(r, dict): continue
                 st_name = str(r.get("store_name", "")).strip().upper()
                 if branch_keyword not in st_name:
                     continue
 
                 raw_dt = r.get("date") or r.get("created_at")
-                if not raw_dt:
-                    continue
-
+                if not raw_dt: continue
                 try:
                     rec_date = pd.to_datetime(raw_dt).date()
                 except Exception:
@@ -10446,18 +10474,13 @@ class AppState:
 
                 val_ns = safe_int(r.get("net_sales") if r.get("net_sales") is not None else r.get("NET_SALES", 0))
 
-                # Akumulasi (SUM) Presisi Berdasarkan Rentang Tanggal
                 if d_start and d_end:
-                    if d_start <= rec_date <= d_end:
-                        net_sales += val_ns
+                    if d_start <= rec_date <= d_end: net_sales += val_ns
                 elif d_start:
-                    if rec_date >= d_start:
-                        net_sales += val_ns
+                    if rec_date >= d_start: net_sales += val_ns
                 elif d_end:
-                    if rec_date <= d_end:
-                        net_sales += val_ns
+                    if rec_date <= d_end: net_sales += val_ns
                 else:
-                    # Jika filter tanggal kosong, ikuti Bulan & Tahun di atas
                     if rec_date.year == year and rec_date.month == int(mo_num):
                         net_sales += val_ns
 
