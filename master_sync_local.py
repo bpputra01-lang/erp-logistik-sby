@@ -23,7 +23,6 @@ STORE_ID_SURABAYA = 3
 BRANCH_SURABAYA = "JEZ SURABAYA"
 WIB = timezone(timedelta(hours=7))
 
-# Map 9 cabang lengkap untuk stock_live_cache (Modul 3)
 BRANCH_MAP = {
     "JEZ SURABAYA": {"st_id": 3, "db_id": "SURABAYA_LATEST"},
     "JEZ KEDIRI": {"st_id": 5, "db_id": "KEDIRI_LATEST"},
@@ -35,20 +34,6 @@ BRANCH_MAP = {
     "ONLINE HUB SURABAYA": {"st_id": 30, "db_id": "ONL_SBY_LATEST"},
     "ONLINE HUB MALANG": {"st_id": 20, "db_id": "ONL_MLG_LATEST"},
 }
-
-# Map khusus 4 cabang untuk Warehouse Monitor (Modul 2)
-MONITOR_BRANCH_MAP = {
-    "JEZ SURABAYA": {"st_id": 3, "db_id": "SURABAYA_LATEST"},
-    "ONLINE HUB SURABAYA": {"st_id": 30, "db_id": "ONL_SBY_LATEST"},
-    "JEZ SEMARANG": {"st_id": 53, "db_id": "SEMARANG_LATEST"},
-    "JEZ SIDOARJO": {"st_id": 8, "db_id": "SIDOARJO_LATEST"},
-}
-
-def is_allowed_monitor_store(store_str):
-    s = strip_html(store_str).upper()
-    if not s:
-        return False
-    return any(k in s for k in ["SURABAYA", "SEMARANG", "SIDOARJO"])
 
 HEADERS_SB = {
     "apikey": SUPABASE_KEY,
@@ -202,13 +187,6 @@ def relogin_jezpro(session):
         print(f"❌ Gagal login ulang: {e}")
         return False
 
-_INSTOCK_SB_CACHE = {
-    "date": "",
-    "records": [],
-    "next_id": None,
-    "last_sync_ts": 0.0,
-    "cleaned_date": ""
-}
 # ==============================================================================
 # MODUL 1: INSTOCK DAILY SURABAYA (BACKGROUND THREAD)
 # ==============================================================================
@@ -216,18 +194,14 @@ def run_module_instock_daily(session):
     now_wib = datetime.now(WIB)
     today_str = now_wib.strftime("%Y-%m-%d")
     date_param = f"{today_str}|{today_str}"
-    now_ts = time.time()
 
     print(f"⚡ [{now_wib.strftime('%H:%M:%S')}] [INSTOCK SBY] Memeriksa pergerakan stok harian Surabaya...")
 
-    # Cleanup hari sebelumnya cukup 1x per hari
-    if _INSTOCK_SB_CACHE["cleaned_date"] != today_str:
-        try:
-            cleanup_url = f"{SUPABASE_URL}/rest/v1/jezpro_instock_daily?sync_date=lt.{today_str}"
-            requests.delete(cleanup_url, headers=HEADERS_SB, timeout=10)
-            _INSTOCK_SB_CACHE["cleaned_date"] = today_str
-        except Exception:
-            pass
+    try:
+        cleanup_url = f"{SUPABASE_URL}/rest/v1/jezpro_instock_daily?sync_date=lt.{today_str}"
+        requests.delete(cleanup_url, headers=HEADERS_SB, timeout=10)
+    except Exception:
+        pass
 
     url_stk = "https://jezpro.id/stock_tracking_datatables"
     params = {
@@ -337,28 +311,12 @@ def run_module_instock_daily(session):
 
     tracking_today = list(grouped_tracking.values())
 
-    # Cache Supabase read: hanya fetch saat ganti hari / startup / tiap 15 menit (hemat egress!)
-    if _INSTOCK_SB_CACHE["date"] != today_str or (now_ts - _INSTOCK_SB_CACHE["last_sync_ts"] >= 900):
-        sb_url = (
-            f"{SUPABASE_URL}/rest/v1/jezpro_instock_daily"
-            f"?select=id,barcode_sku,bin_code,qty,status,matched_mutasi_id"
-            f"&sync_date=eq.{today_str}"
-        )
-        try:
-            res_sb = requests.get(sb_url, headers=HEADERS_SB, timeout=15)
-            _INSTOCK_SB_CACHE["records"] = res_sb.json() if res_sb.status_code == 200 else []
-            _INSTOCK_SB_CACHE["date"] = today_str
-            _INSTOCK_SB_CACHE["last_sync_ts"] = now_ts
-        except Exception:
-            if _INSTOCK_SB_CACHE["date"] != today_str:
-                _INSTOCK_SB_CACHE["records"] = []
-                _INSTOCK_SB_CACHE["date"] = today_str
-
-        if _INSTOCK_SB_CACHE["next_id"] is None:
-            _INSTOCK_SB_CACHE["next_id"] = get_next_supabase_id()
-
-    sb_records = _INSTOCK_SB_CACHE["records"]
-    current_auto_id = _INSTOCK_SB_CACHE["next_id"] or get_next_supabase_id()
+    sb_url = f"{SUPABASE_URL}/rest/v1/jezpro_instock_daily?select=*&sync_date=eq.{today_str}"
+    try:
+        res_sb = requests.get(sb_url, headers=HEADERS_SB, timeout=15)
+        sb_records = res_sb.json() if res_sb.status_code == 200 else []
+    except Exception:
+        sb_records = []
 
     waiting_by_sku_bin = {}
     waiting_by_sku_only = {}
@@ -382,6 +340,7 @@ def run_module_instock_daily(session):
         elif r.get("status") == "NEED_SETUP":
             need_setup_by_sku_bin.setdefault(key_pair, []).append(r)
 
+    current_auto_id = get_next_supabase_id()
     new_inserts = []
     updated_to_need = 0
 
@@ -413,6 +372,7 @@ def run_module_instock_daily(session):
                 res_patch = requests.patch(f"{SUPABASE_URL}/rest/v1/jezpro_instock_daily?id=eq.{t_id}", headers=HEADERS_SB, json=patch_payload)
                 if res_patch.status_code in [200, 204]:
                     matched_wait["status"] = "NEED_SETUP"
+                    matched_wait["disappeared_at"] = jam_instock_now
                     matched_wait["bin_code"] = lokasi_bin
                     matched_wait["qty"] = qty_val
                     need_setup_in_sb.append(matched_wait)
@@ -453,17 +413,10 @@ def run_module_instock_daily(session):
                 current_auto_id += 1
                 all_sb_sku_bin_keys.add(sku_bin_key)
 
-    _INSTOCK_SB_CACHE["next_id"] = current_auto_id
-
     if new_inserts:
         res_ins = requests.post(f"{SUPABASE_URL}/rest/v1/jezpro_instock_daily", headers=HEADERS_SB, json=new_inserts)
         if res_ins.status_code in [200, 201]:
             for ins in new_inserts:
-                sb_records.append({
-                    "id": ins["id"], "barcode_sku": ins["barcode_sku"],
-                    "bin_code": ins["bin_code"], "qty": ins["qty"],
-                    "status": ins["status"], "matched_mutasi_id": None
-                })
                 if ins["status"] == "NEED_SETUP":
                     need_setup_in_sb.append(ins)
 
@@ -502,7 +455,7 @@ def run_module_instock_daily(session):
 
         mutasi_today = sorted(mutasi_today, key=lambda x: x["dt_wib"])
 
-        for target in list(need_setup_in_sb):
+        for target in need_setup_in_sb:
             t_sku = clean_sku_key(target.get("barcode_sku"))
             t_qty = safe_int_val(target.get("qty"), 1)
             t_id = target.get("id")
@@ -516,15 +469,12 @@ def run_module_instock_daily(session):
 
             if matched_m:
                 if matched_m["pmt_id"]: used_mutasi_ids.add(matched_m["pmt_id"])
-                r_p = requests.patch(
+                requests.patch(
                     f"{SUPABASE_URL}/rest/v1/jezpro_instock_daily?id=eq.{t_id}",
                     headers=HEADERS_SB,
                     json={"status": "DONE_SETUP", "matched_mutasi_id": matched_m["pmt_id"], "setup_done_at": matched_m["pm_created_at"]}
                 )
-                if r_p.status_code in [200, 204]:
-                    target["status"] = "DONE_SETUP"
-                    target["matched_mutasi_id"] = matched_m["pmt_id"]
-                    done_matched += 1
+                done_matched += 1
 
     print(f"   ✅ [INSTOCK SBY] Selesai! (+{len(new_inserts)} data baru, {updated_to_need} masuk Need Setup, {done_matched} selesai disetup)\n")
 
@@ -532,16 +482,17 @@ def run_module_instock_daily(session):
 # MODUL 2: WAREHOUSE ACTIVITY MONITOR (STAGING + TF + MADJ + SINGLE ADJ)
 # ==============================================================================
 
-# --- A. STAGING TRACKING (4 CABANG, LAST 1 MONTH) ---
+# --- A. STAGING TRACKING (ALL CABANG) ---
 def fetch_staging_data(session):
-    print(f"   ⏳ [MONITOR 1/4] Menarik Data Staging & Refund (4 Cabang - Last 1 Month)...")
+    print(f"   ⏳ [MONITOR 1/4] Menarik Data Staging & Refund (All Cabang - 3 Bulan Terakhir)...")
     url_stg = "https://jezpro.id/stock_tracking_datatables"
-
+    
+    # Dinamis 90 hari terakhir (3 bulan)
     now_wib = datetime.now(WIB)
-    start_date_str = (now_wib - timedelta(days=30)).strftime("%Y-%m-%d")
+    start_date_str = (now_wib - timedelta(days=90)).strftime("%Y-%m-%d")
     today_str = now_wib.strftime("%Y-%m-%d")
     date_range = f"{start_date_str}|{today_str}"
-    cutoff_dt = now_wib.replace(tzinfo=None) - timedelta(days=30)
+    cutoff_dt = now_wib.replace(tzinfo=None) - timedelta(days=90)
 
     headers_req = {"Accept": "application/json, text/javascript, */*; q=0.01", "X-Requested-With": "XMLHttpRequest"}
 
@@ -557,7 +508,7 @@ def fetch_staging_data(session):
     all_staging_records = []
     seen_stg_ids = set()
 
-    for branch_name, b_info in MONITOR_BRANCH_MAP.items():
+    for branch_name, b_info in BRANCH_MAP.items():
         st_id = b_info["st_id"]
         for q in query_targets:
             params = {
@@ -591,13 +542,15 @@ def fetch_staging_data(session):
                 if not (is_refund or is_waiting or is_done_online): continue
 
                 dt_raw = strip_html(item.get("datetime") or item.get("plst_created") or "")
+                
+                # Filter batas 3 bulan terakhir
                 doc_dt = None
                 for fmt in ("%d/%m/%Y %H:%M:%S", "%Y-%m-%d %H:%M:%S", "%d-%m-%Y %H:%M:%S", "%d/%m/%Y", "%Y-%m-%d"):
                     try:
                         doc_dt = datetime.strptime(dt_raw[:19].strip(), fmt)
                         break
                     except Exception: pass
-
+                
                 if doc_dt and doc_dt < cutoff_dt:
                     continue
 
@@ -630,81 +583,148 @@ def fetch_staging_data(session):
                 })
             time.sleep(0.04)
 
-    print(f"   -> Terkumpul {len(all_staging_records)} data Staging/Waiting (4 Cabang, 1 Bulan).")
+    print(f"   -> Terkumpul {len(all_staging_records)} data Staging/Waiting.")
     return all_staging_records
-def fetch_all_items_for_single_tf(session, tf_id, tf_code, st_id_start, st_id_end, status_txt, now_wib, start_store="-", end_store="-", debug_first=False):
-    """Menarik detail item per dokumen Transfer Order dengan proteksi anti-crash."""
-    if not tf_id:
-        return []
 
-    headers_req = {
+# --- B. TRANSFER STOK (ALL STORE) ---
+def inspect_transfer_js_from_page(session):
+    """Membaca cuplikan JS lengkap di sekitar in_transfer_bin_datatables jika masih butuh cek kolom"""
+    try:
+        r = session.get("https://jezpro.id/transfer_stok", timeout=20)
+        if r.status_code == 200:
+            matches = re.findall(r'.{0,150}in_transfer_bin_datatables.{0,1200}', r.text, re.DOTALL)
+            for idx, m in enumerate(matches[:2], start=1):
+                print(f"      [JS IN_TF #{idx}] {' '.join(m.split())}")
+    except Exception as e:
+        print(f"      [JS INSPECT ERROR] {e}")
+
+
+def fetch_all_items_for_single_tf(session, tf_id, tf_code, st_id_start, st_id_end, status_txt, now_wib, debug_first=False):
+    all_items = []
+    url = "https://jezpro.id/in_transfer_bin_datatables"
+    headers_det = {
         "Accept": "application/json, text/javascript, */*; q=0.01",
         "X-Requested-With": "XMLHttpRequest",
         "Referer": "https://jezpro.id/transfer_stok"
     }
 
-    candidate_urls = [
-        "https://jezpro.id/transfer_detail_datatables",
-        "https://jezpro.id/transfer_stok_detail_datatables"
-    ]
+    m_tf = re.search(r'(TF[A-Z0-9\-/]+)', tf_code.upper())
+    pure_tf_code = m_tf.group(1) if m_tf else tf_code
 
-    items_out = []
-    for url_det in candidate_urls:
-        try:
-            params = {
-                "draw": "1",
-                "start": "0",
-                "length": "500",
-                "stf_id": str(tf_id),
-                "id": str(tf_id),
-                "st_id_start": str(st_id_start or ""),
-                "st_id_end": str(st_id_end or ""),
-                "_": int(time.time() * 1000)
-            }
-            res = session.get(url_det, params=params, headers=headers_req, timeout=20)
-            if res.status_code in [401, 419] or "login" in res.url:
-                if relogin_jezpro(session):
-                    res = session.get(url_det, params=params, headers=headers_req, timeout=20)
-            if res.status_code != 200:
+    def build_params(start_item, chunk_size, mode="exact_js"):
+        # WAJIB: 'search' berupa string kosong "", JANGAN kirim search[value]
+        base = {
+            "draw": "1",
+            "start": str(start_item),
+            "length": str(chunk_size),
+            "search": "",
+            "stf_code": pure_tf_code,
+            "_": int(time.time() * 1000)
+        }
+        if mode == "exact_js":
+            base.update({
+                "columns[0][data]": "article", "columns[0][name]": "article", "columns[0][searchable]": "true", "columns[0][orderable]": "false",
+                "columns[1][data]": "pl_code", "columns[1][name]": "pl_code", "columns[1][searchable]": "true", "columns[1][orderable]": "false",
+                "columns[2][data]": "stfd_qty", "columns[2][name]": "stfd_qty", "columns[2][searchable]": "false", "columns[2][orderable]": "false",
+                "columns[3][data]": "pls_qty", "columns[3][name]": "pls_qty", "columns[3][searchable]": "false", "columns[3][orderable]": "false",
+                "columns[4][data]": "st_start", "columns[4][name]": "st_start", "columns[4][searchable]": "false", "columns[4][orderable]": "false",
+                "columns[5][data]": "st_end", "columns[5][name]": "st_end", "columns[5][searchable]": "false", "columns[5][orderable]": "false",
+                "columns[6][data]": "status", "columns[6][name]": "status", "columns[6][searchable]": "false", "columns[6][orderable]": "false",
+            })
+        elif mode == "order_col2":
+            base.update({
+                "columns[0][data]": "article", "columns[0][name]": "article", "columns[0][orderable]": "false",
+                "columns[1][data]": "pl_code", "columns[1][name]": "pl_code", "columns[1][orderable]": "false",
+                "columns[2][data]": "stfd_qty", "columns[2][name]": "stfd_qty", "columns[2][orderable]": "true",
+                "columns[3][data]": "pls_qty", "columns[3][name]": "pls_qty", "columns[3][orderable]": "false",
+                "columns[4][data]": "st_start", "columns[4][name]": "st_start", "columns[4][orderable]": "false",
+                "columns[5][data]": "st_end", "columns[5][name]": "st_end", "columns[5][orderable]": "false",
+                "columns[6][data]": "status", "columns[6][name]": "status", "columns[6][orderable]": "false",
+                "order[0][column]": "2", "order[0][dir]": "desc",
+            })
+        return base
+
+    start_item = 0
+    chunk_size = 250
+    matched_mode = None
+
+    while True:
+        raw_chunk = []
+        data_json = {}
+
+        modes_to_try = [matched_mode] if matched_mode else ["exact_js", "minimal", "order_col2"]
+
+        for mode in modes_to_try:
+            try:
+                p = build_params(start_item, chunk_size, mode=mode)
+                res_det = session.get(url, params=p, headers=headers_det, timeout=20)
+                if res_det.status_code in [401, 419] or "login" in res_det.url:
+                    if relogin_jezpro(session):
+                        res_det = session.get(url, params=p, headers=headers_det, timeout=20)
+
+                if res_det.status_code == 200:
+                    j_tmp = res_det.json()
+                    chunk_tmp = j_tmp.get("data", [])
+                    if chunk_tmp:
+                        raw_chunk = chunk_tmp
+                        data_json = j_tmp
+                        matched_mode = mode
+                        break
+                    elif debug_first and start_item == 0:
+                        print(f"      [DEBUG TF {pure_tf_code}] mode={mode} -> 200 tapi data=[]")
+                elif debug_first and start_item == 0:
+                    print(f"      [DEBUG TF {pure_tf_code}] mode={mode} -> HTTP {res_det.status_code}")
+            except Exception as e:
+                if debug_first and start_item == 0:
+                    print(f"      [DEBUG TF {pure_tf_code}] mode={mode} error: {e}")
+
+        if not raw_chunk:
+            break
+
+        for it in raw_chunk:
+            if isinstance(it, dict):
+                art_str = strip_html(it.get("article") or it.get("p_name") or it.get("item_name") or "-")
+                bin_asal = strip_html(it.get("pl_code") or it.get("bin") or it.get("start_bin") or "-")
+                q_tf = safe_int_val(it.get("stfd_qty") or it.get("qty") or it.get("qty_send"), 1)
+                q_bin = safe_int_val(it.get("pls_qty") or it.get("qty_bin") or it.get("current_qty"), 0)
+                st_start = strip_html(it.get("st_start") or it.get("start_store") or "-")
+                st_end = strip_html(it.get("st_end") or it.get("end_store") or "-")
+            elif isinstance(it, list):
+                art_str = strip_html(it[0] if len(it) > 0 else "-")
+                bin_asal = strip_html(it[1] if len(it) > 1 else "-")
+                q_tf = safe_int_val(it[2] if len(it) > 2 else 1, 1)
+                q_bin = safe_int_val(it[3] if len(it) > 3 else 0, 0)
+                st_start = strip_html(it[4] if len(it) > 4 else "-")
+                st_end = strip_html(it[5] if len(it) > 5 else "-")
+            else:
                 continue
 
-            raw_list = res.json().get("data", [])
-            for it in raw_list:
-                if isinstance(it, dict):
-                    art = clean_article_name(it.get("p_name") or it.get("article") or it.get("article_name") or "-")
-                    bin_asal = clean_bin(it.get("pl_code") or it.get("bin_asal") or it.get("start_bin") or "-")
-                    q_tf = safe_int_val(it.get("stfd_qty") or it.get("qty_send") or it.get("qty_tf") or it.get("qty"), 1)
-                    q_bin = safe_int_val(it.get("pls_qty") or it.get("qty_in_bin") or it.get("stock"), 0)
-                elif isinstance(it, list) and len(it) > 4:
-                    art = clean_article_name(it[2] if len(it) > 2 else "-")
-                    bin_asal = clean_bin(it[3] if len(it) > 3 else "-")
-                    q_tf = safe_int_val(it[4] if len(it) > 4 else 1, 1)
-                    q_bin = safe_int_val(it[5] if len(it) > 5 else 0, 0)
-                else:
-                    continue
+            all_items.append({
+                "stf_code": tf_code,
+                "article_name": art_str,
+                "bin_asal": bin_asal,
+                "qty_tf": q_tf,
+                "qty_in_bin": q_bin,
+                "start_store": st_start,
+                "end_store": st_end,
+                "status": status_txt,
+                "synced_at": now_wib.isoformat()
+            })
 
-                items_out.append({
-                    "stf_code": tf_code,
-                    "article_name": art,
-                    "bin_asal": bin_asal or "-",
-                    "qty_tf": q_tf,
-                    "qty_in_bin": q_bin,
-                    "start_store": start_store,
-                    "end_store": end_store,
-                    "synced_at": now_wib.isoformat()
-                })
-            if items_out:
-                break
-        except Exception as e:
-            if debug_first:
-                print(f"      ⚠️ [TF DETAIL] {tf_code} via {url_det}: {e}")
-            continue
+        total_records_in_doc = safe_int_val(data_json.get("recordsFiltered") or data_json.get("recordsTotal"), 0)
+        start_item += len(raw_chunk)
+        if (total_records_in_doc > 0 and start_item >= total_records_in_doc) or len(raw_chunk) < chunk_size:
+            break
+        time.sleep(0.04)
 
-    return items_out
+    if debug_first and not all_items:
+        inspect_transfer_js_from_page(session)
 
-# --- B. TRANSFER STOK (4 CABANG, LAST 1 MONTH) ---
+    return all_items
+
+
 def fetch_transfer_data(session):
-    print(f"   ⏳ [MONITOR 2/4] Menarik Riwayat Transfer Stok (4 Cabang - Last 1 Month)...")
+    print(f"   ⏳ [MONITOR 2/4] Menarik Seluruh Riwayat Transfer Stok (All Store - 3 Bulan Terakhir)...")
     url_history = "https://jezpro.id/transfer_history_datatables"
     headers = {"Accept": "application/json, text/javascript, */*; q=0.01", "X-Requested-With": "XMLHttpRequest", "Referer": "https://jezpro.id/transfer_stok"}
 
@@ -747,18 +767,11 @@ def fetch_transfer_data(session):
     open_headers = []
     open_items = []
     now_wib = datetime.now(WIB).replace(tzinfo=None)
-    cutoff_dt = now_wib - timedelta(days=30)
+    cutoff_dt = now_wib - timedelta(days=90)
 
     for row in raw_history:
         status_txt = strip_html(row.get("stf_status") or row.get("status") or "").upper()
         if status_txt not in ["DRAFT", "IN PROGRESS"]:
-            continue
-
-        start_store_val = strip_html(row.get("start_store") or "-")
-        end_store_val = strip_html(row.get("end_store") or "-")
-
-        # Ambil hanya jika rute melibatkan salah satu dari 4 cabang target
-        if not (is_allowed_monitor_store(start_store_val) or is_allowed_monitor_store(end_store_val)):
             continue
 
         raw_code = strip_html(row.get("stf_code") or row.get("kode") or "")
@@ -791,8 +804,8 @@ def fetch_transfer_data(session):
             "stf_notes": strip_html(row.get("stf_notes") or "-"),
             "qty_send": safe_int_val(row.get("qty_send")),
             "qty_receive": safe_int_val(row.get("qty_receive")),
-            "start_store": start_store_val,
-            "end_store": end_store_val,
+            "start_store": strip_html(row.get("start_store") or "-"),
+            "end_store": strip_html(row.get("end_store") or "-"),
             "u_name_receive": strip_html(row.get("u_name_receive") or "-"),
             "stf_created": tgl_str if tgl_str else now_wib.isoformat(),
             "stf_status": status_txt,
@@ -802,18 +815,16 @@ def fetch_transfer_data(session):
 
         is_first = (len(open_headers) == 1)
         doc_items = fetch_all_items_for_single_tf(
-            session, tf_id, tf_code, st_id_start, st_id_end, status_txt, now_wib,
-            start_store=start_store_val, end_store=end_store_val, debug_first=is_first
+            session, tf_id, tf_code, st_id_start, st_id_end, status_txt, now_wib, debug_first=is_first
         )
         open_items.extend(doc_items)
 
     print(f"   -> Ditemukan {len(open_headers)} Surat Jalan TF Aktif & {len(open_items)} Rincian Item.")
     return open_headers, open_items
 
-
-# --- C. MASS ADJUSTMENT (4 CABANG, LAST 1 MONTH) ---
+# --- C. MASS ADJUSTMENT (ALL STORE - MENGGANTUNG 3 BULAN TERAKHIR) ---
 def fetch_mass_adjustment_data(session):
-    print(f"   ⏳ [MONITOR 3/4] Menarik Data Multiple Adjustment (4 Cabang - Last 1 Month)...")
+    print(f"   ⏳ [MONITOR 3/4] Menarik Data Multiple Adjustment (Menggantung - 3 Bulan Terakhir)...")
     url_ma = "https://jezpro.id/mass_adjustment_datatables"
     headers = {"Accept": "application/json, text/javascript, */*; q=0.01", "X-Requested-With": "XMLHttpRequest", "Referer": "https://jezpro.id/mass_adjustment"}
 
@@ -859,17 +870,13 @@ def fetch_mass_adjustment_data(session):
     open_ma_headers = []
     open_ma_items = []
     now_wib = datetime.now(WIB).replace(tzinfo=None)
-    cutoff_dt = now_wib - timedelta(days=30)
+    cutoff_dt = now_wib - timedelta(days=90)
 
     for row in raw_adjustments:
         status_raw = strip_html(row.get("ma_status") or "").upper()
         approve_raw = strip_html(row.get("approve") or "")
         is_menggantung = any(k in status_raw for k in ["MENUNGGU", "PENDING", "DRAFT", "PROGRESS"]) or "MENUNGGU" in approve_raw.upper()
         if not is_menggantung: continue
-
-        store_name_val = strip_html(row.get("st_name") or "-")
-        if not is_allowed_monitor_store(store_name_val):
-            continue
 
         raw_code = str(row.get("ma_code_show") or row.get("ma_code") or "")
         m_code = re.search(r'MADJ\d+', raw_code)
@@ -895,13 +902,14 @@ def fetch_mass_adjustment_data(session):
                     break
                 except Exception: pass
 
+        # Abaikan dokumen MADJ yang lebih tua dari 90 hari
         if dt_ma and dt_ma < cutoff_dt:
             continue
 
         open_ma_headers.append({
             "ma_id": ma_id_val,
             "ma_code": ma_code,
-            "store_name": store_name_val,
+            "store_name": strip_html(row.get("st_name") or "-"),
             "u_name": strip_html(row.get("u_name") or "-"),
             "approve": approve_raw if approve_raw else "-",
             "executor": strip_html(row.get("executor") or "-"),
@@ -913,6 +921,7 @@ def fetch_mass_adjustment_data(session):
             "synced_at": now_wib.isoformat()
         })
 
+        # Ambil rincian detail barang MADJ hanya untuk yang masuk 3 bulan terakhir
         start_item_ma = 0
         chunk_ma = 250
         while True:
@@ -972,22 +981,21 @@ def fetch_mass_adjustment_data(session):
     print(f"   -> Ditemukan {len(open_ma_headers)} MADJ Menggantung & {len(open_ma_items)} Rincian Item.")
     return open_ma_headers, open_ma_items
 
-
-# --- D. SINGLE ADJUSTMENT (4 CABANG, LAST 1 MONTH) ---
+# --- D. SINGLE ADJUSTMENT (NEED APPROVAL ALL CABANG - 3 BULAN TERAKHIR) ---
 def fetch_single_adjustment_data(session):
-    print(f"   ⏳ [MONITOR 4/4] Menarik Data Single Adjustment (4 Cabang - Last 1 Month)...")
+    print(f"   ⏳ [MONITOR 4/4] Menarik Data Single Adjustment (Need Approval - 3 Bulan Terakhir)...")
     url_single = "https://jezpro.id/adjustment_history_datatables"
     headers = {"Accept": "application/json, text/javascript, */*; q=0.01", "X-Requested-With": "XMLHttpRequest", "Referer": "https://jezpro.id/adjustment"}
 
     now_wib_dt = datetime.now(WIB)
-    start_date_30d = (now_wib_dt - timedelta(days=30)).strftime("%Y-%m-%d")
+    start_date_90d = (now_wib_dt - timedelta(days=90)).strftime("%Y-%m-%d")
     today_str = now_wib_dt.strftime("%Y-%m-%d")
-    date_range = f"{start_date_30d}|{today_str}"
-
+    date_range = f"{start_date_90d}|{today_str}"
+    
     now_wib = now_wib_dt.replace(tzinfo=None)
     clean_single_records = []
 
-    for branch_name, b_info in MONITOR_BRANCH_MAP.items():
+    for branch_name, b_info in BRANCH_MAP.items():
         st_id = b_info["st_id"]
         start_row = 0
         batch_size = 500
@@ -1312,8 +1320,6 @@ def fetch_branch_sales_90days(session, st_id, branch_name, cache_id):
         print(f"   ⚠️ [HEAVY] Tidak ada data transaksi sales 'DONE' ditemukan untuk {branch_name} dalam 2 bulan terakhir.")
 def run_module_exports_and_balancing(session):
     print(f"\n📦 [{datetime.now(WIB).strftime('%H:%M:%S')}] [HEAVY] Memulai Ekspor Stok Excel Seluruh Cabang...")
-    buffer_transit_all = []
-
     for branch_name, info in BRANCH_MAP.items():
         st_id = info["st_id"]
         db_id = info["db_id"]
@@ -1321,11 +1327,8 @@ def run_module_exports_and_balancing(session):
             print(f"   ⏳ [HEAVY] Mengunduh template stok: {branch_name}...")
             url_exp = f"https://jezpro.id/export_mass_adjustment_template?st_id={st_id}&psc_id=&br_id=&pl_id=&qty_filter=1"
             r_exp = session.get(url_exp, headers={"Referer": "https://jezpro.id/mass_adjustment"}, timeout=300)
-            if r_exp.status_code in [401, 419] or "login" in r_exp.url:
-                if relogin_jezpro(session):
-                    r_exp = session.get(url_exp, headers={"Referer": "https://jezpro.id/mass_adjustment"}, timeout=300)
-
             excel_bytes = None
+
             if "application/json" in r_exp.headers.get("Content-Type", ""):
                 notif_id = r_exp.json().get("notification_id")
                 check_url = f"https://jezpro.id/notifications/{notif_id}/open-export"
@@ -1340,95 +1343,33 @@ def run_module_exports_and_balancing(session):
             else:
                 excel_bytes = r_exp.content
 
-            if excel_bytes and excel_bytes[:1] != b"<":
+            if excel_bytes:
                 df_stk = pd.read_excel(io.BytesIO(excel_bytes))
                 df_stk["STORE_NAME"] = branch_name
                 payload = df_stk.fillna("").to_dict(orient="records")
-                now_iso = datetime.now(WIB).isoformat()
-
-                # 1. Simpan Full Stock Cache (untuk Balancing, Reloc Koli, Percentage Display)
                 requests.post(f"{SUPABASE_URL}/rest/v1/stock_live_cache", headers=HEADERS_SB, json={
-                    "id": db_id, "branch": branch_name, "updated_at": now_iso,
+                    "id": db_id, "branch": branch_name, "updated_at": datetime.now(WIB).isoformat(),
                     "total_rows": len(payload), "stock_data": payload
                 }, timeout=120)
-
-                # 2. Pre-compute Metadata Ringan (~2 KB) agar Shiny tidak perlu tarik 10 MB cuma buat ambil BIN / Total Qty
-                col_bin = next((c for c in df_stk.columns if str(c).strip().upper() in ["BIN", "LOKASI"]), df_stk.columns[1] if df_stk.shape[1] > 1 else df_stk.columns[0])
-                col_sku = next((c for c in df_stk.columns if str(c).strip().upper() in ["SKU", "BARCODE"]), df_stk.columns[2] if df_stk.shape[1] > 2 else df_stk.columns[0])
-                col_brand = next((c for c in df_stk.columns if "BRAND" in str(c).strip().upper()), df_stk.columns[3] if df_stk.shape[1] > 3 else None)
-                col_item = next((c for c in df_stk.columns if any(k in str(c).strip().upper() for k in ["ITEM NAME", "ARTIKEL"])), df_stk.columns[4] if df_stk.shape[1] > 4 else None)
-                col_var = next((c for c in df_stk.columns if any(k in str(c).strip().upper() for k in ["VARIANT", "SIZE"])), df_stk.columns[5] if df_stk.shape[1] > 5 else None)
-                col_sub = next((c for c in df_stk.columns if "SUB KATEGORI" in str(c).strip().upper()), df_stk.columns[6] if df_stk.shape[1] > 6 else None)
-                col_qty = next((c for c in df_stk.columns if str(c).strip().upper() in ["QTY SYSTEM", "QTY SYS", "QTY"]), df_stk.columns[9] if df_stk.shape[1] > 9 else df_stk.columns[-1])
-
-                bin_s = df_stk[col_bin].fillna("").astype(str).str.strip().str.upper()
-                qty_s = pd.to_numeric(df_stk[col_qty], errors="coerce").fillna(0).astype(int)
-
-                unique_bins = sorted([b for b in bin_s.unique() if b and b not in ["NAN", "NONE", "-"]])
-                total_stock_qty = int(qty_s.sum())
-
-                requests.post(f"{SUPABASE_URL}/rest/v1/stock_live_cache", headers=HEADERS_SB, json={
-                    "id": f"{db_id}_META", "branch": "SYSTEM_META", "updated_at": now_iso,
-                    "total_rows": total_stock_qty,
-                    "stock_data": [{"unique_bins": unique_bins, "total_stock_qty": total_stock_qty}]
-                }, timeout=30)
-
-                # 3. Ekstrak hanya baris Buffer/Transit (Tab 4 Warehouse Monitor)
-                mask_buf = bin_s.str.contains(r"KARANTINA|INB|INBOUND|PUTAWAY|OUT|OUTBOUND|GAGAL QC|QC|REFUND", na=False, regex=True) & (qty_s > 0)
-                if mask_buf.any():
-                    df_buf = df_stk[mask_buf]
-                    for idx_b, r_b in df_buf.iterrows():
-                        b_val = str(bin_s.loc[idx_b])
-                        matched_types = []
-                        if "KARANTINA" in b_val: matched_types.append("KARANTINA")
-                        if "INB" in b_val or "INBOUND" in b_val: matched_types.append("INBOUND")
-                        if "PUTAWAY" in b_val: matched_types.append("PUTAWAY")
-                        if "OUT" in b_val or "OUTBOUND" in b_val: matched_types.append("OUT")
-                        if "GAGAL QC" in b_val or "QC" in b_val: matched_types.append("GAGAL QC")
-                        if "REFUND" in b_val: matched_types.append("REFUND")
-                        if matched_types:
-                            buffer_transit_all.append({
-                                "branch": branch_name,
-                                "tipe_bin": " / ".join(matched_types),
-                                "bin": b_val,
-                                "sku": clean_sku_key(r_b[col_sku]) or "-",
-                                "item_name": str(r_b[col_item]).strip() if col_item else "-",
-                                "brand": str(r_b[col_brand]).strip().upper() if col_brand else "-",
-                                "variant": str(r_b[col_var]).strip().upper() if col_var else "-",
-                                "sub_kategori": str(r_b[col_sub]).strip().upper() if col_sub else "-",
-                                "qty": int(qty_s.loc[idx_b])
-                            })
 
                 if st_id == STORE_ID_SURABAYA:
                     requests.post(f"{SUPABASE_URL}/rest/v1/balancing_stock_cache", headers=HEADERS_SB, json={
                         "id": "SURABAYA_BALANCING_STOCK", "branch": BRANCH_SURABAYA,
-                        "updated_at": now_iso, "total_rows": len(payload),
+                        "updated_at": datetime.now(WIB).isoformat(), "total_rows": len(payload),
                         "stock_data": payload
                     }, timeout=120)
-                print(f"   ✅ [HEAVY] {branch_name} berhasil di-cache ({len(payload)} baris + _META).")
+                print(f"   ✅ [HEAVY] {branch_name} berhasil di-cache ({len(payload)} baris).")
         except Exception as e:
             print(f"   ⚠️ [HEAVY] Gagal ekspor {branch_name}: {e}")
 
-    # Simpan ringkasan Tab 4 (Outstanding Items) ke 1 record kecil (~150 KB, bukan 40 MB!)
-    try:
-        requests.post(f"{SUPABASE_URL}/rest/v1/stock_live_cache", headers=HEADERS_SB, json={
-            "id": "BUFFER_TRANSIT_LATEST",
-            "branch": "SYSTEM_META",
-            "updated_at": datetime.now(WIB).isoformat(),
-            "total_rows": len(buffer_transit_all),
-            "stock_data": buffer_transit_all
-        }, timeout=60)
-        print(f"   ✅ [HEAVY] BUFFER_TRANSIT_LATEST tersimpan ({len(buffer_transit_all):,} baris).")
-    except Exception as e_buf:
-        print(f"   ⚠️ [HEAVY] Gagal simpan BUFFER_TRANSIT_LATEST: {e_buf}")
-
+    # Eksekusi penarikan sales 90 hari untuk Surabaya, Sidoarjo, dan Semarang
     for b_sales in TARGET_SALES_BRANCHES:
         try:
             fetch_branch_sales_90days(session, b_sales["st_id"], b_sales["branch"], b_sales["cache_id"])
         except Exception as e:
             print(f"   ⚠️ [HEAVY] Gagal balancing sales {b_sales['branch']}: {e}")
 
-    print(f"✅ [{datetime.now(WIB).strftime('%H:%M:%S')}] [HEAVY] Seluruh rangkaian ekspor berat selesai!")
+    print(f"✅ [{datetime.now(WIB).strftime('%H:%M:%S')}] [HEAVY] Seluruh rangkaian ekspor berat selesai!\n")
 
 def thread_instock_worker(session):
     while True:
@@ -1439,45 +1380,69 @@ def thread_instock_worker(session):
         time.sleep(45)
 
 # ==============================================================================
-# MAIN ORCHESTRATOR (HANYA JALAN DI JAM KHUSUS: 15:20, 21:20, 21:50 WIB)
+# MAIN ORCHESTRATOR
 # ==============================================================================
 if __name__ == "__main__":
     print("=" * 80)
-    print("🚀 MASTER LOCAL ORCHESTRATOR: JEZPRO -> SUPABASE (SCHEDULED ONLY)")
-    print("   Jadwal Khusus Monitor & Heavy Export: 15:20, 21:20, 21:50 WIB")
+    print("🚀 MASTER LOCAL ORCHESTRATOR: JEZPRO -> SUPABASE (FULL MODULES INTEGRATED)")
     print("=" * 80)
 
     jez = create_jezpro_session()
 
+    # Jalankan background thread Instock
     t_instock = threading.Thread(target=thread_instock_worker, args=(jez,), daemon=True)
     t_instock.start()
     print("🧵 [BACKGROUND THREAD] Instock Surabaya AKTIF mandiri tiap 45 detik.\n")
 
-    SPECIAL_TIMES = {(15, 20), (21, 20), (21, 50)}
-    triggered_slots = set()
+    last_monitor = 0
+    last_heavy = 0
+    last_triggered_minute = ""
     last_standby_log = 0
 
     while True:
         curr = time.time()
         now_wib = datetime.now(WIB)
-        slot_key = f"{now_wib.strftime('%Y-%m-%d')}_{now_wib.hour:02d}:{now_wib.minute:02d}"
+        current_hour = now_wib.hour
+        current_minute = now_wib.minute
+        minute_str = now_wib.strftime("%Y-%m-%d-%H-%M")
 
-        if (now_wib.hour, now_wib.minute) in SPECIAL_TIMES and slot_key not in triggered_slots:
-            triggered_slots.add(slot_key)
-            print(f"\n⏰ [{now_wib.strftime('%H:%M:%S')}] Memasuki jam khusus ({now_wib.hour:02d}:{now_wib.minute:02d} WIB)...")
+        # 1. Cek jam khusus jadwal sinkronisasi monitor: 15:20, 21:20, dan 21:50
+        is_specific_time = (
+            (current_hour == 15 and current_minute == 20) or
+            (current_hour == 21 and current_minute == 20) or
+            (current_hour == 21 and current_minute == 50)
+        )
 
+        # 2. Interval rutin Modul 2 (Monitor) tiap 1 JAM (3600 detik)
+        is_one_hour_passed_monitor = (curr - last_monitor >= 3600)
+        should_run_monitor = is_one_hour_passed_monitor or (is_specific_time and minute_str != last_triggered_minute)
+
+        # Eksekusi MODUL 2: Warehouse Activity Monitor (Tiap 1 Jam)
+        if should_run_monitor:
             try:
                 run_module_warehouse_monitor(jez)
+                last_monitor = curr
+                if is_specific_time:
+                    last_triggered_minute = minute_str
             except Exception as e:
                 print(f"❌ [MONITOR Error]: {e}")
 
+        # Eksekusi MODUL 3: Sinkronisasi Berat / Heavy Export (Tiap 1 JAM / 3600 detik)
+        if curr - last_heavy >= 3600 or last_heavy == 0:
             try:
                 run_module_exports_and_balancing(jez)
+                last_heavy = curr
             except Exception as e:
                 print(f"❌ [HEAVY Error]: {e}")
 
+        # Log heartbeat standby tiap 5 menit sekali
         if curr - last_standby_log >= 300:
-            print(f"💤 [{now_wib.strftime('%H:%M:%S')}] [STANDBY] Menunggu jam khusus berikutnya (15:20 / 21:20 / 21:50 WIB).")
+            sisa_monitor = max(0, int(3600 - (curr - last_monitor))) // 60
+            sisa_heavy = max(0, int(3600 - (curr - last_heavy))) // 60
+            print(f"💤 [{now_wib.strftime('%H:%M:%S')}] [STANDBY] Orchestrator standby normal.")
+            print(f"   -> Sisa waktu menuju Monitor (Staging/TF/Adj): ~{sisa_monitor} menit")
+            print(f"   -> Sisa waktu menuju Heavy Export: ~{sisa_heavy} menit")
+            print(f"   -> Instock Surabaya tetap berjalan mandiri di background.\n")
             last_standby_log = curr
 
         time.sleep(10)

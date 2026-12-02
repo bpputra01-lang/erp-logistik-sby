@@ -23,8 +23,6 @@ SPREADSHEET_URL = os.environ.get(
 # Interval pengecekan otomatis (dalam detik, misal: 60 = 1 menit)
 CHECK_INTERVAL_SECONDS = 3600
 
-_STOCK_CACHE_MEM = {"data": {}, "loaded_at": 0}
-
 WIB = timezone(timedelta(hours=7))
 
 HEADERS = {
@@ -62,15 +60,9 @@ def clean_sku(val):
     return s if s not in ["", "NAN", "NONE", "NULL", "-"] else ""
 
 def get_stock_cache():
-    now_ts = time.time()
-    # Pakai cache RAM 2 jam agar tidak terus-terusan download JSON stok
-    if _STOCK_CACHE_MEM["data"] and (now_ts - _STOCK_CACHE_MEM["loaded_at"] < 7200):
-        return _STOCK_CACHE_MEM["data"]
-
     lookup = {}
     try:
-        # Cukup tarik SURABAYA_LATEST saja (bukan select=* semua 9 cabang!)
-        url = f"{SUPABASE_URL}/rest/v1/stock_live_cache?id=eq.SURABAYA_LATEST&select=stock_data"
+        url = f"{SUPABASE_URL}/rest/v1/stock_live_cache?select=*"
         res = requests.get(url, headers=HEADERS, timeout=30)
         if res.status_code == 200:
             for row in res.json():
@@ -85,21 +77,18 @@ def get_stock_cache():
 
                     name_v = str(it.get("ITEM NAME") or it.get("item_name") or it.get("ARTIKEL") or it.get("article_name") or "-").strip()
                     cogs_raw = (
-                        it.get("HARGA BELI") or it.get("Harga Beli") or
-                        it.get("cogs") or it.get("purchase") or
+                        it.get("HARGA BELI") or it.get("Harga Beli") or 
+                        it.get("cogs") or it.get("purchase") or 
                         it.get("cogs_price") or it.get("harga_beli") or 0
                     )
                     cogs_v = safe_int(cogs_raw, 0)
                     norm_k = sku_k.lstrip('0')
                     entry = {"name": name_v, "cogs": cogs_v}
-
+                    
                     if sku_k not in lookup or lookup[sku_k]["cogs"] == 0:
                         lookup[sku_k] = entry
                     if norm_k and (norm_k not in lookup or lookup[norm_k]["cogs"] == 0):
                         lookup[norm_k] = entry
-
-            _STOCK_CACHE_MEM["data"] = lookup
-            _STOCK_CACHE_MEM["loaded_at"] = now_ts
     except Exception as e:
         print(f"   ⚠️ [STOCK CACHE] Gagal load stock_live_cache: {e}")
     return lookup
@@ -107,8 +96,7 @@ def get_stock_cache():
 def get_existing_database_memos():
     existing_map = {}
     try:
-        # Hanya tarik 4 kolom ringan (JANGAN select=* dengan items JSON)
-        url = f"{SUPABASE_URL}/rest/v1/memo_pengajuan?select=id,tanggal,tujuan,status_adj"
+        url = f"{SUPABASE_URL}/rest/v1/memo_pengajuan?select=*"
         res = requests.get(url, headers=HEADERS, timeout=30)
         if res.status_code == 200:
             for m in res.json():
@@ -130,22 +118,30 @@ def run_sync():
     print(f"   📂 Ditemukan {len(existing_db_memos)} riwayat memo di database.")
 
     download_url = SPREADSHEET_URL
-    sheet_id = ""
     match = re.search(r'/spreadsheets/d/([a-zA-Z0-9-_]+)', SPREADSHEET_URL)
     if match:
         sheet_id = match.group(1)
         download_url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/export?format=xlsx"
 
-    if not download_url:
-        return False, "SPREADSHEET_URL kosong."
-
     try:
-        resp = requests.get(download_url, timeout=30)
-        if resp.status_code != 200:
-            return False, f"Gagal unduh spreadsheet (HTTP {resp.status_code})"
-        df = pd.read_excel(io.BytesIO(resp.content))
+        xl = pd.ExcelFile(download_url)
+        all_sheets = xl.sheet_names
+        # Cari sheet yang namanya mengandung MARKOM, jika tidak ada pakai sheet pertama
+        target_sheet = next((s for s in all_sheets if "MARKOM" in s.strip().upper()), all_sheets[0])
+        print(f"   🎯 Mengakses Sheet: '{target_sheet}'...")
+        df = pd.read_excel(xl, sheet_name=target_sheet)
     except Exception as e:
-        return False, f"Gagal membaca file spreadsheet: {e}"
+        print(f"   ⚠️ Gagal via Excel, mencoba direct CSV: {e}")
+        try:
+            csv_url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/export?format=csv"
+            df = pd.read_csv(csv_url)
+        except Exception as e2:
+            print(f"   ❌ [MARKOM SYNC] Gagal mengunduh spreadsheet: {e2}")
+            return False
+
+    if df.empty or df.shape[1] < 4:
+        print("   ⚠️ [MARKOM SYNC] Sheet kosong atau jumlah kolom kurang.")
+        return False
 
     def find_col(candidates, default_idx):
         for cand in candidates:

@@ -187,23 +187,19 @@ def export_branch_stock_excel(session, st_id, branch_name):
     return df_stk.fillna("").to_dict(orient="records")
 
 
-_COMPLETED_SNAPSHOTS = {}  # {(branch_name, phase): "YYYY-MM-DD"}
-
 def run_stock_snapshot(session, phase, schedule_time, force_overwrite=False, cooldown_map=None):
     now_wib = datetime.now(WIB)
     today_str = now_wib.strftime("%Y-%m-%d")
     tgl_display = now_wib.strftime("%d/%m/%Y")
     now_ts = time.time()
 
+    # Cek dulu cabang mana yang belum punya snapshot hari ini (kecuali force_overwrite)
     pending_branches = []
     for info in TARGET_BRANCHES:
         b_name = info["branch"]
-        if not force_overwrite and _COMPLETED_SNAPSHOTS.get((b_name, phase)) == today_str:
-            continue
-
         if cooldown_map is not None:
             last_fail = cooldown_map.get((b_name, phase), 0)
-            if now_ts - last_fail < 180:
+            if now_ts - last_fail < 180:  # Cooldown 3 menit jika baru saja gagal
                 continue
 
         try:
@@ -216,8 +212,6 @@ def run_stock_snapshot(session, phase, schedule_time, force_overwrite=False, coo
 
         if force_overwrite or not has_snapshot_for_today(existing_by_slot, today_str):
             pending_branches.append((info, existing_by_slot))
-        else:
-            _COMPLETED_SNAPSHOTS[(b_name, phase)] = today_str
 
     if not pending_branches:
         return False  # Semua cabang untuk phase & tanggal hari ini sudah lengkap
@@ -266,7 +260,6 @@ def run_stock_snapshot(session, phase, schedule_time, force_overwrite=False, coo
             )
 
             if res_sb.status_code in [200, 201, 204]:
-                _COMPLETED_SNAPSHOTS[(branch_name, phase)] = today_str
                 print(
                     f"   ✅ [{timeline_label}] Tersimpan ke slot '{row_id}' "
                     f"(Timpa: {replaced_info}, {len(stock_payload):,} baris)."

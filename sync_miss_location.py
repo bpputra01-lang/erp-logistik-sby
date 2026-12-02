@@ -46,21 +46,20 @@ def strip_html(val):
 
 def parse_datetime(dt_str):
     if not dt_str:
-        return datetime.now(WIB).strftime("%Y-%m-%d %H:%M:%S")
+        return datetime.now(WIB).isoformat()
     clean = strip_html(dt_str).strip()
     for fmt in ("%d-%m-%Y %H:%M:%S", "%d/%m/%Y %H:%M:%S", "%Y-%m-%d %H:%M:%S"):
         try:
-            return datetime.strptime(clean[:19], fmt).strftime(
-                "%Y-%m-%d %H:%M:%S"
-            )
+            return datetime.strptime(clean[:19], fmt).replace(tzinfo=WIB).isoformat()
         except Exception:
             pass
     try:
-        return pd.to_datetime(clean, dayfirst=True).strftime(
-            "%Y-%m-%d %H:%M:%S"
-        )
+        dt = pd.to_datetime(clean, dayfirst=True)
+        if dt.tzinfo is None:
+            dt = dt.tz_localize("Asia/Jakarta")
+        return dt.isoformat()
     except Exception:
-        return datetime.now(WIB).strftime("%Y-%m-%d %H:%M:%S")
+        return datetime.now(WIB).isoformat()
 
 
 def clean_article_name(raw_text):
