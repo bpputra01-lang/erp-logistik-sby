@@ -7093,13 +7093,14 @@ def server(input: Inputs, output: Outputs, session: Session):
     @reactive.event(input.btn_process_fdr_controller)
     def _proc_fdr_controller():
         f = input.uploader_fdr_file()
+        f_st = input.uploader_fdr_stock_tracking() if "uploader_fdr_stock_tracking" in input else None
         if not f:
             ui.insert_ui(ui.tags.script("if (window.hideGlobalSpinner) window.hideGlobalSpinner();"), selector="head", where="beforeEnd")
-            state.error_modal_message.set("Upload file manifest terlebih dahulu!")
+            state.error_modal_message.set("Upload file manifest FDR terlebih dahulu!")
             state.show_error_modal.set(True)
             return
 
-        succ, msg = state.process_fdr_controller(f)
+        succ, msg = state.process_fdr_controller(f, f_st)
         ui.insert_ui(ui.tags.script("if (window.hideGlobalSpinner) window.hideGlobalSpinner();"), selector="head", where="beforeEnd")
         if succ:
             state.show_success_modal.set(True)
@@ -7113,37 +7114,105 @@ def server(input: Inputs, output: Outputs, session: Session):
         if not state.fdr_processed():
             return ui.div()
 
-        return ui.div(
-            ui.hr(style="margin: 1.5rem 0; border-color: #CBD5E0;"),
-            ui.h4("📋 RINGKASAN URGENSI MANIFEST FDR SURABAYA", style="font-size: 16px; color: #010B13; font-weight: 800; margin-bottom: 1rem;"),
-            
-            # 5 KOTAK METRIK LIVE MONITORING
-            ui.div(
-                dark_metric_box("📦 TOTAL ORDER AKTIF", f"{state.fdr_total_order():,} ORDER", "#3182CE"),
-                dark_metric_box("🚨 OVERDUE / EXPIRED", f"{state.fdr_overdue():,} ORDER", "#E53E3E"),
-                dark_metric_box("🔥 KRITIS (< 1 JAM)", f"{state.fdr_critical():,} ORDER", "#DD6B20"),
-                dark_metric_box("⚠️ MENENGAH (1-3 JAM)", f"{state.fdr_warning():,} ORDER", "#ECC94B"),
-                dark_metric_box("🟢 NORMAL (> 3 JAM)", f"{state.fdr_normal():,} ORDER", "#10B981"),
-                style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1rem; width: 100%; margin-bottom: 1.25rem;"
-            ),
+        has_st = state.fdr_has_stock_tracking()
+        done_cnt = state.fdr_done_manifest()
 
-            # TABEL PREVIEW & DOWNLOAD EXCEL
+        mem_cnt = state.fdr_memenuhi_cnt()
+        tdk_cnt = state.fdr_tidak_memenuhi_cnt()
+        mem_pct = state.fdr_memenuhi_pct()
+        tdk_pct = state.fdr_tidak_memenuhi_pct()
+        eval_tot = state.fdr_eval_total()
+
+        # Banner & Progress Bar Pencapaian FDR (Kolom K)
+        fdr_compliance_section = ui.div(
+            ui.div(
+                dark_metric_box("✅ FDR MEMENUHI (KOLOM K)", f"{mem_pct:.1f}% ({mem_cnt:,} Order)", "#10B981"),
+                dark_metric_box("❌ FDR TIDAK MEMENUHI (KOLOM K)", f"{tdk_pct:.1f}% ({tdk_cnt:,} Order)", "#E53E3E"),
+                dark_metric_box("📊 TOTAL DIEVALUASI (NON-CANCEL)", f"{eval_tot:,} ORDER", "#38BDF8"),
+                style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; width: 100%; margin-bottom: 0.9rem;"
+            ),
             ui.div(
                 ui.div(
-                    ui.div(
-                        ui.h4("📄 Antrean Order Berdasarkan Prioritas Waktu Manifest", style="font-size: 15px; font-weight: 800; color: #1A202C; margin: 0 0 2px 0;"),
-                        ui.p("Data otomatis diurutkan dari deadline terdekat / order yang telah melewati batas target time.", style="color: #718096; font-size: 12px; margin: 0;")
-                    ),
-                    ui.download_button(
-                        "btn_dl_fdr_report",
-                        ui.tags.span(ui.tags.i(class_="fa-solid fa-file-excel", style="margin-right: 6px;"), "DOWNLOAD EXCEL FDR (.XLSX)"),
-                        style="background: linear-gradient(135deg, #10B981 0%, #059669 100%); color: white; font-weight: 800; border-radius: 6px; border: none; padding: 8px 16px; cursor: pointer; font-size: 12px; box-shadow: 0 2px 6px rgba(16,185,129,0.3);"
-                    ),
-                    style="display: flex; justify-content: space-between; align-items: center; width: 100%; margin-bottom: 0.75rem; flex-wrap: wrap; gap: 8px;"
+                    ui.span("Proporsi Pencapaian FDR Surabaya (Kolom K):", style="font-size: 12px; font-weight: 800; color: #1A202C;"),
+                    ui.span(f"Memenuhi: {mem_pct:.1f}% ({mem_cnt:,})  |  Tidak Memenuhi: {tdk_pct:.1f}% ({tdk_cnt:,})", style="font-size: 12px; font-weight: 800; color: #4A5568;"),
+                    style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; flex-wrap: wrap; gap: 6px;"
                 ),
-                render_clean_table(state.df_fdr_headers(), state.df_fdr_rows(), "tbl_fdr_controller"),
-                style="background: white; padding: 1.5rem; border-radius: 12px; border: 1px solid #E2E8F0;"
+                ui.div(
+                    ui.div(
+                        style=f"width: {mem_pct:.1f}%; height: 14px; background: #10B981; transition: width 0.4s;" if mem_pct > 0 else "display: none;",
+                        title=f"Memenuhi: {mem_pct:.1f}%"
+                    ),
+                    ui.div(
+                        style=f"width: {tdk_pct:.1f}%; height: 14px; background: #E53E3E; transition: width 0.4s;" if tdk_pct > 0 else "display: none;",
+                        title=f"Tidak Memenuhi: {tdk_pct:.1f}%"
+                    ),
+                    style="display: flex; width: 100%; background: #E2E8F0; border-radius: 7px; overflow: hidden; height: 14px;"
+                ),
+                style="background: #F8FAFC; border: 1px solid #CBD5E0; padding: 0.9rem 1.15rem; border-radius: 10px; margin-bottom: 1.25rem;"
+            )
+        )
+
+        # Kartu Urgensi Antrean Perlu Manifest
+        metric_cards = [
+            dark_metric_box("📦 PERLU MANIFEST (AKTIF)", f"{state.fdr_total_order():,} ORDER", "#3182CE"),
+            dark_metric_box("🚨 OVERDUE", f"{state.fdr_overdue():,} ORDER", "#E53E3E"),
+            dark_metric_box("♦️ KRITIS (< 1 JAM)", f"{state.fdr_critical():,} ORDER", "#DD6B20"),
+            dark_metric_box("⚠️ MENENGAH (1-3 JAM)", f"{state.fdr_warning():,} ORDER", "#ECC94B"),
+            dark_metric_box("🟢 NORMAL (> 3 JAM)", f"{state.fdr_normal():,} ORDER", "#10B981"),
+        ]
+        if has_st:
+            metric_cards.append(
+                dark_metric_box("✅ DONE MANIFEST (PBI BELUM UPDATE)", f"{done_cnt:,} ORDER", "#38BDF8")
+            )
+
+        tab_perlu_manifest = ui.div(
+            ui.div(
+                ui.div(
+                    ui.h4("📄 Antrean Order Perlu Manifest Berdasarkan Prioritas Waktu", style="font-size: 15px; font-weight: 800; color: #1A202C; margin: 0 0 2px 0;"),
+                    ui.p("Diurutkan dari deadline terdekat / lewat batas target time. Order status DONE di Stock Tracking otomatis dikecualikan.", style="color: #718096; font-size: 12px; margin: 0;")
+                ),
+                ui.download_button(
+                    "btn_dl_fdr_report",
+                    ui.tags.span(ui.tags.i(class_="fa-solid fa-file-excel", style="margin-right: 6px;"), "DOWNLOAD EXCEL FDR (.XLSX)"),
+                    style="background: linear-gradient(135deg, #10B981 0%, #059669 100%); color: white; font-weight: 800; border-radius: 6px; border: none; padding: 8px 16px; cursor: pointer; font-size: 12px; box-shadow: 0 2px 6px rgba(16,185,129,0.3);"
+                ),
+                style="display: flex; justify-content: space-between; align-items: center; width: 100%; margin-bottom: 0.75rem; flex-wrap: wrap; gap: 8px;"
             ),
+            render_clean_table(state.df_fdr_headers(), state.df_fdr_rows(), "tbl_fdr_controller"),
+            style="padding: 0.5rem 0;"
+        )
+
+        if has_st:
+            tab_done_manifest = ui.div(
+                ui.div(
+                    ui.h4("✅ Daftar Order Sudah Done di Stock Tracking (PBI Belum Update)", style="font-size: 15px; font-weight: 800; color: #065F46; margin: 0 0 4px 0;"),
+                    ui.p("Order di bawah ini tidak dimasukkan ke list perlu manifest karena status di Stock Tracking (Kolom J) sudah DONE.", style="color: #718096; font-size: 12px; margin-bottom: 0.75rem;"),
+                ),
+                render_clean_table(state.df_fdr_done_headers(), state.df_fdr_done_rows(), "tbl_fdr_done_manifest"),
+                style="padding: 0.5rem 0;"
+            )
+            content_area = ui.div(
+                ui.navset_card_tab(
+                    ui.nav_panel(f"📄 PERLU MANIFEST ({state.fdr_total_order():,})", tab_perlu_manifest),
+                    ui.nav_panel(f"✅ DONE MANIFEST / PBI BELUM UPDATE ({done_cnt:,})", tab_done_manifest)
+                ),
+                style="background: white; padding: 1.25rem; border-radius: 12px; border: 1px solid #E2E8F0;"
+            )
+        else:
+            content_area = ui.div(
+                tab_perlu_manifest,
+                style="background: white; padding: 1.5rem; border-radius: 12px; border: 1px solid #E2E8F0;"
+            )
+
+        return ui.div(
+            ui.hr(style="margin: 1.5rem 0; border-color: #CBD5E0;"),
+            ui.h4("📋 PENCAPAIAN FDR (KOLOM K) & URGENSI MANIFEST SURABAYA", style="font-size: 16px; color: #010B13; font-weight: 800; margin-bottom: 1rem;"),
+            fdr_compliance_section,
+            ui.div(
+                *metric_cards,
+                style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1rem; width: 100%; margin-bottom: 1.25rem;"
+            ),
+            content_area,
             style="width: 100%;"
         )
 
@@ -7154,6 +7223,8 @@ def server(input: Inputs, output: Outputs, session: Session):
         buf = io.BytesIO()
         with pd.ExcelWriter(buf, engine='openpyxl') as writer:
             state._raw_df_fdr.to_excel(writer, sheet_name='FDR_URGENSI_SBY', index=False)
+            if state.fdr_has_stock_tracking() and hasattr(state, "_raw_df_fdr_done") and not state._raw_df_fdr_done.empty:
+                state._raw_df_fdr_done.to_excel(writer, sheet_name='DONE_MANIFEST_PBI_BELUM_UPD', index=False)
         buf.seek(0)
         yield buf.getvalue()
 

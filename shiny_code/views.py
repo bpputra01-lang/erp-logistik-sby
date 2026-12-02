@@ -3638,21 +3638,22 @@ def render_executive_overview_modal(title_menu: str, branch: str, metrics: dict)
     )
     
 
-    # ==============================================================================
-# VIEW: FDR CONTROLLER (URGENSI MANIFEST TIME SURABAYA)
-# ==============================================================================
 def fdr_controller_view(state: AppState):
     upload_section = ui.div(
         ui.div(
-            ui.h4("📥 Upload File Manifest FDR", style="font-size: 15px; font-weight: 800; color: #1A202C; margin: 0 0 4px 0;"),
+            ui.h4("📥 Upload File Manifest FDR & Stock Tracking", style="font-size: 15px; font-weight: 800; color: #1A202C; margin: 0 0 4px 0;"),
             ui.p(
-                "Sistem otomatis memfilter Warehouse SURABAYA (Kolom E) dengan Status selain DONE & CANCEL (Kolom L), "
-                "serta memetakan tingkat urgensi waktu nyata berdasarkan selisih Target Time FDR (Kolom N) dengan jam saat ini.",
+                "Sistem menghitung % Memenuhi vs Tidak Memenuhi dari Kolom K (Surabaya non-Cancel), serta memfilter antrean aktif selain DONE & CANCEL (Kolom L). "
+                "Jika Stock Tracking diupload, Order Number (Kolom C FDR) dicek ke Invoice (Kolom A) & Status (Kolom J): status DONE dikecualikan (PBI belum update), sedangkan DONE ONLINE tetap masuk list perlu manifest.",
                 style="color: #718096; font-size: 12.5px; margin: 0;"
             ),
             style="margin-bottom: 0.75rem;"
         ),
-        custom_uploader_box("uploader_fdr_file", "Upload File Excel / CSV Manifest FDR"),
+        ui.div(
+            custom_uploader_box("uploader_fdr_file", "1. Upload File Manifest FDR (Wajib)"),
+            custom_uploader_box("uploader_fdr_stock_tracking", "2. Upload File Stock Tracking (Opsional - Cek Done vs Done Online)"),
+            style="display: flex; gap: 1rem; width: 100%; flex-wrap: wrap;"
+        ),
         ui.output_ui("fdr_action_btn_ui"),
         style="width: 100%; background: white; padding: 1.5rem; border-radius: 12px; border: 1px solid #E2E8F0; margin-bottom: 1.5rem;"
     )

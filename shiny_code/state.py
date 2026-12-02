@@ -776,9 +776,19 @@ class AppState:
         self.fdr_critical = reactive.Value(0)
         self.fdr_warning = reactive.Value(0)
         self.fdr_normal = reactive.Value(0)
+        self.fdr_done_manifest = reactive.Value(0)
+        self.fdr_has_stock_tracking = reactive.Value(False)
+        self.fdr_memenuhi_cnt = reactive.Value(0)
+        self.fdr_tidak_memenuhi_cnt = reactive.Value(0)
+        self.fdr_memenuhi_pct = reactive.Value(0.0)
+        self.fdr_tidak_memenuhi_pct = reactive.Value(0.0)
+        self.fdr_eval_total = reactive.Value(0)
         self.df_fdr_headers = reactive.Value([])
         self.df_fdr_rows = reactive.Value([])
         self._raw_df_fdr = pd.DataFrame()
+        self.df_fdr_done_headers = reactive.Value([])
+        self.df_fdr_done_rows = reactive.Value([])
+        self._raw_df_fdr_done = pd.DataFrame()
 
         # --- INSTOCK VALIDATION 2-LIST STATE ---
         self.iv_tab1_pending = reactive.Value([])  # Item yang masih di Tab 1
@@ -9631,52 +9641,119 @@ class AppState:
         self.so_report_status.set(f"✅ Data {step_name} siap ({sheet_count} Sheet siap dirangkum).")
 
 
-        # ==========================================================================
-    # LOGIKA FDR CONTROLLER (URGENSI MANIFEST SURABAYA)
     # ==========================================================================
-    def process_fdr_controller(self, file_info):
+    # LOGIKA FDR CONTROLLER (URGENSI MANIFEST + STOCK TRACKING + % KOLOM K)
+    # ==========================================================================
+    def process_fdr_controller(self, file_info, file_stock_tracking=None):
         try:
             if not file_info:
-                return False, "File manifest/order wajib diupload!"
+                return False, "File manifest/order FDR wajib diupload!"
 
             df_raw = load_data_from_info(file_info)
             if df_raw.empty:
-                return False, "File yang diupload kosong!"
+                return False, "File FDR yang diupload kosong!"
 
             # Minimal 14 kolom (A s/d N)
             if df_raw.shape[1] < 14:
-                return False, f"File hanya memiliki {df_raw.shape[1]} kolom! Minimal membutuhkan 14 kolom (hingga Kolom N)."
+                return False, f"File FDR hanya memiliki {df_raw.shape[1]} kolom! Minimal membutuhkan 14 kolom (hingga Kolom N)."
+
+            # ------------------------------------------------------------------
+            # 0. BACA FILE STOCK TRACKING (JIKA DIUPLOAD)
+            #    Kolom A (Index 0) = INVOICE, Kolom J (Index 9) = STATUS
+            # ------------------------------------------------------------------
+            has_st = False
+            st_status_map = {}
+            if file_stock_tracking and len(file_stock_tracking) > 0:
+                df_st_raw = load_data_from_info(file_stock_tracking)
+                if df_st_raw.empty:
+                    return False, "File Stock Tracking yang diupload kosong!"
+                if df_st_raw.shape[1] < 10:
+                    return False, f"File Stock Tracking hanya memiliki {df_st_raw.shape[1]} kolom! Minimal membutuhkan 10 kolom (Kolom A=Invoice, Kolom J=Status)."
+
+                has_st = True
+                inv_series = df_st_raw.iloc[:, 0].fillna('').astype(str).str.strip().str.upper().str.replace(r'\.0$', '', regex=True)
+                st_series = df_st_raw.iloc[:, 9].fillna('').astype(str).str.strip().str.upper()
+
+                for inv_val, st_val in zip(inv_series, st_series):
+                    if not inv_val or inv_val in ('NAN', 'NONE', '-'):
+                        continue
+                    if inv_val not in st_status_map:
+                        st_status_map[inv_val] = []
+                    if st_val and st_val not in ('NAN', 'NONE'):
+                        st_status_map[inv_val].append(st_val)
+
+            def check_stock_tracking_status(order_no):
+                if not has_st:
+                    return "-", False
+
+                statuses = st_status_map.get(order_no, [])
+                if not statuses:
+                    return "TIDAK ADA DI TRACKING", False
+
+                def is_done_online(s):
+                    return ("DONE ONLINE" in s) or ("DONE" in s and "ONLINE" in s)
+
+                def is_pure_done(s):
+                    return (s == "DONE") or ("DONE" in s and "ONLINE" not in s and "WAITING" not in s)
+
+                # Masih DONE ONLINE -> tetap masuk perhitungan perlu manifest
+                if any(is_done_online(s) for s in statuses):
+                    return "DONE ONLINE", False
+
+                # Sudah DONE murni -> sudah done manifest (PBI belum update), kecualikan
+                if all(is_pure_done(s) for s in statuses):
+                    return "DONE (PBI BELUM UPDATE)", True
+
+                return ", ".join(sorted(set(statuses))), False
 
             df = df_raw.copy()
 
-            # Mapping Kolom sesuai instruksi:
-            # Kolom C (Index 2) = Order Number
-            # Kolom D (Index 3) = Resi
-            # Kolom E (Index 4) = Warehouse
-            # Kolom G (Index 6) = Order Date Create
+            # Mapping Kolom FDR:
+            # Kolom C (Index 2)  = Order Number
+            # Kolom D (Index 3)  = Resi
+            # Kolom E (Index 4)  = Warehouse
+            # Kolom G (Index 6)  = Order Date Create
+            # Kolom K (Index 10) = Status Memenuhi / Tidak Memenuhi FDR
             # Kolom L (Index 11) = Status
             # Kolom N (Index 13) = Target Time FDR
             col_order = df.columns[2]
             col_resi = df.columns[3]
             col_wh = df.columns[4]
             col_create = df.columns[6]
+            col_fdr_meet = df.columns[10]
             col_status = df.columns[11]
             col_target_fdr = df.columns[13]
 
             # 1. Bersihkan Data Dasar
-            df['ORDER_NO'] = df[col_order].fillna('-').astype(str).str.strip().str.replace(r'\.0$', '', regex=True)
-            df['RESI'] = df[col_resi].fillna('-').astype(str).str.strip().str.replace(r'\.0$', '', regex=True)
+            df['ORDER_NO'] = df[col_order].fillna('-').astype(str).str.strip().str.upper().str.replace(r'\.0$', '', regex=True)
+            df['RESI'] = df[col_resi].fillna('-').astype(str).str.strip().str.upper().str.replace(r'\.0$', '', regex=True)
             df['WAREHOUSE'] = df[col_wh].fillna('').astype(str).str.strip().str.upper()
+            df['FDR_MEET'] = df[col_fdr_meet].fillna('').astype(str).str.strip().str.upper()
             df['STATUS'] = df[col_status].fillna('').astype(str).str.strip().str.upper()
 
-            # 2. FILTER: Warehouse Surabaya & Status selain DONE dan CANCEL
             mask_wh = df['WAREHOUSE'].str.contains('SURABAYA', na=False)
-            mask_status = ~df['STATUS'].isin(['DONE', 'CANCEL']) & (df['STATUS'] != '')
 
+            # ------------------------------------------------------------------
+            # 1B. HITUNG PERSENTASE FDR MEMENUHI vs TIDAK MEMENUHI (KOLOM K)
+            #     Dari seluruh order SURABAYA selain CANCEL
+            # ------------------------------------------------------------------
+            df_sby_eval = df[mask_wh & (df['STATUS'] != 'CANCEL')].copy()
+            is_tidak = df_sby_eval['FDR_MEET'].str.contains('TIDAK|NOT MEET|GAGAL', na=False, regex=True)
+            is_memenuhi = (~is_tidak) & df_sby_eval['FDR_MEET'].str.contains('MEMENUHI', na=False, regex=False)
+
+            memenuhi_cnt = int(is_memenuhi.sum())
+            tidak_memenuhi_cnt = int(is_tidak.sum())
+            eval_total = memenuhi_cnt + tidak_memenuhi_cnt
+
+            pct_memenuhi = round((memenuhi_cnt / eval_total * 100.0), 1) if eval_total > 0 else 0.0
+            pct_tidak_memenuhi = round((tidak_memenuhi_cnt / eval_total * 100.0), 1) if eval_total > 0 else 0.0
+
+            # 2. FILTER ANTREAN AKTIF: Warehouse Surabaya & Status selain DONE dan CANCEL
+            mask_status = ~df['STATUS'].isin(['DONE', 'CANCEL']) & (df['STATUS'] != '')
             df_filtered = df[mask_wh & mask_status].copy()
 
-            if df_filtered.empty:
-                return False, "Tidak ditemukan order untuk cabang SURABAYA dengan status selain DONE dan CANCEL."
+            if df_filtered.empty and eval_total == 0:
+                return False, "Tidak ditemukan order untuk cabang SURABAYA."
 
             # 3. Parsing Datetime Waktu Sekarang (WIB Jakarta)
             now_wib = pd.Timestamp.now(tz='Asia/Jakarta').tz_localize(None)
@@ -9686,20 +9763,38 @@ class AppState:
             df_filtered['DT_TARGET'] = pd.to_datetime(df_filtered[col_target_fdr], errors='coerce')
 
             records = []
+            done_records = []
             c_overdue = 0
             c_critical = 0
             c_warning = 0
             c_normal = 0
 
             for _, row in df_filtered.iterrows():
+                order_no = row['ORDER_NO']
                 target_dt = row['DT_TARGET']
                 create_dt = row['DT_CREATE']
+                fdr_meet_lbl = row['FDR_MEET'] if row['FDR_MEET'] not in ('', 'NAN', 'NONE') else "-"
 
                 create_str = create_dt.strftime('%d/%m/%Y %H:%M') if pd.notna(create_dt) else str(row[col_create])
                 target_str = target_dt.strftime('%d/%m/%Y %H:%M') if pd.notna(target_dt) else str(row[col_target_fdr])
 
+                st_label, is_already_done_manifest = check_stock_tracking_status(order_no)
+
+                if is_already_done_manifest:
+                    done_records.append({
+                        "ORDER NUMBER": order_no,
+                        "NOMOR RESI": row['RESI'],
+                        "WAREHOUSE": row['WAREHOUSE'],
+                        "ORDER DATE CREATE": create_str,
+                        "TARGET TIME FDR": target_str,
+                        "STATUS FDR (PBI)": row['STATUS'],
+                        "PENCAPAIAN FDR (KOL K)": fdr_meet_lbl,
+                        "STATUS STOCK TRACKING": st_label,
+                        "KETERANGAN": "✅ Sudah Done Manifest (PBI Belum Update)"
+                    })
+                    continue
+
                 if pd.notna(target_dt):
-                    # Selisih waktu dalam menit (target - sekarang)
                     diff_mins = (target_dt - now_wib).total_seconds() / 60.0
 
                     if diff_mins < 0:
@@ -9735,24 +9830,42 @@ class AppState:
                     urgency_rank = 5
                     urgency_label = "❓ TARGET TIDAK VALID"
 
-                records.append({
+                rec = {
                     "URGENSI RANK": urgency_rank,
                     "TINGKAT URGENSI": urgency_label,
                     "SISA WAKTU DEADLINE": time_display,
-                    "ORDER NUMBER": row['ORDER_NO'],
+                    "ORDER NUMBER": order_no,
                     "NOMOR RESI": row['RESI'],
                     "WAREHOUSE": row['WAREHOUSE'],
                     "ORDER DATE CREATE": create_str,
                     "TARGET TIME FDR": target_str,
-                    "STATUS": row['STATUS'],
+                    "STATUS FDR": row['STATUS'],
+                    "PENCAPAIAN FDR (KOL K)": fdr_meet_lbl,
                     "_diff_mins": diff_mins
-                })
+                }
+                if has_st:
+                    rec["STATUS STOCK TRACKING"] = st_label
 
-            df_result = pd.DataFrame(records)
+                records.append(rec)
 
-            # Sort agar yang paling mendesak / paling mendekati deadline berada di paling atas
-            df_result = df_result.sort_values(by=['_diff_mins', 'URGENSI RANK'], ascending=[True, True]).reset_index(drop=True)
-            df_display = df_result.drop(columns=['URGENSI RANK', '_diff_mins'])
+            if records:
+                df_result = pd.DataFrame(records)
+                df_result = df_result.sort_values(by=['_diff_mins', 'URGENSI RANK'], ascending=[True, True]).reset_index(drop=True)
+                df_display = df_result.drop(columns=['URGENSI RANK', '_diff_mins'])
+            else:
+                cols_empty = [
+                    "TINGKAT URGENSI", "SISA WAKTU DEADLINE", "ORDER NUMBER", "NOMOR RESI",
+                    "WAREHOUSE", "ORDER DATE CREATE", "TARGET TIME FDR", "STATUS FDR", "PENCAPAIAN FDR (KOL K)"
+                ]
+                if has_st:
+                    cols_empty.append("STATUS STOCK TRACKING")
+                df_display = pd.DataFrame(columns=cols_empty)
+
+            df_done_display = pd.DataFrame(done_records) if done_records else pd.DataFrame(columns=[
+                "ORDER NUMBER", "NOMOR RESI", "WAREHOUSE", "ORDER DATE CREATE",
+                "TARGET TIME FDR", "STATUS FDR (PBI)", "PENCAPAIAN FDR (KOL K)",
+                "STATUS STOCK TRACKING", "KETERANGAN"
+            ])
 
             # Set Reactive State
             self.fdr_total_order.set(len(df_display))
@@ -9760,18 +9873,31 @@ class AppState:
             self.fdr_critical.set(c_critical)
             self.fdr_warning.set(c_warning)
             self.fdr_normal.set(c_normal)
+            self.fdr_done_manifest.set(len(df_done_display))
+            self.fdr_has_stock_tracking.set(has_st)
+            self.fdr_memenuhi_cnt.set(memenuhi_cnt)
+            self.fdr_tidak_memenuhi_cnt.set(tidak_memenuhi_cnt)
+            self.fdr_memenuhi_pct.set(pct_memenuhi)
+            self.fdr_tidak_memenuhi_pct.set(pct_tidak_memenuhi)
+            self.fdr_eval_total.set(eval_total)
 
             self._raw_df_fdr = df_display.copy()
             self.df_fdr_headers.set(df_display.columns.tolist())
-            self.df_fdr_rows.set(df_display.fillna("").astype(str).values.tolist())
+            self.df_fdr_rows.set(df_display.fillna("").astype(str).values.tolist() if not df_display.empty else [])
+
+            self._raw_df_fdr_done = df_done_display.copy()
+            self.df_fdr_done_headers.set(df_done_display.columns.tolist())
+            self.df_fdr_done_rows.set(df_done_display.fillna("").astype(str).values.tolist() if not df_done_display.empty else [])
+
             self.fdr_processed.set(True)
 
-            return True, f"Berhasil memproses {len(df_display):,} order FDR untuk Surabaya!"
+            if has_st:
+                return True, f"Berhasil! FDR Memenuhi: {pct_memenuhi:.1f}% | Perlu Manifest: {len(df_display):,} | Done Manifest (PBI Belum Update): {len(df_done_display):,}"
+            return True, f"Berhasil! FDR Memenuhi: {pct_memenuhi:.1f}% ({memenuhi_cnt:,}/{eval_total:,}) | Perlu Manifest: {len(df_display):,}"
         except Exception as e:
             import traceback
             traceback.print_exc()
             return False, f"Terjadi kesalahan saat memproses FDR: {str(e)}"
-
     # ==============================================================================
     # LOGIKA BARU: LOAD UNIQUE BIN DARI SUPABASE (stock_live_cache)
     # ==============================================================================
