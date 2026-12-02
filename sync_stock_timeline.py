@@ -10,11 +10,9 @@ from bs4 import BeautifulSoup
 # ==============================================================================
 # 🔑 KONFIGURASI & KREDENSIAL
 # ==============================================================================
-SUPABASE_URL = os.environ.get("SUPABASE_URL", "https://fanzsmghhbefhhaicrok.supabase.co")
-SUPABASE_KEY = os.environ.get(
-    "SUPABASE_KEY",
-    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImZhbnpzbWdoaGJlZmhoYWljcm9rIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODgxNTQzNDgsImV4cCI6MjEwMzczMDM0OH0.brCSOO9nHAUK8CxDWPperpJ--_NA_nwy5cO9OqGv3I0"
-)
+# Ganti URL dan KEY di file snapshot stok menjadi Supabase 2:
+SUPABASE_URL = "https://gncydccmitxwbxcsywlp.supabase.co"
+SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImduY3lkY2NtaXR4d2J4Y3N5d2xwIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYxNzgzNzAsImV4cCI6MjExMTc1NDM3MH0.5E_N-LRc1hbXW2pY132emiSQi3ZAoJZWwpqreEKumzk"
 
 JEZPRO_EMAIL = os.environ.get("JEZPRO_EMAIL", "fajarbintang786@jez.co.id")
 JEZPRO_PASSWORD = os.environ.get("JEZPRO_PASSWORD", "131199")

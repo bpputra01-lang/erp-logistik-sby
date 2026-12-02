@@ -3,14 +3,20 @@ import os
 import json
 import base64
 from datetime import datetime
+from supabase import create_client
 import pandas as pd
 
-# ==============================================================================
-# Konfigurasi Supabase
-# ==============================================================================
-SUPABASE_URL = "https://fanzsmghhbefhhaicrok.supabase.co"
-SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImZhbnpzbWdoaGJlZmhoYWljcm9rIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODgxNTQzNDgsImV4cCI6MjEwMzczMDM0OH0.brCSOO9nHAUK8CxDWPperpJ--_NA_nwy5cO9OqGv3I0"
+# ==========================================
+# SUPABASE 1: AKUN UTAMA (OPERASIONAL & TRANS)
+# ==========================================
+SUPABASE_URL = os.environ.get("SUPABASE_URL", "https://fanzsmghhbefhhaicrok.supabase.co")
+SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImZhbnpzbWdoaGJlZmhoYWljcm9rIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODgxNTQzNDgsImV4cCI6MjEwMzczMDM0OH0.brCSOO9nHAUK8CxDWPperpJ--_NA_nwy5cO9OqGv3I0")
 
+# ==========================================
+# SUPABASE 2: zkn-stock-cache (HEAVY DATA DUMP)
+# ==========================================
+SUPABASE_URL_2 = os.environ.get("SUPABASE_URL_2", "https://gncydccmitxwbxcsywlp.supabase.co")
+SUPABASE_KEY_2 = os.environ.get("SUPABASE_KEY_2", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImduY3lkY2NtaXR4d2J4Y3N5d2xwIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYxNzgzNzAsImV4cCI6MjExMTc1NDM3MH0.5E_N-LRc1hbXW2pY132emiSQi3ZAoJZWwpqreEKumzk")
 # Deteksi apakah kode berjalan di browser (Shinylive / Pyodide)
 IS_PYODIDE = False
 try:
@@ -119,8 +125,12 @@ class SimpleSupabaseClient:
 
 
 def get_supabase():
-    return SimpleSupabaseClient(SUPABASE_URL, SUPABASE_KEY)
+    """Client Supabase 1 untuk operasional ringan"""
+    return create_client(SUPABASE_URL, SUPABASE_KEY)
 
+def get_supabase_cache():
+    """Client Supabase 2 khusus dump stok masal & log tracking"""
+    return create_client(SUPABASE_URL_2, SUPABASE_KEY_2)
 
 def safe_int(val, default=0) -> int:
     try:

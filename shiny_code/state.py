@@ -8,7 +8,7 @@ import urllib.parse
 from datetime import datetime, timedelta, timezone  # <-- Pastikan ini lengkap
 import numpy as np
 import pandas as pd
-from config import format_datetime_wib, get_supabase, load_data_from_info, safe_int
+from config import format_datetime_wib, get_supabase, get_supabase_cache, load_data_from_info, safe_int
 from shiny import reactive
 
 
@@ -2887,60 +2887,66 @@ class AppState:
             return all_rows
 
         # ------------------------------------------------------------------
-        # 1. TARIK DATA SUPABASE (< WAKTU RUNNING CYCLE COUNT)
-        # ------------------------------------------------------------------
-        instock_by_sku = {}
-        mutasi_by_sku = {}
-        instock_count = 0
-        mutasi_count = 0
-        err_msg = ""
+    # 1. TARIK DATA DARI SUPABASE 2 (get_supabase_cache)
+    # ------------------------------------------------------------------
+    instock_by_sku = {}
+    mutasi_by_sku = {}
+    instock_count = 0
+    mutasi_count = 0
+    err_msg = ""
 
-        try:
-            client = get_supabase()
-            if not client:
-                err_msg = "Koneksi Supabase tidak tersedia."
-            else:
-                # A. CEK INSTOCK (jezpro_surabaya_instock_tracking)
-                try:
-                    in_rows = fetch_rows_by_skus_or_pages(
-                        client,
-                        "jezpro_surabaya_instock_tracking",
-                        ["sku", "barcode_sku", "barcode", "item_code", "kode_sku"],
-                        ["instock_at", "scanned_at", "disappeared_at", "created_at", "updated_at", "tanggal", "id"]
-                    )
-                    for r in in_rows:
-                        if not isinstance(r, dict) or is_other_branch(r):
-                            continue
-                        raw_dt = extract_val(r, [
-                            "instock_at", "scanned_at", "disappeared_at", "created_at",
-                            "updated_at", "waktu", "timestamp", "tanggal", "date"
-                        ], None)
-                        ev_ts = parse_wib_ts(raw_dt)
-                        if ev_ts is not None and ev_ts >= run_ts:
-                            continue
+    try:
+        # Gunakan koneksi cache/supabase 2
+        client = get_supabase_cache() if 'get_supabase_cache' in globals() else get_supabase()
+        if not client:
+            err_msg = "Koneksi Supabase tidak tersedia."
+        else:
+            # A. CEK INSTOCK (jezpro_surabaya_instock_tracking)
+            try:
+                in_rows = fetch_rows_by_skus_or_pages(
+                    client,
+                    "jezpro_surabaya_instock_tracking",
+                    ["sku", "barcode_sku", "barcode", "item_code", "kode_sku"],
+                    # Tambahkan 'datetime' agar sorting di database tidak error
+                    ["datetime", "instock_at", "scanned_at", "created_at", "id"]
+                )
+                for r in in_rows:
+                    if not isinstance(r, dict) or is_other_branch(r):
+                        continue
+                    
+                    # 1. Tambahkan 'datetime' pada pencarian tanggal
+                    raw_dt = extract_val(r, [
+                        "datetime", "instock_at", "scanned_at", "disappeared_at", 
+                        "created_at", "updated_at", "waktu", "timestamp", "tanggal"
+                    ], None)
+                    ev_ts = parse_wib_ts(raw_dt)
+                    if ev_ts is not None and ev_ts >= run_ts:
+                        continue
 
-                        s_raw = extract_val(r, ["sku", "barcode_sku", "barcode", "item_code", "kode_sku"], "")
-                        b_in_raw = extract_val(r, [
-                            "bin_instock", "bin_code", "bin", "bin_target", "bin_tujuan",
-                            "to_bin", "target_bin", "lokasi", "rak"
-                        ], "")
+                    s_raw = extract_val(r, ["barcode_sku", "sku", "barcode", "item_code", "kode_sku"], "")
+                    
+                    # 2. PERBAIKAN FATAL: Tambahkan 'product_location' dan 'location'
+                    b_in_raw = extract_val(r, [
+                        "product_location", "location", "bin_instock", "bin_code", 
+                        "bin", "bin_target", "bin_tujuan", "to_bin", "target_bin", "lokasi", "rak"
+                    ], "")
 
-                        s_clean = clean_sku(s_raw)
-                        b_in = clean_bin(b_in_raw)
-                        if not s_clean or not b_in:
-                            continue
+                    s_clean = clean_sku(s_raw)
+                    b_in = clean_bin(b_in_raw)
+                    if not s_clean or not b_in:
+                        continue
 
-                        instock_count += 1
-                        rec = {
-                            "bin_instock": b_in,
-                            "ts": ev_ts,
-                            "ts_str": ev_ts.strftime("%d/%m/%y %H:%M") if ev_ts is not None else "-"
-                        }
-                        for key_s in {s_clean, norm_sku_key(s_clean)}:
-                            if key_s:
-                                instock_by_sku.setdefault(key_s, []).append(rec)
-                except Exception as e_in:
-                    err_msg += f"Instock log: {e_in}. "
+                    instock_count += 1
+                    rec = {
+                        "bin_instock": b_in,
+                        "ts": ev_ts,
+                        "ts_str": ev_ts.strftime("%d/%m/%y %H:%M") if ev_ts is not None else "-"
+                    }
+                    for key_s in {s_clean, norm_sku_key(s_clean)}:
+                        if key_s:
+                            instock_by_sku.setdefault(key_s, []).append(rec)
+            except Exception as e_in:
+                err_msg += f"Instock log: {e_in}. "
 
                 # B. CEK MUTASI (jezpro_miss_location_logs) - LEWATI SEMUA VARIASI MISSLOCATION
                 try:
@@ -4756,7 +4762,7 @@ class AppState:
         """Menarik data stok SURABAYA & ONLINE HUB SURABAYA dari stock_live_cache + sales dari balancing_sales_cache"""
         try:
             import json
-            client = get_supabase()
+            client = get_supabase_cache()
             if not client:
                 return False, "Koneksi ke Supabase gagal!"
 
@@ -4887,7 +4893,7 @@ class AppState:
         """
         Menyimpan & merotasi snapshot Balancing Stock (Latest vs Prev) secara hybrid:
         1. File cache lokal di temp folder (tahan refresh & tidak terblokir RLS)
-        2. Supabase balancing_stock_cache (jika diizinkan write)
+        2. Supabase 2 balancing_stock_cache (jika diizinkan write)
         """
         import json
         import os
@@ -4927,7 +4933,8 @@ class AppState:
 
         if latest_saved is None:
             try:
-                client = get_supabase()
+                # 1. READ: Ambil dari Supabase 2
+                client = get_supabase_cache()
                 if client:
                     res_snaps = client.table("balancing_stock_cache") \
                                       .select("*") \
@@ -4967,7 +4974,8 @@ class AppState:
 
         if latest_saved is None or (new_prev is not None and new_latest is curr_snapshot):
             try:
-                client = get_supabase()
+                # 2. WRITE: Simpan ke Supabase 2 (get_supabase_cache)
+                client = get_supabase_cache()
                 if client:
                     def save_snap_db(snap_id: str, snap_obj: dict):
                         if not snap_obj:
@@ -6260,7 +6268,7 @@ class AppState:
     def load_stock_from_supabase_for_percentage_display(self, branch_name=None, silent=False):
         """Menarik data stok cabang dari Supabase (Hanya 6 Cabang Store JEZ)"""
         try:
-            client = get_supabase()
+            client = get_supabase_cache()
             if not client:
                 return False, "Gagal koneksi ke database Supabase!"
 
@@ -8291,7 +8299,7 @@ class AppState:
         """Menarik seluruh data stock dari table 'stock_live_cache' dan memfilter BIN transit/buffer"""
         try:
             import json
-            client = get_supabase()
+            client = get_supabase_cache()
             if not client:
                 return False, "Koneksi ke Supabase gagal!"
 
@@ -8739,7 +8747,7 @@ class AppState:
         """Ambil data master dari Supabase tabel stock_live_cache untuk nama artikel & harga beli"""
         lookup = {}
         try:
-            client = get_supabase()
+            client = get_supabase_cache()
             if not client: return lookup
             res = client.table("stock_live_cache").select("*").execute()
             if res and res.data:
@@ -9774,7 +9782,7 @@ class AppState:
     def load_bins_from_stock_cache(self, branch_name: str):
         """Mengambil unique BIN dari kolom B (index 1) di stock_live_cache"""
         try:
-            client = get_supabase()
+            client = get_supabase_cache()
             if not client:
                 return []
 
@@ -10263,7 +10271,10 @@ class AppState:
             }
             cache_id = BRANCH_KEY_MAP.get(branch, f"{branch.replace(' ', '_')}_LATEST")
 
-            stock_res = client.table("stock_live_cache").select("stock_data").eq("id", cache_id).execute()
+            client_cache = get_supabase_cache()
+            stock_res = client_cache.table("stock_live_cache").select("stock_data").eq("id", cache_id).execute()
+            if not stock_res or not stock_res.data:
+                stock_res = client_cache.table("stock_live_cache").select("stock_data").eq("branch", branch).execute()
             if not stock_res or not stock_res.data:
                 stock_res = client.table("stock_live_cache").select("stock_data").eq("branch", branch).execute()
 
@@ -10514,7 +10525,7 @@ class AppState:
         try:
             import re
             import json
-            client = get_supabase()
+            client = get_supabase_cache()
             if not client:
                 return False, "Koneksi ke Supabase gagal!"
 
@@ -10832,7 +10843,7 @@ class AppState:
         try:
             import re
             import json
-            client = get_supabase()
+            client = get_supabase_cache()
             if not client:
                 return False, "Koneksi ke Supabase gagal!"
 
