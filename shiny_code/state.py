@@ -2886,67 +2886,63 @@ class AppState:
                     break
             return all_rows
 
+     # ------------------------------------------------------------------
+        # 1. TARIK DATA DARI SUPABASE 2 (get_supabase_cache)
         # ------------------------------------------------------------------
-    # 1. TARIK DATA DARI SUPABASE 2 (get_supabase_cache)
-    # ------------------------------------------------------------------
-    instock_by_sku = {}
-    mutasi_by_sku = {}
-    instock_count = 0
-    mutasi_count = 0
-    err_msg = ""
+        instock_by_sku = {}
+        mutasi_by_sku = {}
+        instock_count = 0
+        mutasi_count = 0
+        err_msg = ""
 
-    try:
-        # Gunakan koneksi cache/supabase 2
-        client = get_supabase_cache() if 'get_supabase_cache' in globals() else get_supabase()
-        if not client:
-            err_msg = "Koneksi Supabase tidak tersedia."
-        else:
-            # A. CEK INSTOCK (jezpro_surabaya_instock_tracking)
-            try:
-                in_rows = fetch_rows_by_skus_or_pages(
-                    client,
-                    "jezpro_surabaya_instock_tracking",
-                    ["sku", "barcode_sku", "barcode", "item_code", "kode_sku"],
-                    # Tambahkan 'datetime' agar sorting di database tidak error
-                    ["datetime", "instock_at", "scanned_at", "created_at", "id"]
-                )
-                for r in in_rows:
-                    if not isinstance(r, dict) or is_other_branch(r):
-                        continue
-                    
-                    # 1. Tambahkan 'datetime' pada pencarian tanggal
-                    raw_dt = extract_val(r, [
-                        "datetime", "instock_at", "scanned_at", "disappeared_at", 
-                        "created_at", "updated_at", "waktu", "timestamp", "tanggal"
-                    ], None)
-                    ev_ts = parse_wib_ts(raw_dt)
-                    if ev_ts is not None and ev_ts >= run_ts:
-                        continue
+        try:
+            # Gunakan koneksi cache/supabase 2
+            client = get_supabase_cache() if 'get_supabase_cache' in globals() else get_supabase()
+            if not client:
+                err_msg = "Koneksi Supabase tidak tersedia."
+            else:
+                # A. CEK INSTOCK (jezpro_surabaya_instock_tracking)
+                try:
+                    in_rows = fetch_rows_by_skus_or_pages(
+                        client,
+                        "jezpro_surabaya_instock_tracking",
+                        ["sku", "barcode_sku", "barcode", "item_code", "kode_sku"],
+                        ["datetime", "instock_at", "scanned_at", "created_at", "id"]
+                    )
+                    for r in in_rows:
+                        if not isinstance(r, dict) or is_other_branch(r):
+                            continue
+                        
+                        raw_dt = extract_val(r, [
+                            "datetime", "instock_at", "scanned_at", "disappeared_at", 
+                            "created_at", "updated_at", "waktu", "timestamp", "tanggal"
+                        ], None)
+                        ev_ts = parse_wib_ts(raw_dt)
+                        if ev_ts is not None and ev_ts >= run_ts:
+                            continue
 
-                    s_raw = extract_val(r, ["barcode_sku", "sku", "barcode", "item_code", "kode_sku"], "")
-                    
-                    # 2. PERBAIKAN FATAL: Tambahkan 'product_location' dan 'location'
-                    b_in_raw = extract_val(r, [
-                        "product_location", "location", "bin_instock", "bin_code", 
-                        "bin", "bin_target", "bin_tujuan", "to_bin", "target_bin", "lokasi", "rak"
-                    ], "")
+                        s_raw = extract_val(r, ["barcode_sku", "sku", "barcode", "item_code", "kode_sku"], "")
+                        b_in_raw = extract_val(r, [
+                            "product_location", "location", "bin_instock", "bin_code", 
+                            "bin", "bin_target", "bin_tujuan", "to_bin", "target_bin", "lokasi", "rak"
+                        ], "")
 
-                    s_clean = clean_sku(s_raw)
-                    b_in = clean_bin(b_in_raw)
-                    if not s_clean or not b_in:
-                        continue
+                        s_clean = clean_sku(s_raw)
+                        b_in = clean_bin(b_in_raw)
+                        if not s_clean or not b_in:
+                            continue
 
-                    instock_count += 1
-                    rec = {
-                        "bin_instock": b_in,
-                        "ts": ev_ts,
-                        "ts_str": ev_ts.strftime("%d/%m/%y %H:%M") if ev_ts is not None else "-"
-                    }
-                    for key_s in {s_clean, norm_sku_key(s_clean)}:
-                        if key_s:
-                            instock_by_sku.setdefault(key_s, []).append(rec)
-            except Exception as e_in:
-                err_msg += f"Instock log: {e_in}. "
+                        instock_count += 1
+                        rec = {
+                            "bin_instock": b_in,
+                            "ts": ev_ts,
+                            "ts_str": ev_ts.strftime("%d/%m/%y %H:%M") if ev_ts is not None else "-"
+                        }
+                        for key_s in {s_clean, norm_sku_key(s_clean)}:
+                            if key_s:
+                                instock_by_sku.setdefault(key_s, []).append(rec)
+                except Exception as e_in:
+                    err_msg += f"Instock log: {e_in}. "
 
                 # B. CEK MUTASI (jezpro_miss_location_logs) - LEWATI SEMUA VARIASI MISSLOCATION
                 try:
@@ -2963,7 +2959,6 @@ class AppState:
                         note_raw = extract_val(r, [
                             "note", "notes", "keterangan", "remark", "remarks", "reason", "alasan", "catatan"
                         ], "")
-                        # Wajib kecualikan seluruh penulisan misslocation / mislocation / mis location / miss location
                         if is_missloc_note(note_raw):
                             continue
 
@@ -3007,6 +3002,7 @@ class AppState:
 
         except Exception as e_conn:
             err_msg = str(e_conn)
+
 
         # ------------------------------------------------------------------
         # 2. COCOKKAN DENGAN ACUAN BIN AWAL MISS LOCATION
