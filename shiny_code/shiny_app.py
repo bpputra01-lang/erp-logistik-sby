@@ -7122,18 +7122,19 @@ def server(input: Inputs, output: Outputs, session: Session):
         mem_pct = state.fdr_memenuhi_pct()
         tdk_pct = state.fdr_tidak_memenuhi_pct()
         eval_tot = state.fdr_eval_total()
+        cancel_cnt = state.fdr_cancel_cnt()
 
         # Banner & Progress Bar Pencapaian FDR (Kolom K)
         fdr_compliance_section = ui.div(
             ui.div(
                 dark_metric_box("✅ FDR MEMENUHI (KOLOM K)", f"{mem_pct:.1f}% ({mem_cnt:,} Order)", "#10B981"),
                 dark_metric_box("❌ FDR TIDAK MEMENUHI (KOLOM K)", f"{tdk_pct:.1f}% ({tdk_cnt:,} Order)", "#E53E3E"),
-                dark_metric_box("📊 TOTAL DIEVALUASI (NON-CANCEL)", f"{eval_tot:,} ORDER", "#38BDF8"),
+                dark_metric_box("🚫 TOTAL ORDER CANCEL (KOLOM L)", f"{cancel_cnt:,} ORDER", "#94A3B8"),
                 style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; width: 100%; margin-bottom: 0.9rem;"
             ),
             ui.div(
                 ui.div(
-                    ui.span("Proporsi Pencapaian FDR Surabaya (Kolom K):", style="font-size: 12px; font-weight: 800; color: #1A202C;"),
+                    ui.span(f"Proporsi Pencapaian FDR Surabaya (Kolom K — Termasuk Status DONE, Total {eval_tot:,} Order):", style="font-size: 12px; font-weight: 800; color: #1A202C;"),
                     ui.span(f"Memenuhi: {mem_pct:.1f}% ({mem_cnt:,})  |  Tidak Memenuhi: {tdk_pct:.1f}% ({tdk_cnt:,})", style="font-size: 12px; font-weight: 800; color: #4A5568;"),
                     style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; flex-wrap: wrap; gap: 6px;"
                 ),

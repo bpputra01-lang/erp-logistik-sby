@@ -783,6 +783,7 @@ class AppState:
         self.fdr_memenuhi_pct = reactive.Value(0.0)
         self.fdr_tidak_memenuhi_pct = reactive.Value(0.0)
         self.fdr_eval_total = reactive.Value(0)
+        self.fdr_cancel_cnt = reactive.Value(0)
         self.df_fdr_headers = reactive.Value([])
         self.df_fdr_rows = reactive.Value([])
         self._raw_df_fdr = pd.DataFrame()
@@ -9732,12 +9733,14 @@ class AppState:
             df['STATUS'] = df[col_status].fillna('').astype(str).str.strip().str.upper()
 
             mask_wh = df['WAREHOUSE'].str.contains('SURABAYA', na=False)
+            mask_cancel = df['STATUS'].str.contains('CANCEL', na=False)
+            cancel_cnt = int((mask_wh & mask_cancel).sum())
 
             # ------------------------------------------------------------------
             # 1B. HITUNG PERSENTASE FDR MEMENUHI vs TIDAK MEMENUHI (KOLOM K)
-            #     Dari seluruh order SURABAYA selain CANCEL
+            #     Menyertakan SELURUH order SURABAYA selain CANCEL (termasuk Kolom L = DONE)
             # ------------------------------------------------------------------
-            df_sby_eval = df[mask_wh & (df['STATUS'] != 'CANCEL')].copy()
+            df_sby_eval = df[mask_wh & (~mask_cancel)].copy()
             is_tidak = df_sby_eval['FDR_MEET'].str.contains('TIDAK|NOT MEET|GAGAL', na=False, regex=True)
             is_memenuhi = (~is_tidak) & df_sby_eval['FDR_MEET'].str.contains('MEMENUHI', na=False, regex=False)
 
@@ -9748,8 +9751,8 @@ class AppState:
             pct_memenuhi = round((memenuhi_cnt / eval_total * 100.0), 1) if eval_total > 0 else 0.0
             pct_tidak_memenuhi = round((tidak_memenuhi_cnt / eval_total * 100.0), 1) if eval_total > 0 else 0.0
 
-            # 2. FILTER ANTREAN AKTIF: Warehouse Surabaya & Status selain DONE dan CANCEL
-            mask_status = ~df['STATUS'].isin(['DONE', 'CANCEL']) & (df['STATUS'] != '')
+            # 2. FILTER TAMPILAN TABEL: Warehouse Surabaya & Status selain DONE dan CANCEL
+            mask_status = ~df['STATUS'].isin(['DONE', 'CANCEL']) & (~mask_cancel) & (df['STATUS'] != '')
             df_filtered = df[mask_wh & mask_status].copy()
 
             if df_filtered.empty and eval_total == 0:
@@ -9880,6 +9883,7 @@ class AppState:
             self.fdr_memenuhi_pct.set(pct_memenuhi)
             self.fdr_tidak_memenuhi_pct.set(pct_tidak_memenuhi)
             self.fdr_eval_total.set(eval_total)
+            self.fdr_cancel_cnt.set(cancel_cnt)
 
             self._raw_df_fdr = df_display.copy()
             self.df_fdr_headers.set(df_display.columns.tolist())
