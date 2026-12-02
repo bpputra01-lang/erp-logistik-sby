@@ -623,24 +623,15 @@ def fetch_all_items_for_single_tf(session, tf_id, tf_code, st_id_start, st_id_en
     m_tf = re.search(r'(TF[A-Z0-9\-/]+)', tf_code.upper())
     pure_tf_code = m_tf.group(1) if m_tf else tf_code
 
-    candidate_urls = [
-        "https://jezpro.id/in_transfer_bin_datatables",
-        "https://jezpro.id/transfer_bin_datatables",
-    ]
+    url = "https://jezpro.id/in_transfer_bin_datatables"
 
     def build_params(start_item, chunk_size, minimal=False):
         base = {
             "draw": "1",
             "start": str(start_item),
             "length": str(chunk_size),
-            "search[value]": "",
-            "search[regex]": "false",
-            "stf_id": str(tf_id) if tf_id else "",
+            "search": "",
             "stf_code": pure_tf_code,
-            "st_id_start": str(st_id_start) if st_id_start else "",
-            "st_id_end": str(st_id_end) if st_id_end else "",
-            "st_start": str(st_id_start) if st_id_start else "",
-            "st_end": str(st_id_end) if st_id_end else "",
             "_": int(time.time() * 1000)
         }
         if not minimal:
@@ -657,18 +648,15 @@ def fetch_all_items_for_single_tf(session, tf_id, tf_code, st_id_start, st_id_en
 
     start_item = 0
     chunk_size = 250
-    matched_url = None
-    matched_minimal = False
+    matched_minimal = None
 
     while True:
         raw_chunk = []
         data_json = {}
 
-        attempts = [(matched_url, matched_minimal)] if matched_url else [
-            (u, m) for m in (False, True) for u in candidate_urls
-        ]
+        attempts = [matched_minimal] if matched_minimal is not None else [False, True]
 
-        for url, is_min in attempts:
+        for is_min in attempts:
             try:
                 p = build_params(start_item, chunk_size, minimal=is_min)
                 res_det = session.get(url, params=p, headers=headers_det, timeout=20)
@@ -682,7 +670,6 @@ def fetch_all_items_for_single_tf(session, tf_id, tf_code, st_id_start, st_id_en
                     if chunk_tmp:
                         raw_chunk = chunk_tmp
                         data_json = j_tmp
-                        matched_url = url
                         matched_minimal = is_min
                         break
                     elif debug_first and start_item == 0:
@@ -732,11 +719,7 @@ def fetch_all_items_for_single_tf(session, tf_id, tf_code, st_id_start, st_id_en
             break
         time.sleep(0.04)
 
-    if debug_first and not all_items:
-        inspect_transfer_js_from_page(session)
-
     return all_items
-
 
 def fetch_transfer_data(session):
     print(f"   ⏳ [MONITOR 2/4] Menarik Seluruh Riwayat Transfer Stok (All Store - 3 Bulan Terakhir)...")
