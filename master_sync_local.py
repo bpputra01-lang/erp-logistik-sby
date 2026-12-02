@@ -13,9 +13,7 @@ from bs4 import BeautifulSoup
 # ==============================================================================
 # 🔑 KREDENSIAL & KONFIGURASI PUSAT
 # ==============================================================================
-# ==========================================
 # SUPABASE 1 (OPERASIONAL, STAGING, TRANSIT, MONITOR)
-# ==========================================
 SUPABASE_URL_1 = "https://fanzsmghhbefhhaicrok.supabase.co"
 SUPABASE_KEY_1 = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImZhbnpzbWdoaGJlZmhoYWljcm9rIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODgxNTQzNDgsImV4cCI6MjEwMzczMDM0OH0.brCSOO9nHAUK8CxDWPperpJ--_NA_nwy5cO9OqGv3I0"
 HEADERS_SB_1 = {
@@ -25,9 +23,7 @@ HEADERS_SB_1 = {
     "Prefer": "resolution=merge-duplicates"
 }
 
-# ==========================================
 # SUPABASE 2 (DUMP STOK & SALES CACHE)
-# ==========================================
 SUPABASE_URL_2 = "https://gncydccmitxwbxcsywlp.supabase.co"
 SUPABASE_KEY_2 = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImduY3lkY2NtaXR4d2J4Y3N5d2xwIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYxNzgzNzAsImV4cCI6MjExMTc1NDM3MH0.5E_N-LRc1hbXW2pY132emiSQi3ZAoJZWwpqreEKumzk"
 HEADERS_SB_2 = {
@@ -55,6 +51,8 @@ BRANCH_MAP = {
     "ONLINE HUB SURABAYA": {"st_id": 30, "db_id": "ONL_SBY_LATEST"},
     "ONLINE HUB MALANG": {"st_id": 20, "db_id": "ONL_MLG_LATEST"},
 }
+
+session_lock = threading.Lock()
 
 # ==============================================================================
 # HELPER PEMBERSIH & PARSER UNIVERSAL
@@ -134,7 +132,6 @@ def parse_to_iso_timestamp(dt_raw):
     return datetime.now(WIB).isoformat()
 
 def get_next_supabase_id():
-    """ID auto-increment untuk jezpro_instock_daily (Supabase 1)"""
     try:
         url = f"{SUPABASE_URL_1}/rest/v1/jezpro_instock_daily?select=id&order=id.desc&limit=1"
         res = requests.get(url, headers=HEADERS_SB_1, timeout=10)
@@ -177,29 +174,30 @@ def create_jezpro_session():
     return session
 
 def relogin_jezpro(session):
-    try:
-        print(f"🔄 [{datetime.now(WIB).strftime('%H:%M:%S')}] Sesi habis (401/419), login ulang ke Jezpro...")
-        res = session.get("https://jezpro.id/", timeout=20)
-        soup = BeautifulSoup(res.text, "html.parser")
-        token_tag = soup.find("input", {"name": "_token"})
-        if not token_tag:
+    with session_lock:
+        try:
+            print(f"🔄 [{datetime.now(WIB).strftime('%H:%M:%S')}] Sesi habis (401/419), login ulang ke Jezpro...")
+            res = session.get("https://jezpro.id/", timeout=20)
+            soup = BeautifulSoup(res.text, "html.parser")
+            token_tag = soup.find("input", {"name": "_token"})
+            if not token_tag:
+                return False
+
+            session.post("https://jezpro.id/user_login", data={
+                "_token": token_tag["value"],
+                "u_email": JEZPRO_EMAIL,
+                "password": JEZPRO_PASSWORD
+            }, timeout=20)
+
+            session.get("https://jezpro.id/transfer_stok", timeout=15)
+            session.get("https://jezpro.id/mass_adjustment", timeout=15)
+            session.get("https://jezpro.id/adjustment", timeout=15)
+            session.get("https://jezpro.id/stock_tracking", timeout=15)
+            print("✅ Berhasil login ulang ke Jezpro!")
+            return True
+        except Exception as e:
+            print(f"❌ Gagal login ulang: {e}")
             return False
-
-        session.post("https://jezpro.id/user_login", data={
-            "_token": token_tag["value"],
-            "u_email": JEZPRO_EMAIL,
-            "password": JEZPRO_PASSWORD
-        }, timeout=20)
-
-        session.get("https://jezpro.id/transfer_stok", timeout=15)
-        session.get("https://jezpro.id/mass_adjustment", timeout=15)
-        session.get("https://jezpro.id/adjustment", timeout=15)
-        session.get("https://jezpro.id/stock_tracking", timeout=15)
-        print("✅ Berhasil login ulang ke Jezpro!")
-        return True
-    except Exception as e:
-        print(f"❌ Gagal login ulang: {e}")
-        return False
 
 # ==============================================================================
 # MODUL 1: INSTOCK DAILY SURABAYA -> SUPABASE 1
@@ -493,7 +491,7 @@ def run_module_instock_daily(session):
     print(f"   ✅ [INSTOCK SBY] Selesai! (+{len(new_inserts)} data baru, {updated_to_need} masuk Need Setup, {done_matched} selesai disetup)\n")
 
 # ==============================================================================
-# MODUL 2: WAREHOUSE ACTIVITY MONITOR -> SUPABASE 1
+# MODUL 2: WAREHOUSE ACTIVITY MONITOR (STAGING + TF + MADJ + SINGLE ADJ)
 # ==============================================================================
 
 # --- A. STAGING TRACKING (ALL CABANG) ---
@@ -507,7 +505,12 @@ def fetch_staging_data(session):
     date_range = f"{start_date_str}|{today_str}"
     cutoff_dt = now_wib.replace(tzinfo=None) - timedelta(days=90)
 
-    headers_req = {"Accept": "application/json, text/javascript, */*; q=0.01", "X-Requested-With": "XMLHttpRequest"}
+    # 🌟 PERBAIKAN: Referer WAJIB dipasang agar tidak ditolak Jezpro
+    headers_req = {
+        "Accept": "application/json, text/javascript, */*; q=0.01",
+        "X-Requested-With": "XMLHttpRequest",
+        "Referer": "https://jezpro.id/stock_tracking"
+    }
 
     query_targets = [
         {"status": "REFUND", "status_search": ""}, {"status": "", "status_search": "REFUND"},
@@ -540,10 +543,14 @@ def fetch_staging_data(session):
                 "start": "0", "length": "500", "status": q["status"], "st_id": str(st_id), "date": date_range
             }
             try:
-                res = session.get(url_stg, params=params, headers=headers_req, timeout=20)
+                res = session.get(url_stg, params=params, headers=headers_req, timeout=30)
+                # 🌟 PERBAIKAN: Auto-relogin jika sesi habis
+                if res.status_code in [401, 419] or "login" in res.url:
+                    if relogin_jezpro(session):
+                        res = session.get(url_stg, params=params, headers=headers_req, timeout=30)
                 if res.status_code != 200: continue
                 raw_list = res.json().get("data", [])
-            except Exception:
+            except Exception as e_stg:
                 raw_list = []
 
             for item in raw_list:
@@ -603,15 +610,16 @@ def inspect_transfer_js_from_page(session):
     try:
         r = session.get("https://jezpro.id/transfer_stok", timeout=20)
         if r.status_code == 200:
-            matches = re.findall(r'.{0,150}in_transfer_bin_datatables.{0,1200}', r.text, re.DOTALL)
-            for idx, m in enumerate(matches[:2], start=1):
-                print(f"      [JS IN_TF #{idx}] {' '.join(m.split())}")
+            matches = re.findall(r'.{0,250}(?:in_transfer_bin_datatables|transfer_bin_datatables).{0,500}', r.text, re.DOTALL)
+            for idx, m in enumerate(matches[:3], start=1):
+                clean_js = " ".join(m.split())
+                print(f"      [JS JEZPRO #{idx}] {clean_js}")
     except Exception as e:
         print(f"      [JS INSPECT ERROR] {e}")
 
+# 🌟 PERBAIKAN FATAL: MENGGUNAKAN LOGIKA KODE LAMA 2:07 PM AGAR ITEM TF DAPAT DITARIK
 def fetch_all_items_for_single_tf(session, tf_id, tf_code, st_id_start, st_id_end, status_txt, now_wib, debug_first=False):
     all_items = []
-    url = "https://jezpro.id/in_transfer_bin_datatables"
     headers_det = {
         "Accept": "application/json, text/javascript, */*; q=0.01",
         "X-Requested-With": "XMLHttpRequest",
@@ -621,16 +629,27 @@ def fetch_all_items_for_single_tf(session, tf_id, tf_code, st_id_start, st_id_en
     m_tf = re.search(r'(TF[A-Z0-9\-/]+)', tf_code.upper())
     pure_tf_code = m_tf.group(1) if m_tf else tf_code
 
-    def build_params(start_item, chunk_size, mode="exact_js"):
+    candidate_urls = [
+        "https://jezpro.id/in_transfer_bin_datatables",
+        "https://jezpro.id/transfer_bin_datatables",
+    ]
+
+    def build_params(start_item, chunk_size, minimal=False):
         base = {
             "draw": "1",
             "start": str(start_item),
             "length": str(chunk_size),
-            "search": "",
+            "search[value]": "",
+            "search[regex]": "false",
+            "stf_id": str(tf_id) if tf_id else "",
             "stf_code": pure_tf_code,
+            "st_id_start": str(st_id_start) if st_id_start else "",
+            "st_id_end": str(st_id_end) if st_id_end else "",
+            "st_start": str(st_id_start) if st_id_start else "",
+            "st_end": str(st_id_end) if st_id_end else "",
             "_": int(time.time() * 1000)
         }
-        if mode == "exact_js":
+        if not minimal:
             base.update({
                 "columns[0][data]": "article", "columns[0][name]": "article", "columns[0][searchable]": "true", "columns[0][orderable]": "false",
                 "columns[1][data]": "pl_code", "columns[1][name]": "pl_code", "columns[1][searchable]": "true", "columns[1][orderable]": "false",
@@ -640,32 +659,24 @@ def fetch_all_items_for_single_tf(session, tf_id, tf_code, st_id_start, st_id_en
                 "columns[5][data]": "st_end", "columns[5][name]": "st_end", "columns[5][searchable]": "false", "columns[5][orderable]": "false",
                 "columns[6][data]": "status", "columns[6][name]": "status", "columns[6][searchable]": "false", "columns[6][orderable]": "false",
             })
-        elif mode == "order_col2":
-            base.update({
-                "columns[0][data]": "article", "columns[0][name]": "article", "columns[0][orderable]": "false",
-                "columns[1][data]": "pl_code", "columns[1][name]": "pl_code", "columns[1][orderable]": "false",
-                "columns[2][data]": "stfd_qty", "columns[2][name]": "stfd_qty", "columns[2][orderable]": "true",
-                "columns[3][data]": "pls_qty", "columns[3][name]": "pls_qty", "columns[3][orderable]": "false",
-                "columns[4][data]": "st_start", "columns[4][name]": "st_start", "columns[4][orderable]": "false",
-                "columns[5][data]": "st_end", "columns[5][name]": "st_end", "columns[5][orderable]": "false",
-                "columns[6][data]": "status", "columns[6][name]": "status", "columns[6][orderable]": "false",
-                "order[0][column]": "2", "order[0][dir]": "desc",
-            })
         return base
 
     start_item = 0
     chunk_size = 250
-    matched_mode = None
+    matched_url = None
+    matched_minimal = False
 
     while True:
         raw_chunk = []
         data_json = {}
 
-        modes_to_try = [matched_mode] if matched_mode else ["exact_js", "minimal", "order_col2"]
+        attempts = [(matched_url, matched_minimal)] if matched_url else [
+            (u, m) for m in (False, True) for u in candidate_urls
+        ]
 
-        for mode in modes_to_try:
+        for url, is_min in attempts:
             try:
-                p = build_params(start_item, chunk_size, mode=mode)
+                p = build_params(start_item, chunk_size, minimal=is_min)
                 res_det = session.get(url, params=p, headers=headers_det, timeout=20)
                 if res_det.status_code in [401, 419] or "login" in res_det.url:
                     if relogin_jezpro(session):
@@ -677,15 +688,16 @@ def fetch_all_items_for_single_tf(session, tf_id, tf_code, st_id_start, st_id_en
                     if chunk_tmp:
                         raw_chunk = chunk_tmp
                         data_json = j_tmp
-                        matched_mode = mode
+                        matched_url = url
+                        matched_minimal = is_min
                         break
                     elif debug_first and start_item == 0:
-                        print(f"      [DEBUG TF {pure_tf_code}] mode={mode} -> 200 tapi data=[]")
+                        print(f"      [DEBUG TF {pure_tf_code}] {url} (min={is_min}) -> 200 tapi data=[]")
                 elif debug_first and start_item == 0:
-                    print(f"      [DEBUG TF {pure_tf_code}] mode={mode} -> HTTP {res_det.status_code}")
+                    print(f"      [DEBUG TF {pure_tf_code}] {url} (min={is_min}) -> HTTP {res_det.status_code}")
             except Exception as e:
                 if debug_first and start_item == 0:
-                    print(f"      [DEBUG TF {pure_tf_code}] mode={mode} error: {e}")
+                    print(f"      [DEBUG TF {pure_tf_code}] {url} error: {e}")
 
         if not raw_chunk:
             break
@@ -756,11 +768,14 @@ def fetch_transfer_data(session):
             "columns[9][data]": "stf_created", "columns[9][name]": "stf_created",
             "columns[10][data]": "stf_status", "columns[10][name]": "stf_status",
             "order[0][column]": "0", "order[0][dir]": "desc",
-            "start": str(start_row), "length": str(batch_size), "search": "", "status": ""
+            "start": str(start_row), "length": str(batch_size), "search[value]": "", "status": ""
         }
 
         try:
             res = session.get(url_history, params=params, headers=headers, timeout=30)
+            if res.status_code in [401, 419] or "login" in res.url:
+                if relogin_jezpro(session):
+                    res = session.get(url_history, params=params, headers=headers, timeout=30)
             if res.status_code != 200: break
             data_json = res.json()
             data_chunk = data_json.get("data", [])
@@ -859,11 +874,14 @@ def fetch_mass_adjustment_data(session):
             "columns[12][data]": "ma_status", "columns[12][name]": "",
             "columns[13][data]": "action", "columns[13][name]": "",
             "order[0][column]": "0", "order[0][dir]": "desc",
-            "start": str(start_row), "length": str(batch_size), "search": "", "st_id": ""
+            "start": str(start_row), "length": str(batch_size), "search[value]": "", "st_id": ""
         }
 
         try:
             res = session.get(url_ma, params=params, headers=headers, timeout=30)
+            if res.status_code in [401, 419] or "login" in res.url:
+                if relogin_jezpro(session):
+                    res = session.get(url_ma, params=params, headers=headers, timeout=30)
             if res.status_code != 200: break
             data_json = res.json()
             data_chunk = data_json.get("data", [])
@@ -949,7 +967,7 @@ def fetch_mass_adjustment_data(session):
                 "columns[12][data]": "mad_type", "columns[12][name]": "mad_type",
                 "columns[13][data]": "mad_diff", "columns[13][name]": "mad_diff",
                 "order[0][column]": "0", "order[0][dir]": "desc",
-                "start": str(start_item_ma), "length": str(chunk_ma), "search": "",
+                "start": str(start_item_ma), "length": str(chunk_ma), "search[value]": "",
                 "ma_id": str(ma_id_val)
             }
             try:
@@ -1032,11 +1050,14 @@ def fetch_single_adjustment_data(session):
                 "columns[19][data]": "ba_status", "columns[19][name]": "ba_status",
                 "order[0][column]": "0", "order[0][dir]": "desc",
                 "start": str(start_row), "length": str(batch_size),
-                "search": "", "st_id": str(st_id), "adjustment_date": date_range, "status": ""
+                "search[value]": "", "st_id": str(st_id), "adjustment_date": date_range, "status": ""
             }
 
             try:
                 res = session.get(url_single, params=params, headers=headers, timeout=30)
+                if res.status_code in [401, 419] or "login" in res.url:
+                    if relogin_jezpro(session):
+                        res = session.get(url_single, params=params, headers=headers, timeout=30)
                 if res.status_code != 200: break
                 data_json = res.json()
                 data_chunk = data_json.get("data", [])
@@ -1093,51 +1114,63 @@ def fetch_single_adjustment_data(session):
     print(f"   -> Ditemukan {len(clean_single_records)} Single Adjustment Butuh Approval.")
     return clean_single_records
 
-# --- E. PUSH KE SUPABASE 1 (6 TABEL WAREHOUSE MONITOR) ---
+# --- E. PUSH KE SUPABASE 1 (DENGAN PROTEKSI: HANYA HAPUS JIKA DATA BARU VALID) ---
 def push_monitor_to_supabase(staging_data, tf_headers, tf_items, ma_headers, ma_items, single_items):
-    print("🚀 [MONITOR -> SUPABASE 1] Mengosongkan data lama & mengunggah sinkronisasi...")
+    print("🚀 [MONITOR -> SUPABASE 1] Memperbarui sinkronisasi...")
 
     # 1. Staging Waiting
-    requests.delete(f"{SUPABASE_URL_1}/rest/v1/jezpro_waiting_staging?plst_id=gt.0", headers=HEADERS_SB_1)
     if staging_data:
+        requests.delete(f"{SUPABASE_URL_1}/rest/v1/jezpro_waiting_staging?plst_id=gt.0", headers=HEADERS_SB_1)
         for i in range(0, len(staging_data), 100):
             requests.post(f"{SUPABASE_URL_1}/rest/v1/jezpro_waiting_staging", json=staging_data[i:i+100], headers=HEADERS_SB_1)
-    print(f"   ✅ [1/6] Staging Waiting: {len(staging_data)} baris disimpan.")
+        print(f"   ✅ [1/6] Staging Waiting: {len(staging_data)} baris disimpan.")
+    else:
+        print("   ⚠️ [1/6] Staging Waiting kosong dari scraping, data lama di Supabase DIPERTAHANKAN.")
 
     # 2. Transfer Headers
-    requests.delete(f"{SUPABASE_URL_1}/rest/v1/jezpro_transfer_headers?stf_code=neq.", headers=HEADERS_SB_1)
     if tf_headers:
+        requests.delete(f"{SUPABASE_URL_1}/rest/v1/jezpro_transfer_headers?stf_code=neq.", headers=HEADERS_SB_1)
         for i in range(0, len(tf_headers), 200):
             requests.post(f"{SUPABASE_URL_1}/rest/v1/jezpro_transfer_headers", json=tf_headers[i:i+200], headers=HEADERS_SB_1)
-    print(f"   ✅ [2/6] Transfer Headers: {len(tf_headers)} dokumen disimpan.")
+        print(f"   ✅ [2/6] Transfer Headers: {len(tf_headers)} dokumen disimpan.")
+    else:
+        print("   ⚠️ [2/6] Transfer Headers kosong, data lama DIPERTAHANKAN.")
 
     # 3. Transfer Items
-    requests.delete(f"{SUPABASE_URL_1}/rest/v1/jezpro_transfer_items?id=gt.0", headers=HEADERS_SB_1)
     if tf_items:
+        requests.delete(f"{SUPABASE_URL_1}/rest/v1/jezpro_transfer_items?id=gt.0", headers=HEADERS_SB_1)
         for i in range(0, len(tf_items), 200):
             requests.post(f"{SUPABASE_URL_1}/rest/v1/jezpro_transfer_items", json=tf_items[i:i+200], headers=HEADERS_SB_1)
-    print(f"   ✅ [3/6] Transfer Items: {len(tf_items)} item disimpan.")
+        print(f"   ✅ [3/6] Transfer Items: {len(tf_items)} item disimpan.")
+    else:
+        print("   ⚠️ [3/6] Transfer Items kosong, data lama DIPERTAHANKAN.")
 
     # 4. Mass Adjustment Headers
-    requests.delete(f"{SUPABASE_URL_1}/rest/v1/jezpro_adjustment_headers?ma_id=gt.0", headers=HEADERS_SB_1)
     if ma_headers:
+        requests.delete(f"{SUPABASE_URL_1}/rest/v1/jezpro_adjustment_headers?ma_id=gt.0", headers=HEADERS_SB_1)
         for i in range(0, len(ma_headers), 200):
             requests.post(f"{SUPABASE_URL_1}/rest/v1/jezpro_adjustment_headers", json=ma_headers[i:i+200], headers=HEADERS_SB_1)
-    print(f"   ✅ [4/6] MADJ Headers: {len(ma_headers)} dokumen disimpan.")
+        print(f"   ✅ [4/6] MADJ Headers: {len(ma_headers)} dokumen disimpan.")
+    else:
+        print("   ⚠️ [4/6] MADJ Headers kosong, data lama DIPERTAHANKAN.")
 
     # 5. Mass Adjustment Items
-    requests.delete(f"{SUPABASE_URL_1}/rest/v1/jezpro_adjustment_items?id=gt.0", headers=HEADERS_SB_1)
     if ma_items:
+        requests.delete(f"{SUPABASE_URL_1}/rest/v1/jezpro_adjustment_items?id=gt.0", headers=HEADERS_SB_1)
         for i in range(0, len(ma_items), 200):
             requests.post(f"{SUPABASE_URL_1}/rest/v1/jezpro_adjustment_items", json=ma_items[i:i+200], headers=HEADERS_SB_1)
-    print(f"   ✅ [5/6] MADJ Items: {len(ma_items)} item disimpan.")
+        print(f"   ✅ [5/6] MADJ Items: {len(ma_items)} item disimpan.")
+    else:
+        print("   ⚠️ [5/6] MADJ Items kosong, data lama DIPERTAHANKAN.")
 
     # 6. Single Adjustments
-    requests.delete(f"{SUPABASE_URL_1}/rest/v1/jezpro_single_adjustments?id=gt.0", headers=HEADERS_SB_1)
     if single_items:
+        requests.delete(f"{SUPABASE_URL_1}/rest/v1/jezpro_single_adjustments?id=gt.0", headers=HEADERS_SB_1)
         for i in range(0, len(single_items), 200):
             requests.post(f"{SUPABASE_URL_1}/rest/v1/jezpro_single_adjustments", json=single_items[i:i+200], headers=HEADERS_SB_1)
-    print(f"   ✅ [6/6] Single Adjustments: {len(single_items)} baris disimpan ke Supabase 1.\n")
+        print(f"   ✅ [6/6] Single Adjustments: {len(single_items)} baris disimpan ke Supabase 1.\n")
+    else:
+        print("   ⚠️ [6/6] Single Adjustments kosong, data lama DIPERTAHANKAN.\n")
 
 def run_module_warehouse_monitor(session):
     print(f"\n📊 [{datetime.now(WIB).strftime('%H:%M:%S')}] [MONITOR] Memulai Sinkronisasi Warehouse Activity Monitor Lengkap (All Area)...")
@@ -1281,7 +1314,6 @@ def fetch_branch_sales_90days(session, st_id, branch_name, cache_id):
 
     summary_sales = list(sales_by_sku.values())
 
-    # Simpan ke Supabase 2
     if summary_sales:
         payload = {
             "id": cache_id,
@@ -1346,13 +1378,13 @@ def run_module_exports_and_balancing(session):
                 df_stk["STORE_NAME"] = branch_name
                 payload = df_stk.fillna("").to_dict(orient="records")
 
-                # Masuk ke Supabase 2: stock_live_cache
+                # Simpan ke Supabase 2: stock_live_cache
                 requests.post(f"{SUPABASE_URL_2}/rest/v1/stock_live_cache", headers=HEADERS_SB_2, json={
                     "id": db_id, "branch": branch_name, "updated_at": datetime.now(WIB).isoformat(),
                     "total_rows": len(payload), "stock_data": payload
                 }, timeout=120)
 
-                # Masuk ke Supabase 2: balancing_stock_cache (khusus Surabaya)
+                # Simpan ke Supabase 2: balancing_stock_cache (khusus Surabaya)
                 if st_id == STORE_ID_SURABAYA:
                     requests.post(f"{SUPABASE_URL_2}/rest/v1/balancing_stock_cache", headers=HEADERS_SB_2, json={
                         "id": "SURABAYA_BALANCING_STOCK", "branch": BRANCH_SURABAYA,
