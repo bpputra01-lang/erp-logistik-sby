@@ -7127,14 +7127,14 @@ def server(input: Inputs, output: Outputs, session: Session):
         # Banner & Progress Bar Pencapaian FDR (Kolom K)
         fdr_compliance_section = ui.div(
             ui.div(
-                dark_metric_box("✅ FDR MEMENUHI (KOLOM K)", f"{mem_pct:.1f}% ({mem_cnt:,} Order)", "#10B981"),
-                dark_metric_box("❌ FDR TIDAK MEMENUHI (KOLOM K)", f"{tdk_pct:.1f}% ({tdk_cnt:,} Order)", "#E53E3E"),
-                dark_metric_box("🚫 TOTAL ORDER CANCEL (KOLOM L)", f"{cancel_cnt:,} ORDER", "#94A3B8"),
+                dark_metric_box("✅ FDR MEMENUHI", f"{mem_pct:.1f}% ({mem_cnt:,} Order)", "#10B981"),
+                dark_metric_box("❌ FDR TIDAK MEMENUHI", f"{tdk_pct:.1f}% ({tdk_cnt:,} Order)", "#E53E3E"),
+                dark_metric_box("🚫 TOTAL ORDER CANCEL", f"{cancel_cnt:,} ORDER", "#94A3B8"),
                 style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; width: 100%; margin-bottom: 0.9rem;"
             ),
             ui.div(
                 ui.div(
-                    ui.span(f"Proporsi Pencapaian FDR Surabaya (Kolom K — Termasuk Status DONE, Total {eval_tot:,} Order):", style="font-size: 12px; font-weight: 800; color: #1A202C;"),
+                    ui.span(f"Proporsi Pencapaian FDR Surabaya , Total {eval_tot:,} Order):", style="font-size: 12px; font-weight: 800; color: #1A202C;"),
                     ui.span(f"Memenuhi: {mem_pct:.1f}% ({mem_cnt:,})  |  Tidak Memenuhi: {tdk_pct:.1f}% ({tdk_cnt:,})", style="font-size: 12px; font-weight: 800; color: #4A5568;"),
                     style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; flex-wrap: wrap; gap: 6px;"
                 ),
@@ -7207,7 +7207,7 @@ def server(input: Inputs, output: Outputs, session: Session):
 
         return ui.div(
             ui.hr(style="margin: 1.5rem 0; border-color: #CBD5E0;"),
-            ui.h4("📋 PENCAPAIAN FDR (KOLOM K) & URGENSI MANIFEST SURABAYA", style="font-size: 16px; color: #010B13; font-weight: 800; margin-bottom: 1rem;"),
+            ui.h4("📋 PENCAPAIAN FDR & URGENSI MANIFEST SURABAYA", style="font-size: 16px; color: #010B13; font-weight: 800; margin-bottom: 1rem;"),
             fdr_compliance_section,
             ui.div(
                 *metric_cards,
