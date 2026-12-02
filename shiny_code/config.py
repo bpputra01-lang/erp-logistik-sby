@@ -3,7 +3,6 @@ import os
 import json
 import base64
 from datetime import datetime
-from supabase import create_client
 import pandas as pd
 
 # ==========================================
@@ -17,6 +16,7 @@ SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXV
 # ==========================================
 SUPABASE_URL_2 = os.environ.get("SUPABASE_URL_2", "https://gncydccmitxwbxcsywlp.supabase.co")
 SUPABASE_KEY_2 = os.environ.get("SUPABASE_KEY_2", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImduY3lkY2NtaXR4d2J4Y3N5d2xwIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYxNzgzNzAsImV4cCI6MjExMTc1NDM3MH0.5E_N-LRc1hbXW2pY132emiSQi3ZAoJZWwpqreEKumzk")
+
 # Deteksi apakah kode berjalan di browser (Shinylive / Pyodide)
 IS_PYODIDE = False
 try:
@@ -70,9 +70,17 @@ class SimpleSupabaseTable:
         self.params.append(f"{column}=in.({val_str})")
         return self
 
-    # 🌟 TAMBAHKAN INI DI BAWAH def in_ :
     def eq(self, column, value):
         self.params.append(f"{column}=eq.{value}")
+        return self
+
+    # 🌟 TAMBAHAN WAJIB (Dibutuhkan oleh query di state.py & shiny_app.py)
+    def limit(self, count):
+        self.params.append(f"limit={count}")
+        return self
+
+    def ilike(self, column, pattern):
+        self.params.append(f"{column}=ilike.{pattern}")
         return self
 
     def execute(self):
@@ -84,9 +92,8 @@ class SimpleSupabaseTable:
 
         if IS_PYODIDE:
             try:
-                import pyodide.http
-                data_bytes = body_str.encode("utf-8") if body_str else None
                 import urllib.request
+                data_bytes = body_str.encode("utf-8") if body_str else None
                 req = urllib.request.Request(full_url, data=data_bytes, headers=self.headers, method=self.method)
                 with urllib.request.urlopen(req) as resp:
                     res_text = resp.read().decode("utf-8")
@@ -94,7 +101,7 @@ class SimpleSupabaseTable:
                     return type("Response", (), {"data": res_json})()
             except Exception as e:
                 print(f"❌ [Shinylive Error] Gagal eksekusi ke Supabase: {e}")
-                raise Exception(f"Gagal koneksi ke database di browser: {str(e)}")
+                return type("Response", (), {"data": []})()
         else:
             import urllib.request
             import urllib.error
@@ -109,10 +116,10 @@ class SimpleSupabaseTable:
             except urllib.error.HTTPError as e:
                 err_msg = e.read().decode("utf-8") if e.fp else ""
                 print(f"❌ Supabase REST HTTPError [{e.code}]: {err_msg}")
-                raise Exception(f"Ditolak Supabase [{e.code}]: {err_msg}")
+                return type("Response", (), {"data": []})()
             except Exception as e:
                 print(f"❌ Supabase REST error: {e}")
-                raise e
+                return type("Response", (), {"data": []})()
 
 
 class SimpleSupabaseClient:
@@ -124,14 +131,15 @@ class SimpleSupabaseClient:
         return SimpleSupabaseTable(self.url, self.key, table_name)
 
 
+# 🌟 GANTI DUA FUNGSI INI AGAR MEMAKAI SimpleSupabaseClient:
 def get_supabase():
     """Client Supabase 1 untuk operasional ringan"""
-    return create_client(SUPABASE_URL, SUPABASE_KEY)
+    return SimpleSupabaseClient(SUPABASE_URL, SUPABASE_KEY)
 
 def get_supabase_cache():
     """Client Supabase 2 khusus dump stok masal & log tracking"""
-    return create_client(SUPABASE_URL_2, SUPABASE_KEY_2)
-
+    return SimpleSupabaseClient(SUPABASE_URL_2, SUPABASE_KEY_2)
+    
 def safe_int(val, default=0) -> int:
     try:
         if pd.isna(val) or val is None:
