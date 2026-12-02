@@ -13,9 +13,10 @@ from bs4 import BeautifulSoup
 # ==============================================================================
 # 🔑 KREDENSIAL & KONFIGURASI PUSAT
 # ==============================================================================
-# SUPABASE 1 (OPERASIONAL, STAGING, TRANSIT, MONITOR)
-SUPABASE_URL_1 = "https://fanzsmghhbefhhaicrok.supabase.co"
-SUPABASE_KEY_1 = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImZhbnpzbWdoaGJlZmhoYWljcm9rIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODgxNTQzNDgsImV4cCI6MjEwMzczMDM0OH0.brCSOO9nHAUK8CxDWPperpJ--_NA_nwy5cO9OqGv3I0"
+# SUPABASE 1 (INSTOCK DAILY, STAGING, TRANSIT, MONITOR)
+SUPABASE_URL_1 = os.environ.get("SUPABASE_URL_1", os.environ.get("SUPABASE_URL", "https://fanzsmghhbefhhaicrok.supabase.co"))
+SUPABASE_KEY_1 = os.environ.get("SUPABASE_KEY_1", os.environ.get("SUPABASE_KEY", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImZhbnpzbWdoaGJlZmhoYWljcm9rIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODgxNTQzNDgsImV4cCI6MjEwMzczMDM0OH0.brCSOO9nHAUK8CxDWPperpJ--_NA_nwy5cO9OqGv3I0"))
+
 HEADERS_SB_1 = {
     "apikey": SUPABASE_KEY_1,
     "Authorization": f"Bearer {SUPABASE_KEY_1}",
@@ -24,8 +25,9 @@ HEADERS_SB_1 = {
 }
 
 # SUPABASE 2 (DUMP STOK & SALES CACHE)
-SUPABASE_URL_2 = "https://gncydccmitxwbxcsywlp.supabase.co"
-SUPABASE_KEY_2 = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImduY3lkY2NtaXR4d2J4Y3N5d2xwIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYxNzgzNzAsImV4cCI6MjExMTc1NDM3MH0.5E_N-LRc1hbXW2pY132emiSQi3ZAoJZWwpqreEKumzk"
+SUPABASE_URL_2 = os.environ.get("SUPABASE_URL_2", "https://gncydccmitxwbxcsywlp.supabase.co")
+SUPABASE_KEY_2 = os.environ.get("SUPABASE_KEY_2", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImduY3lkY2NtaXR4d2J4Y3N5d2xwIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYxNzgzNzAsImV4cCI6MjExMTc1NDM3MH0.5E_N-LRc1hbXW2pY132emiSQi3ZAoJZWwpqreEKumzk")
+
 HEADERS_SB_2 = {
     "apikey": SUPABASE_KEY_2,
     "Authorization": f"Bearer {SUPABASE_KEY_2}",
@@ -51,8 +53,6 @@ BRANCH_MAP = {
     "ONLINE HUB SURABAYA": {"st_id": 30, "db_id": "ONL_SBY_LATEST"},
     "ONLINE HUB MALANG": {"st_id": 20, "db_id": "ONL_MLG_LATEST"},
 }
-
-session_lock = threading.Lock()
 
 # ==============================================================================
 # HELPER PEMBERSIH & PARSER UNIVERSAL
@@ -165,6 +165,7 @@ def create_jezpro_session():
     }, timeout=20)
     print("✅ Berhasil login Jezpro!")
 
+    # Inisialisasi Cookie / Route Jezpro
     session.get("https://jezpro.id/helper_backup", timeout=15)
     session.get("https://jezpro.id/setup_lokasi_stok_v2", timeout=15)
     session.get("https://jezpro.id/transfer_stok", timeout=15)
@@ -174,33 +175,32 @@ def create_jezpro_session():
     return session
 
 def relogin_jezpro(session):
-    with session_lock:
-        try:
-            print(f"🔄 [{datetime.now(WIB).strftime('%H:%M:%S')}] Sesi habis (401/419), login ulang ke Jezpro...")
-            res = session.get("https://jezpro.id/", timeout=20)
-            soup = BeautifulSoup(res.text, "html.parser")
-            token_tag = soup.find("input", {"name": "_token"})
-            if not token_tag:
-                return False
-
-            session.post("https://jezpro.id/user_login", data={
-                "_token": token_tag["value"],
-                "u_email": JEZPRO_EMAIL,
-                "password": JEZPRO_PASSWORD
-            }, timeout=20)
-
-            session.get("https://jezpro.id/transfer_stok", timeout=15)
-            session.get("https://jezpro.id/mass_adjustment", timeout=15)
-            session.get("https://jezpro.id/adjustment", timeout=15)
-            session.get("https://jezpro.id/stock_tracking", timeout=15)
-            print("✅ Berhasil login ulang ke Jezpro!")
-            return True
-        except Exception as e:
-            print(f"❌ Gagal login ulang: {e}")
+    try:
+        print(f"🔄 [{datetime.now(WIB).strftime('%H:%M:%S')}] Sesi habis (401/419), login ulang ke Jezpro...")
+        res = session.get("https://jezpro.id/", timeout=20)
+        soup = BeautifulSoup(res.text, "html.parser")
+        token_tag = soup.find("input", {"name": "_token"})
+        if not token_tag:
             return False
 
+        session.post("https://jezpro.id/user_login", data={
+            "_token": token_tag["value"],
+            "u_email": JEZPRO_EMAIL,
+            "password": JEZPRO_PASSWORD
+        }, timeout=20)
+
+        session.get("https://jezpro.id/transfer_stok", timeout=15)
+        session.get("https://jezpro.id/mass_adjustment", timeout=15)
+        session.get("https://jezpro.id/adjustment", timeout=15)
+        session.get("https://jezpro.id/stock_tracking", timeout=15)
+        print("✅ Berhasil login ulang ke Jezpro!")
+        return True
+    except Exception as e:
+        print(f"❌ Gagal login ulang: {e}")
+        return False
+
 # ==============================================================================
-# MODUL 1: INSTOCK DAILY SURABAYA -> SUPABASE 1
+# MODUL 1: INSTOCK DAILY SURABAYA (BACKGROUND THREAD) -> SUPABASE 1
 # ==============================================================================
 def run_module_instock_daily(session):
     now_wib = datetime.now(WIB)
@@ -491,7 +491,7 @@ def run_module_instock_daily(session):
     print(f"   ✅ [INSTOCK SBY] Selesai! (+{len(new_inserts)} data baru, {updated_to_need} masuk Need Setup, {done_matched} selesai disetup)\n")
 
 # ==============================================================================
-# MODUL 2: WAREHOUSE ACTIVITY MONITOR (STAGING + TF + MADJ + SINGLE ADJ)
+# MODUL 2: WAREHOUSE ACTIVITY MONITOR (STAGING + TF + MADJ + SINGLE ADJ) -> SUPABASE 1
 # ==============================================================================
 
 # --- A. STAGING TRACKING (ALL CABANG) ---
@@ -499,18 +499,14 @@ def fetch_staging_data(session):
     print(f"   ⏳ [MONITOR 1/4] Menarik Data Staging & Refund (All Cabang - 3 Bulan Terakhir)...")
     url_stg = "https://jezpro.id/stock_tracking_datatables"
     
+    # Dinamis 90 hari terakhir (3 bulan)
     now_wib = datetime.now(WIB)
     start_date_str = (now_wib - timedelta(days=90)).strftime("%Y-%m-%d")
     today_str = now_wib.strftime("%Y-%m-%d")
     date_range = f"{start_date_str}|{today_str}"
     cutoff_dt = now_wib.replace(tzinfo=None) - timedelta(days=90)
 
-    # 🌟 PERBAIKAN: Referer WAJIB dipasang agar tidak ditolak Jezpro
-    headers_req = {
-        "Accept": "application/json, text/javascript, */*; q=0.01",
-        "X-Requested-With": "XMLHttpRequest",
-        "Referer": "https://jezpro.id/stock_tracking"
-    }
+    headers_req = {"Accept": "application/json, text/javascript, */*; q=0.01", "X-Requested-With": "XMLHttpRequest"}
 
     query_targets = [
         {"status": "REFUND", "status_search": ""}, {"status": "", "status_search": "REFUND"},
@@ -543,14 +539,10 @@ def fetch_staging_data(session):
                 "start": "0", "length": "500", "status": q["status"], "st_id": str(st_id), "date": date_range
             }
             try:
-                res = session.get(url_stg, params=params, headers=headers_req, timeout=30)
-                # 🌟 PERBAIKAN: Auto-relogin jika sesi habis
-                if res.status_code in [401, 419] or "login" in res.url:
-                    if relogin_jezpro(session):
-                        res = session.get(url_stg, params=params, headers=headers_req, timeout=30)
+                res = session.get(url_stg, params=params, headers=headers_req, timeout=20)
                 if res.status_code != 200: continue
                 raw_list = res.json().get("data", [])
-            except Exception as e_stg:
+            except Exception:
                 raw_list = []
 
             for item in raw_list:
@@ -563,6 +555,7 @@ def fetch_staging_data(session):
 
                 dt_raw = strip_html(item.get("datetime") or item.get("plst_created") or "")
                 
+                # Filter batas 3 bulan terakhir
                 doc_dt = None
                 for fmt in ("%d/%m/%Y %H:%M:%S", "%Y-%m-%d %H:%M:%S", "%d-%m-%Y %H:%M:%S", "%d/%m/%Y", "%Y-%m-%d"):
                     try:
@@ -607,6 +600,7 @@ def fetch_staging_data(session):
 
 # --- B. TRANSFER STOK (ALL STORE) ---
 def inspect_transfer_js_from_page(session):
+    """Membaca cuplikan JS asli di halaman transfer_stok untuk mengetahui parameter persis DataTables"""
     try:
         r = session.get("https://jezpro.id/transfer_stok", timeout=20)
         if r.status_code == 200:
@@ -617,7 +611,7 @@ def inspect_transfer_js_from_page(session):
     except Exception as e:
         print(f"      [JS INSPECT ERROR] {e}")
 
-# 🌟 PERBAIKAN FATAL: MENGGUNAKAN LOGIKA KODE LAMA 2:07 PM AGAR ITEM TF DAPAT DITARIK
+
 def fetch_all_items_for_single_tf(session, tf_id, tf_code, st_id_start, st_id_end, status_txt, now_wib, debug_first=False):
     all_items = []
     headers_det = {
@@ -694,7 +688,7 @@ def fetch_all_items_for_single_tf(session, tf_id, tf_code, st_id_start, st_id_en
                     elif debug_first and start_item == 0:
                         print(f"      [DEBUG TF {pure_tf_code}] {url} (min={is_min}) -> 200 tapi data=[]")
                 elif debug_first and start_item == 0:
-                    print(f"      [DEBUG TF {pure_tf_code}] {url} (min={is_min}) -> HTTP {res_det.status_code}")
+                    print(f"      [DEBUG TF {pure_tf_code}] {url} (min={is_min}) -> HTTP {res_det.status_code}: {res_det.text[:250]}")
             except Exception as e:
                 if debug_first and start_item == 0:
                     print(f"      [DEBUG TF {pure_tf_code}] {url} error: {e}")
@@ -743,6 +737,7 @@ def fetch_all_items_for_single_tf(session, tf_id, tf_code, st_id_start, st_id_en
 
     return all_items
 
+
 def fetch_transfer_data(session):
     print(f"   ⏳ [MONITOR 2/4] Menarik Seluruh Riwayat Transfer Stok (All Store - 3 Bulan Terakhir)...")
     url_history = "https://jezpro.id/transfer_history_datatables"
@@ -768,14 +763,11 @@ def fetch_transfer_data(session):
             "columns[9][data]": "stf_created", "columns[9][name]": "stf_created",
             "columns[10][data]": "stf_status", "columns[10][name]": "stf_status",
             "order[0][column]": "0", "order[0][dir]": "desc",
-            "start": str(start_row), "length": str(batch_size), "search[value]": "", "status": ""
+            "start": str(start_row), "length": str(batch_size), "search": "", "status": ""
         }
 
         try:
             res = session.get(url_history, params=params, headers=headers, timeout=30)
-            if res.status_code in [401, 419] or "login" in res.url:
-                if relogin_jezpro(session):
-                    res = session.get(url_history, params=params, headers=headers, timeout=30)
             if res.status_code != 200: break
             data_json = res.json()
             data_chunk = data_json.get("data", [])
@@ -874,14 +866,11 @@ def fetch_mass_adjustment_data(session):
             "columns[12][data]": "ma_status", "columns[12][name]": "",
             "columns[13][data]": "action", "columns[13][name]": "",
             "order[0][column]": "0", "order[0][dir]": "desc",
-            "start": str(start_row), "length": str(batch_size), "search[value]": "", "st_id": ""
+            "start": str(start_row), "length": str(batch_size), "search": "", "st_id": ""
         }
 
         try:
             res = session.get(url_ma, params=params, headers=headers, timeout=30)
-            if res.status_code in [401, 419] or "login" in res.url:
-                if relogin_jezpro(session):
-                    res = session.get(url_ma, params=params, headers=headers, timeout=30)
             if res.status_code != 200: break
             data_json = res.json()
             data_chunk = data_json.get("data", [])
@@ -928,6 +917,7 @@ def fetch_mass_adjustment_data(session):
                     break
                 except Exception: pass
 
+        # Abaikan dokumen MADJ yang lebih tua dari 90 hari
         if dt_ma and dt_ma < cutoff_dt:
             continue
 
@@ -946,6 +936,7 @@ def fetch_mass_adjustment_data(session):
             "synced_at": now_wib.isoformat()
         })
 
+        # Ambil rincian detail barang MADJ hanya untuk yang masuk 3 bulan terakhir
         start_item_ma = 0
         chunk_ma = 250
         while True:
@@ -967,7 +958,7 @@ def fetch_mass_adjustment_data(session):
                 "columns[12][data]": "mad_type", "columns[12][name]": "mad_type",
                 "columns[13][data]": "mad_diff", "columns[13][name]": "mad_diff",
                 "order[0][column]": "0", "order[0][dir]": "desc",
-                "start": str(start_item_ma), "length": str(chunk_ma), "search[value]": "",
+                "start": str(start_item_ma), "length": str(chunk_ma), "search": "",
                 "ma_id": str(ma_id_val)
             }
             try:
@@ -1050,14 +1041,11 @@ def fetch_single_adjustment_data(session):
                 "columns[19][data]": "ba_status", "columns[19][name]": "ba_status",
                 "order[0][column]": "0", "order[0][dir]": "desc",
                 "start": str(start_row), "length": str(batch_size),
-                "search[value]": "", "st_id": str(st_id), "adjustment_date": date_range, "status": ""
+                "search": "", "st_id": str(st_id), "adjustment_date": date_range, "status": ""
             }
 
             try:
                 res = session.get(url_single, params=params, headers=headers, timeout=30)
-                if res.status_code in [401, 419] or "login" in res.url:
-                    if relogin_jezpro(session):
-                        res = session.get(url_single, params=params, headers=headers, timeout=30)
                 if res.status_code != 200: break
                 data_json = res.json()
                 data_chunk = data_json.get("data", [])
@@ -1114,63 +1102,51 @@ def fetch_single_adjustment_data(session):
     print(f"   -> Ditemukan {len(clean_single_records)} Single Adjustment Butuh Approval.")
     return clean_single_records
 
-# --- E. PUSH KE SUPABASE 1 (DENGAN PROTEKSI: HANYA HAPUS JIKA DATA BARU VALID) ---
+# --- E. PUSH KE SUPABASE 1 (6 TABEL WAREHOUSE MONITOR) ---
 def push_monitor_to_supabase(staging_data, tf_headers, tf_items, ma_headers, ma_items, single_items):
-    print("🚀 [MONITOR -> SUPABASE 1] Memperbarui sinkronisasi...")
+    print("🚀 [MONITOR -> SUPABASE 1] Mengosongkan data lama & mengunggah sinkronisasi...")
 
     # 1. Staging Waiting
+    requests.delete(f"{SUPABASE_URL_1}/rest/v1/jezpro_waiting_staging?plst_id=gt.0", headers=HEADERS_SB_1)
     if staging_data:
-        requests.delete(f"{SUPABASE_URL_1}/rest/v1/jezpro_waiting_staging?plst_id=gt.0", headers=HEADERS_SB_1)
         for i in range(0, len(staging_data), 100):
             requests.post(f"{SUPABASE_URL_1}/rest/v1/jezpro_waiting_staging", json=staging_data[i:i+100], headers=HEADERS_SB_1)
-        print(f"   ✅ [1/6] Staging Waiting: {len(staging_data)} baris disimpan.")
-    else:
-        print("   ⚠️ [1/6] Staging Waiting kosong dari scraping, data lama di Supabase DIPERTAHANKAN.")
+    print(f"   ✅ [1/6] Staging Waiting: {len(staging_data)} baris disimpan.")
 
     # 2. Transfer Headers
+    requests.delete(f"{SUPABASE_URL_1}/rest/v1/jezpro_transfer_headers?stf_code=neq.", headers=HEADERS_SB_1)
     if tf_headers:
-        requests.delete(f"{SUPABASE_URL_1}/rest/v1/jezpro_transfer_headers?stf_code=neq.", headers=HEADERS_SB_1)
         for i in range(0, len(tf_headers), 200):
             requests.post(f"{SUPABASE_URL_1}/rest/v1/jezpro_transfer_headers", json=tf_headers[i:i+200], headers=HEADERS_SB_1)
-        print(f"   ✅ [2/6] Transfer Headers: {len(tf_headers)} dokumen disimpan.")
-    else:
-        print("   ⚠️ [2/6] Transfer Headers kosong, data lama DIPERTAHANKAN.")
+    print(f"   ✅ [2/6] Transfer Headers: {len(tf_headers)} dokumen disimpan.")
 
     # 3. Transfer Items
+    requests.delete(f"{SUPABASE_URL_1}/rest/v1/jezpro_transfer_items?id=gt.0", headers=HEADERS_SB_1)
     if tf_items:
-        requests.delete(f"{SUPABASE_URL_1}/rest/v1/jezpro_transfer_items?id=gt.0", headers=HEADERS_SB_1)
         for i in range(0, len(tf_items), 200):
             requests.post(f"{SUPABASE_URL_1}/rest/v1/jezpro_transfer_items", json=tf_items[i:i+200], headers=HEADERS_SB_1)
-        print(f"   ✅ [3/6] Transfer Items: {len(tf_items)} item disimpan.")
-    else:
-        print("   ⚠️ [3/6] Transfer Items kosong, data lama DIPERTAHANKAN.")
+    print(f"   ✅ [3/6] Transfer Items: {len(tf_items)} item disimpan.")
 
     # 4. Mass Adjustment Headers
+    requests.delete(f"{SUPABASE_URL_1}/rest/v1/jezpro_adjustment_headers?ma_id=gt.0", headers=HEADERS_SB_1)
     if ma_headers:
-        requests.delete(f"{SUPABASE_URL_1}/rest/v1/jezpro_adjustment_headers?ma_id=gt.0", headers=HEADERS_SB_1)
         for i in range(0, len(ma_headers), 200):
             requests.post(f"{SUPABASE_URL_1}/rest/v1/jezpro_adjustment_headers", json=ma_headers[i:i+200], headers=HEADERS_SB_1)
-        print(f"   ✅ [4/6] MADJ Headers: {len(ma_headers)} dokumen disimpan.")
-    else:
-        print("   ⚠️ [4/6] MADJ Headers kosong, data lama DIPERTAHANKAN.")
+    print(f"   ✅ [4/6] MADJ Headers: {len(ma_headers)} dokumen disimpan.")
 
     # 5. Mass Adjustment Items
+    requests.delete(f"{SUPABASE_URL_1}/rest/v1/jezpro_adjustment_items?id=gt.0", headers=HEADERS_SB_1)
     if ma_items:
-        requests.delete(f"{SUPABASE_URL_1}/rest/v1/jezpro_adjustment_items?id=gt.0", headers=HEADERS_SB_1)
         for i in range(0, len(ma_items), 200):
             requests.post(f"{SUPABASE_URL_1}/rest/v1/jezpro_adjustment_items", json=ma_items[i:i+200], headers=HEADERS_SB_1)
-        print(f"   ✅ [5/6] MADJ Items: {len(ma_items)} item disimpan.")
-    else:
-        print("   ⚠️ [5/6] MADJ Items kosong, data lama DIPERTAHANKAN.")
+    print(f"   ✅ [5/6] MADJ Items: {len(ma_items)} item disimpan.")
 
     # 6. Single Adjustments
+    requests.delete(f"{SUPABASE_URL_1}/rest/v1/jezpro_single_adjustments?id=gt.0", headers=HEADERS_SB_1)
     if single_items:
-        requests.delete(f"{SUPABASE_URL_1}/rest/v1/jezpro_single_adjustments?id=gt.0", headers=HEADERS_SB_1)
         for i in range(0, len(single_items), 200):
             requests.post(f"{SUPABASE_URL_1}/rest/v1/jezpro_single_adjustments", json=single_items[i:i+200], headers=HEADERS_SB_1)
-        print(f"   ✅ [6/6] Single Adjustments: {len(single_items)} baris disimpan ke Supabase 1.\n")
-    else:
-        print("   ⚠️ [6/6] Single Adjustments kosong, data lama DIPERTAHANKAN.\n")
+    print(f"   ✅ [6/6] Single Adjustments: {len(single_items)} baris disimpan ke Supabase 1.\n")
 
 def run_module_warehouse_monitor(session):
     print(f"\n📊 [{datetime.now(WIB).strftime('%H:%M:%S')}] [MONITOR] Memulai Sinkronisasi Warehouse Activity Monitor Lengkap (All Area)...")
@@ -1181,7 +1157,7 @@ def run_module_warehouse_monitor(session):
     push_monitor_to_supabase(stg, tf_h, tf_i, ma_h, ma_i, sng)
 
 # ==============================================================================
-# MODUL 3: EKSPOR STOK & SALES 2 BULAN -> SUPABASE 2 (HEAVY CACHE)
+# MODUL 3: EKSPOR STOK & SALES 2 BULAN TERAKHIR -> SUPABASE 2
 # ==============================================================================
 TARGET_SALES_BRANCHES = [
     {"st_id": 3, "branch": "JEZ SURABAYA", "cache_id": "SURABAYA_SALES_90D"},
@@ -1191,6 +1167,7 @@ TARGET_SALES_BRANCHES = [
 
 def fetch_branch_sales_90days(session, st_id, branch_name, cache_id):
     now_dt = datetime.now(WIB)
+    # Rentang 2 bulan terakhir (60 hari)
     start_date = now_dt - timedelta(days=60)
     p_start = start_date.strftime('%Y-%m-%d')
     p_end = now_dt.strftime('%Y-%m-%d')
@@ -1198,6 +1175,7 @@ def fetch_branch_sales_90days(session, st_id, branch_name, cache_id):
 
     print(f"\n   ⏳ [HEAVY -> SUPABASE 2] Menghitung rekap sales 2 bulan {branch_name} ({p_start} s/d {p_end})...")
 
+    # 1. Pastikan Sesi Jezpro Masih Aktif Sebelum Scraping Sales
     try:
         chk = session.get("https://jezpro.id/stock_tracking", timeout=15)
         if chk.status_code in [401, 419] or "login" in chk.url:
@@ -1314,6 +1292,7 @@ def fetch_branch_sales_90days(session, st_id, branch_name, cache_id):
 
     summary_sales = list(sales_by_sku.values())
 
+    # 2. Simpan ke Supabase 2
     if summary_sales:
         payload = {
             "id": cache_id,
@@ -1342,9 +1321,9 @@ def fetch_branch_sales_90days(session, st_id, branch_name, cache_id):
         )
 
         if res_sb.status_code in [200, 201, 204]:
-            print(f"   ✅ [HEAVY -> SUPABASE 2] Rekap Sales {branch_name} Berhasil Disimpan! ({len(summary_sales):,} SKU, {total_raw_rows:,} baris)")
+            print(f"   ✅ [HEAVY -> SUPABASE 2] Rekap Sales {branch_name} Berhasil Disimpan! ({len(summary_sales):,} SKU terdeteksi, {total_raw_rows:,} baris)")
         else:
-            print(f"   ❌ [HEAVY] Gagal simpan ke Supabase 2 ({res_sb.status_code}): {res_sb.text}")
+            print(f"   ❌ [HEAVY -> SUPABASE 2] Gagal simpan ke Supabase 2 ({res_sb.status_code}): {res_sb.text}")
     else:
         print(f"   ⚠️ [HEAVY] Tidak ada data transaksi sales 'DONE' ditemukan untuk {branch_name} dalam 2 bulan terakhir.")
 
@@ -1377,14 +1356,11 @@ def run_module_exports_and_balancing(session):
                 df_stk = pd.read_excel(io.BytesIO(excel_bytes))
                 df_stk["STORE_NAME"] = branch_name
                 payload = df_stk.fillna("").to_dict(orient="records")
-
-                # Simpan ke Supabase 2: stock_live_cache
                 requests.post(f"{SUPABASE_URL_2}/rest/v1/stock_live_cache", headers=HEADERS_SB_2, json={
                     "id": db_id, "branch": branch_name, "updated_at": datetime.now(WIB).isoformat(),
                     "total_rows": len(payload), "stock_data": payload
                 }, timeout=120)
 
-                # Simpan ke Supabase 2: balancing_stock_cache (khusus Surabaya)
                 if st_id == STORE_ID_SURABAYA:
                     requests.post(f"{SUPABASE_URL_2}/rest/v1/balancing_stock_cache", headers=HEADERS_SB_2, json={
                         "id": "SURABAYA_BALANCING_STOCK", "branch": BRANCH_SURABAYA,
@@ -1417,11 +1393,12 @@ def thread_instock_worker(session):
 # ==============================================================================
 if __name__ == "__main__":
     print("=" * 80)
-    print("🚀 MASTER LOCAL ORCHESTRATOR: JEZPRO -> SUPABASE (FULL MODULES INTEGRATED)")
+    print("🚀 MASTER LOCAL ORCHESTRATOR: JEZPRO -> SUPABASE 1 & 2 (OLD LOGIC PURE SPLIT)")
     print("=" * 80)
 
     jez = create_jezpro_session()
 
+    # Jalankan background thread Instock
     t_instock = threading.Thread(target=thread_instock_worker, args=(jez,), daemon=True)
     t_instock.start()
     print("🧵 [BACKGROUND THREAD] Instock Surabaya AKTIF mandiri tiap 45 detik.\n")
@@ -1438,15 +1415,18 @@ if __name__ == "__main__":
         current_minute = now_wib.minute
         minute_str = now_wib.strftime("%Y-%m-%d-%H-%M")
 
+        # 1. Cek jam khusus jadwal sinkronisasi monitor: 15:20, 21:20, dan 21:50
         is_specific_time = (
             (current_hour == 15 and current_minute == 20) or
             (current_hour == 21 and current_minute == 20) or
             (current_hour == 21 and current_minute == 50)
         )
 
+        # 2. Interval rutin Modul 2 (Monitor) tiap 1 JAM (3600 detik)
         is_one_hour_passed_monitor = (curr - last_monitor >= 3600)
         should_run_monitor = is_one_hour_passed_monitor or (is_specific_time and minute_str != last_triggered_minute)
 
+        # Eksekusi MODUL 2: Warehouse Activity Monitor (Tiap 1 Jam)
         if should_run_monitor:
             try:
                 run_module_warehouse_monitor(jez)
@@ -1456,6 +1436,7 @@ if __name__ == "__main__":
             except Exception as e:
                 print(f"❌ [MONITOR Error]: {e}")
 
+        # Eksekusi MODUL 3: Sinkronisasi Berat / Heavy Export (Tiap 1 JAM / 3600 detik)
         if curr - last_heavy >= 3600 or last_heavy == 0:
             try:
                 run_module_exports_and_balancing(jez)
@@ -1463,6 +1444,7 @@ if __name__ == "__main__":
             except Exception as e:
                 print(f"❌ [HEAVY Error]: {e}")
 
+        # Log heartbeat standby tiap 5 menit sekali
         if curr - last_standby_log >= 300:
             sisa_monitor = max(0, int(3600 - (curr - last_monitor))) // 60
             sisa_heavy = max(0, int(3600 - (curr - last_heavy))) // 60
