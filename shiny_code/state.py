@@ -578,14 +578,17 @@ class AppState:
         self._raw_df_vbs_pivot = pd.DataFrame()
 
         # --- PERCENTAGE DISPLAY & REFILL TOKO STATE ---
+        self.pd_spreadsheet_id = "1VkwnEI1jzzNPBKWkKkvsoo799KIOsrIGz4T8mA8g5R0"
+        self._pd_gsheet_xlsx_bytes = None
+        self._pd_gsheet_last_fetch = 0.0
+
         self.pd_processed = reactive.Value(False)
         self.pd_total_art = reactive.Value(0)
         self.pd_on_display = reactive.Value(0)
         self.pd_perc_display = reactive.Value(0.0)
         self.pd_need_display = reactive.Value(0)
         self.pd_perc_need = reactive.Value(0.0)
-        
-        # 🌟 3 KATEGORI ASAL BIN BARU
+
         self.pd_from_offline = reactive.Value(0)
         self.pd_from_logistic = reactive.Value(0)
         self.pd_from_online = reactive.Value(0)
@@ -599,15 +602,15 @@ class AppState:
         # Refill Toko (Khusus LOWER BODY)
         self.rt_total_sku = reactive.Value(0)
         self.rt_priority_sku = reactive.Value(0)
-        self.rt_total_qty_refill = reactive.Value(0)  # Total pcs refill
+        self.rt_total_qty_refill = reactive.Value(0)
         self.df_rt_headers = reactive.Value([])
         self.df_rt_rows = reactive.Value([])
         self._raw_df_rt_filtered = pd.DataFrame()
 
-        # Kunci Cabang JEZ SURABAYA
+        # Default cabang & info sync Spreadsheet
         self.pd_selected_branch = reactive.Value("JEZ SURABAYA")
         self.pd_last_sync_time = reactive.Value("-")
-        self.pd_data_source = reactive.Value("JEZ SURABAYA (Cloud)")
+        self.pd_data_source = reactive.Value("Google Spreadsheet (Belum Sync)")
 
         # --- TARGET PROGRESS STATE ---
         self.dropdown_target = reactive.Value(True)
@@ -6727,82 +6730,171 @@ class AppState:
         })
         return df_std
 
-    def load_stock_from_supabase_for_percentage_display(self, branch_name=None, silent=False):
-        """Menarik data stok cabang dari Supabase (Hanya 6 Cabang Store JEZ)"""
-        try:
-            client = get_supabase_cache()
-            if not client:
-                return False, "Gagal koneksi ke database Supabase!"
+    def _fetch_gsheet_tab_csv(self, sheet_id: str, tab_name: str) -> pd.DataFrame | None:
+        """Tarik 1 tab spesifik dari Google Spreadsheet dalam format CSV (cepat & hemat RAM)."""
+        import urllib.request
 
-            # 🌟 HANYA 6 CABANG RESMI JEZ (HUB JAKARTA, HUB SBY & MLG DIHAPUS)
-            BRANCH_DB_MAP = {
-                "JEZ SURABAYA": "SURABAYA_LATEST",
-                "JEZ MALANG": "MALANG_LATEST",
-                "JEZ SIDOARJO": "SIDOARJO_LATEST",
-                "JEZ KEDIRI": "KEDIRI_LATEST",
-                "JEZ JEMBER": "JEMBER_LATEST",
-                "JEZ SEMARANG": "SEMARANG_LATEST"
+        encoded_tab = urllib.parse.quote(tab_name)
+        url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/gviz/tq?tqx=out:csv&sheet={encoded_tab}&headers=1"
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=45) as resp:
+            raw_bytes = resp.read()
+
+        text = raw_bytes.decode("utf-8-sig", errors="replace").strip()
+        # Jika masih Private/Restricted, Google me-redirect ke halaman HTML login
+        if not text or text.lstrip().startswith("<"):
+            return None
+
+        df = pd.read_csv(io.StringIO(text), dtype=str)
+        return df
+
+    def _fetch_gsheet_tab_xlsx_fallback(self, sheet_id: str, tab_name: str) -> pd.DataFrame | None:
+        """Fallback download workbook XLSX jika endpoint CSV gagal."""
+        import urllib.request
+
+        url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/export?format=xlsx"
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            raw_bytes = resp.read()
+
+        if not raw_bytes or raw_bytes[:4] != b"PK\x03\x04":
+            return None
+
+        xl = pd.ExcelFile(io.BytesIO(raw_bytes), engine="openpyxl")
+        matched = next((s for s in xl.sheet_names if s.strip().upper() == tab_name.upper()), None)
+        if not matched:
+            return None
+        return pd.read_excel(xl, sheet_name=matched, dtype=str)
+
+    def _download_gsheet_xlsx(self, sheet_id: str) -> bytes | None:
+        """Download workbook Google Spreadsheet sebagai XLSX agar tipe data campuran (SKU & Variant) utuh 100%."""
+        import urllib.request
+
+        url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/export?format=xlsx"
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            raw_bytes = resp.read()
+
+        # Pastikan file benar-benar XLSX (header ZIP 'PK\x03\x04'), bukan HTML halaman login Google
+        if raw_bytes and raw_bytes[:4] == b"PK\x03\x04":
+            return raw_bytes
+        return None
+
+    def _fetch_gsheet_tab_gspread_fallback(self, sheet_id: str, tab_name: str) -> pd.DataFrame | None:
+        """Fallback jika Spreadsheet masih Restricted tetapi server memiliki Service Account JSON."""
+        try:
+            import gspread
+        except ImportError:
+            return None
+
+        gc = None
+        env_json = os.environ.get("GOOGLE_CREDENTIALS_JSON", "").strip()
+        if env_json.startswith("{"):
+            try:
+                gc = gspread.service_account_from_dict(json.loads(env_json))
+            except Exception:
+                gc = None
+
+        if gc is None:
+            for c_path in [
+                os.environ.get("GOOGLE_APPLICATION_CREDENTIALS", ""),
+                "service_account.json",
+                "credentials.json",
+                "google_credentials.json",
+            ]:
+                if c_path and os.path.exists(c_path):
+                    try:
+                        gc = gspread.service_account(filename=c_path)
+                        break
+                    except Exception:
+                        continue
+
+        if gc is None:
+            return None
+
+        sh = gc.open_by_key(sheet_id)
+        ws = sh.worksheet(tab_name)
+        vals = ws.get_all_values()
+        if not vals or len(vals) < 2:
+            return pd.DataFrame()
+        return pd.DataFrame(vals[1:], columns=vals[0])
+
+    def load_stock_from_gsheet_for_percentage_display(self, branch_name=None, silent=False, force_refresh=True):
+        """Menarik data stok dari Google Spreadsheet: STOCK SURABAYA, STOCK SIDOARJO, STOCK SEMARANG."""
+        try:
+            BRANCH_TO_SHEET = {
+                "JEZ SURABAYA": "STOCK SURABAYA",
+                "JEZ SIDOARJO": "STOCK SIDOARJO",
+                "JEZ SEMARANG": "STOCK SEMARANG",
             }
 
             target_branch = branch_name if branch_name else self.pd_selected_branch()
-            if target_branch not in BRANCH_DB_MAP:
+            if target_branch not in BRANCH_TO_SHEET:
                 target_branch = "JEZ SURABAYA"
 
-            db_id = BRANCH_DB_MAP.get(target_branch, "SURABAYA_LATEST")
             self.pd_selected_branch.set(target_branch)
+            tab_name = BRANCH_TO_SHEET[target_branch]
+            sheet_id = self.pd_spreadsheet_id
 
-            res = client.table("stock_live_cache").select("*").in_("id", [db_id]).execute()
-            if not res or not res.data or len(res.data) == 0:
-                return False, f"Data stok {target_branch} belum ada di Supabase!"
+            df_raw = None
 
-            row = res.data[0]
-            stock_list = row.get("stock_data", [])
-            updated_at_raw = row.get("updated_at", "")
-            
-            if not stock_list:
-                return False, f"Data stok untuk {target_branch} di Supabase kosong."
-
-            try:
-                dt = pd.to_datetime(updated_at_raw)
-                wib_str = dt.strftime("%d-%m-%Y %H:%M") + " WIB"
-            except Exception:
-                wib_str = datetime.now().strftime("%d-%m-%Y %H:%M") + " WIB"
-
-            self.pd_last_sync_time.set(wib_str)
-            self.pd_data_source.set(f"{target_branch} (Cloud)")
-
-            df_cloud_raw = pd.DataFrame(stock_list)
-            df_standardized = self._standardize_to_manual_excel_format(df_cloud_raw)
-            return self._process_dataframe_percentage_display(df_standardized, source_label=f"{target_branch} ({wib_str})")
-        except Exception as e:
-            return False, f"Gagal memuat stok: {str(e)}"
-
-    def process_percentage_display(self, file_info):
-        """Memproses jika user mengunggah file Excel manual"""
-        try:
-            if not file_info:
-                return False, "File All Stock wajib diupload!"
-
-            path = file_info[0]["datapath"]
-            name = file_info[0]["name"].lower()
-
-            if name.endswith(('.xlsx', '.xls', '.xlsm')):
-                try:
-                    df = pd.read_excel(path, engine='calamine')
-                except Exception:
-                    df = pd.read_excel(path, engine='openpyxl')
+            # 1. UTAMA: Download / pakai cache XLSX (< 5 menit) supaya ganti cabang instan & kolom campuran aman
+            xlsx_bytes = None
+            if (not force_refresh) and self._pd_gsheet_xlsx_bytes and (time.time() - self._pd_gsheet_last_fetch < 300):
+                xlsx_bytes = self._pd_gsheet_xlsx_bytes
             else:
                 try:
-                    df = pd.read_csv(path, sep=None, engine='python')
-                except Exception:
-                    df = pd.read_csv(path)
+                    xlsx_bytes = self._download_gsheet_xlsx(sheet_id)
+                    if xlsx_bytes:
+                        self._pd_gsheet_xlsx_bytes = xlsx_bytes
+                        self._pd_gsheet_last_fetch = time.time()
+                except Exception as e_xlsx:
+                    print(f"XLSX GSheet download error ({tab_name}):", e_xlsx)
+                    xlsx_bytes = None
 
-            self.pd_last_sync_time.set(datetime.now().strftime("%d-%m-%Y %H:%M") + " WIB (File Manual)")
-            self.pd_data_source.set("File Upload Manual")
-            df_standardized = self._standardize_to_manual_excel_format(df)
-            return self._process_dataframe_percentage_display(df_standardized, source_label="File Upload")
+            if xlsx_bytes:
+                xl = pd.ExcelFile(io.BytesIO(xlsx_bytes), engine="openpyxl")
+                matched = next((s for s in xl.sheet_names if s.strip().upper() == tab_name.upper()), None)
+                if not matched:
+                    return False, f"Sheet '{tab_name}' tidak ditemukan! Sheet yang ada: {', '.join(xl.sheet_names)}"
+                df_raw = pd.read_excel(xl, sheet_name=matched, dtype=str)
+            else:
+                # 2. FALLBACK: Pakai gspread Service Account jika akses sheet Restricted
+                try:
+                    df_raw = self._fetch_gsheet_tab_gspread_fallback(sheet_id, tab_name)
+                except Exception as e_gs:
+                    print(f"gspread fallback error ({tab_name}):", e_gs)
+                    df_raw = None
+
+                if df_raw is None:
+                    return False, (
+                        f"Gagal mengakses tab '{tab_name}' di Google Spreadsheet! "
+                        "Pastikan Share Spreadsheet sudah dibuka menjadi 'Anyone with the link (Viewer)' "
+                        "atau sudah dibagikan ke email Service Account."
+                    )
+
+            if df_raw.empty or df_raw.shape[1] < 10:
+                return False, f"Data pada tab '{tab_name}' kosong atau kolom kurang dari 10 (A-J)."
+
+            wib_str = datetime.now(WIB).strftime("%d-%m-%Y %H:%M:%S") + " WIB"
+            self.pd_last_sync_time.set(wib_str)
+            self.pd_data_source.set(f"Google Sheet ({tab_name})")
+
+            df_standardized = self._standardize_to_manual_excel_format(df_raw)
+            return self._process_dataframe_percentage_display(
+                df_standardized,
+                source_label=f"{target_branch} ({tab_name})"
+            )
         except Exception as e:
-            return False, f"Gagal membaca file: {str(e)}"
+            import traceback
+            traceback.print_exc()
+            return False, f"Gagal memuat data Spreadsheet: {str(e)}"
+
+    def load_stock_from_supabase_for_percentage_display(self, branch_name=None, silent=False):
+        """Alias kompatibilitas -> diarahkan ke Google Spreadsheet."""
+        return self.load_stock_from_gsheet_for_percentage_display(
+            branch_name=branch_name, silent=silent, force_refresh=True
+        )
 
     def _process_dataframe_percentage_display(self, df, source_label=""):
         try:
@@ -6820,12 +6912,13 @@ class AppState:
             col_j = df_clean.columns[9]   # Index 9 = Col J: QTY SYSTEM
 
             df_clean['BIN_CLEAN']   = df_clean[col_b].fillna('').astype(str).str.strip().str.upper()
-            df_clean['SKU_CLEAN']   = df_clean[col_s].fillna('').astype(str).str.split('.').str[0].str.strip().str.upper()
+            df_clean['SKU_CLEAN']   = df_clean[col_s].fillna('').astype(str).str.strip().str.upper().str.replace(r'\.0$', '', regex=True)
             df_clean['BRAND_CLEAN'] = df_clean[col_d].fillna('UNKNOWN').astype(str).str.strip().str.upper()
             df_clean['DESC_CLEAN']  = df_clean[col_e].fillna('-').astype(str).str.strip()
             df_clean['SIZE_CLEAN']  = df_clean[col_f].fillna('-').astype(str).str.strip().str.upper()
             df_clean['CAT_CLEAN']   = df_clean[col_g].fillna('').astype(str).str.strip().str.upper()
-            df_clean['QTY_NUM']     = pd.to_numeric(df_clean[col_j], errors='coerce').fillna(0).astype(int)
+            qty_str = df_clean[col_j].fillna('0').astype(str).str.strip().str.replace(',', '', regex=False)
+            df_clean['QTY_NUM']     = pd.to_numeric(qty_str, errors='coerce').fillna(0).astype(int)
 
             # Eksklusi kategori kosong / error
             invalid_subs = ['', 'NAN', 'NONE', '-', 'UNKNOWN', 'UNKNOWN SC', 'UKNOWN SC']
@@ -6936,6 +7029,7 @@ class AppState:
             self.pd_on_display.set(on_disp_cnt)
             self.pd_perc_display.set(perc_disp)
             self.pd_need_display.set(need_disp_cnt)
+            self.pd_perc_need.set(perc_need) 
 
             self._raw_df_pd_display = df_detail_view.copy()
             self.df_pd_display_headers.set(df_detail_view.columns.tolist() if not df_detail_view.empty else [])
@@ -7930,7 +8024,8 @@ class AppState:
             col_j = df_clean.columns[9]   # QTY SYSTEM
 
             df_clean['BIN_CLEAN'] = df_clean[col_b].fillna('').astype(str).str.strip().str.upper()
-            df_clean['SKU_CLEAN'] = df_clean[col_s].fillna('').astype(str).str.split('.').str[0].str.strip().str.upper()
+            df_clean['SKU_CLEAN'] = df_clean[col_s].fillna('').astype(str).str.strip().str.upper().str.replace(r'\.0$', '', regex=True)
+            df_clean['QTY_NUM']   = pd.to_numeric(df_clean[col_j].fillna('0').astype(str).str.strip().str.replace(',', '', regex=False),errors='coerce').fillna(0).astype(int)
             df_clean['BRAND_CLEAN'] = df_clean[col_d].fillna('UNKNOWN').astype(str).str.strip().str.upper()
             df_clean['DESC_CLEAN'] = df_clean[col_e].fillna('-').astype(str).str.strip()
             df_clean['CAT_CLEAN'] = df_clean[col_g].fillna('UNKNOWN').astype(str).str.strip().str.upper()

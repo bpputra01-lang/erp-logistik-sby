@@ -1232,40 +1232,39 @@ def validation_barcode_sku_view(state: AppState):
     )
 
 # ==============================================================================
-# VIEW: PERCENTAGE DISPLAY & REFILL TOKO (HANYA 6 CABANG STORE JEZ)
+# VIEW: PERCENTAGE DISPLAY & REFILL TOKO (3 CABANG: SURABAYA, SIDOARJO, SEMARANG)
 # ==============================================================================
 def percentage_display_view(state: AppState):
-    # 6 Cabang Store Fisik (Hub Jakarta, Hub Online Surabaya & Malang sudah dihapus)
     branch_choices = [
-        "JEZ SURABAYA", "JEZ MALANG", "JEZ SIDOARJO", 
-        "JEZ KEDIRI", "JEZ JEMBER", "JEZ SEMARANG"
+        "JEZ SURABAYA",
+        "JEZ SIDOARJO",
+        "JEZ SEMARANG"
     ]
+
+    with reactive.isolate():
+        cur_branch = state.pd_selected_branch()
+        if cur_branch not in branch_choices:
+            cur_branch = "JEZ SURABAYA"
 
     header_section = ui.div(
         ui.div(
-            ui.div(
-                ui.h4("Percentage Display & Refill Toko", style="font-size: 16px; font-weight: 800; color: #1A202C; margin: 0 0 4px 0;"),
-                ui.span(
-                    f"Cabang Terpilih: {state.pd_selected_branch()} • Pengecualian BIN: EVENT, REJECT, DEFECT, KARANTINA, PERBAIKAN, RESELLER • Refill: Khusus LOWER BODY (Target 10 pcs).",
-                    style="color: #4A5568; font-weight: 600; font-size: 12px;"
-                ),
-            ),
-            # KONTROL PILIH CABANG + TOMBOL SYNC
+            ui.output_ui("pd_header_status_ui"),
+            # KONTROL PILIH CABANG + TOMBOL SYNC SPREADSHEET
             ui.div(
                 ui.div(
                     ui.span("Pilih Cabang / Store:", style="font-size: 11px; font-weight: 800; color: #4A5568; margin-bottom: 2px; display: block;"),
                     ui.input_select(
                         "pd_branch_selector", None,
                         choices=branch_choices,
-                        selected=state.pd_selected_branch(),
+                        selected=cur_branch,
                         width="180px"
                     ),
                     style="display: flex; flex-direction: column;"
                 ),
                 ui.tags.button(
                     ui.tags.span(
-                        ui.tags.i(class_="fa-solid fa-cloud-arrow-down", style="margin-right: 6px; font-size: 13px;"),
-                        "SYNC DATA CABANG INI"
+                        ui.tags.i(class_="fa-solid fa-file-excel", style="margin-right: 6px; font-size: 13px;"),
+                        "SYNC DATA SPREADSHEET"
                     ),
                     onclick="window.showGlobalSpinner(); Shiny.setInputValue('btn_fetch_stock_jezpro_pd', Math.random(), {priority: 'event'});",
                     style="background: linear-gradient(135deg, #10B981 0%, #059669 100%); color: white; font-weight: 800; border: none; padding: 9px 18px; border-radius: 8px; cursor: pointer; font-size: 12px; height: 38px; margin-top: 16px; box-shadow: 0 4px 12px rgba(16, 185, 129, 0.3);"

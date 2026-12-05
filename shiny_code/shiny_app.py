@@ -4104,25 +4104,53 @@ def server(input: Inputs, output: Outputs, session: Session):
             state.show_error_modal.set(True)
 # 1. Event saat User Mengganti Dropdown Cabang
     # ==========================================================================
-    # CONTROLLER PERCENTAGE DISPLAY (VERSI BARU: 3 AREA & REFILL LOWER BODY)
+    # CONTROLLER PERCENTAGE DISPLAY (GOOGLE SPREADSHEET: STOCK SBY, SDA, SMG)
     # ==========================================================================
+    @reactive.Effect
+    def _auto_load_pd_on_menu():
+        if state.main_menu() in ["Precentage Display", "Percentage Display", "Refill Toko"]:
+            if not state.pd_processed():
+                succ, msg = state.load_stock_from_gsheet_for_percentage_display(
+                    branch_name=state.pd_selected_branch(), silent=True, force_refresh=True
+                )
+                if not succ:
+                    ui.notification_show(f"⚠️ {msg}", type="warning", duration=5)
+
+    @render.ui
+    def pd_header_status_ui():
+        return ui.div(
+            ui.h4("Percentage Display & Refill Toko", style="font-size: 16px; font-weight: 800; color: #1A202C; margin: 0 0 4px 0;"),
+            ui.span(
+                f"Cabang Terpilih: {state.pd_selected_branch()} • Sumber: {state.pd_data_source()} • Last Sync: {state.pd_last_sync_time()}",
+                style="color: #2B6CB0; font-weight: 700; font-size: 12px; display: block; margin-bottom: 2px;"
+            ),
+            ui.span(
+                "Pengecualian BIN: EVENT, REJECT, DEFECT, KARANTINA, PERBAIKAN, RESELLER • Refill: Khusus LOWER BODY (Target 10 pcs).",
+                style="color: #4A5568; font-weight: 600; font-size: 12px;"
+            )
+        )
+
     @reactive.Effect
     @reactive.event(input.pd_branch_selector)
     def _on_pd_branch_change():
         br = input.pd_branch_selector()
         if br and br != state.pd_selected_branch():
             state.pd_selected_branch.set(br)
-            succ, msg = state.load_stock_from_supabase_for_percentage_display(branch_name=br, silent=True)
+            succ, msg = state.load_stock_from_gsheet_for_percentage_display(
+                branch_name=br, silent=True, force_refresh=False
+            )
             if succ:
-                ui.notification_show(f"🏬 Menampilkan stok {br}", type="message", duration=3)
+                ui.notification_show(f"🏬 Menampilkan stok {br} dari Spreadsheet", type="message", duration=3)
             else:
-                ui.notification_show(f"⚠️ {msg}", type="warning", duration=4)
+                ui.notification_show(f"⚠️ {msg}", type="warning", duration=5)
 
     @reactive.Effect
     @reactive.event(input.btn_fetch_stock_jezpro_pd)
     def _fetch_cloud_stock_pd():
         current_br = state.pd_selected_branch()
-        succ, msg = state.load_stock_from_supabase_for_percentage_display(branch_name=current_br)
+        succ, msg = state.load_stock_from_gsheet_for_percentage_display(
+            branch_name=current_br, force_refresh=True
+        )
         ui.insert_ui(ui.tags.script("if (window.hideGlobalSpinner) window.hideGlobalSpinner();"), selector="head", where="beforeEnd")
         if succ:
             state.show_success_modal.set(True)
