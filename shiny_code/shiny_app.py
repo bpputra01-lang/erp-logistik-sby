@@ -4102,19 +4102,10 @@ def server(input: Inputs, output: Outputs, session: Session):
         else:
             state.error_modal_message.set(msg)
             state.show_error_modal.set(True)
-# 1. Event saat User Mengganti Dropdown Cabang
+
     # ==========================================================================
     # CONTROLLER PERCENTAGE DISPLAY (GOOGLE SPREADSHEET: STOCK SBY, SDA, SMG)
     # ==========================================================================
-    @reactive.Effect
-    def _auto_load_pd_on_menu():
-        if state.main_menu() in ["Precentage Display", "Percentage Display", "Refill Toko"]:
-            if not state.pd_processed():
-                succ, msg = state.load_stock_from_gsheet_for_percentage_display(
-                    branch_name=state.pd_selected_branch(), silent=True, force_refresh=True
-                )
-                if not succ:
-                    ui.notification_show(f"⚠️ {msg}", type="warning", duration=5)
 
     @render.ui
     def pd_header_status_ui():
@@ -4136,13 +4127,15 @@ def server(input: Inputs, output: Outputs, session: Session):
         br = input.pd_branch_selector()
         if br and br != state.pd_selected_branch():
             state.pd_selected_branch.set(br)
-            succ, msg = state.load_stock_from_gsheet_for_percentage_display(
-                branch_name=br, silent=True, force_refresh=False
-            )
-            if succ:
-                ui.notification_show(f"🏬 Menampilkan stok {br} dari Spreadsheet", type="message", duration=3)
-            else:
-                ui.notification_show(f"⚠️ {msg}", type="warning", duration=5)
+            # Hanya otomatis ganti data jika user sudah pernah klik SYNC sebelumnya
+            if state.pd_processed():
+                succ, msg = state.load_stock_from_gsheet_for_percentage_display(
+                    branch_name=br, silent=True, force_refresh=False
+                )
+                if succ:
+                    ui.notification_show(f"🏬 Menampilkan stok {br} dari Spreadsheet", type="message", duration=3)
+                else:
+                    ui.notification_show(f"⚠️ {msg}", type="warning", duration=5)
 
     @reactive.Effect
     @reactive.event(input.btn_fetch_stock_jezpro_pd)
@@ -4158,7 +4151,6 @@ def server(input: Inputs, output: Outputs, session: Session):
         else:
             state.error_modal_message.set(msg)
             state.show_error_modal.set(True)
-
     @render.ui
     def percentage_display_results_container():
         if not state.pd_processed():
