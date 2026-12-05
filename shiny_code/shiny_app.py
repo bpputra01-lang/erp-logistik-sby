@@ -8357,15 +8357,6 @@ def server(input: Inputs, output: Outputs, session: Session):
                     
 
     # ==========================================================================
-    # RELOC KOLI TO KOLI CONTROLLER (SUPABASE stock_live_cache)
-    # ==========================================================================
-    @reactive.Effect
-    def _auto_load_reloc_koli_on_menu():
-        if state.main_menu() in ["Reloc Koli to Koli", "reloc-koli-to-koli", "reloc_koli_to_koli"]:
-            if not state.rk_processed():
-                state.load_reloc_koli_from_supabase()
-
-    # ==========================================================================
     # RELOC KOLI TO KOLI CONTROLLER (HANYA AMBIL SAAT KLIK TOMBOL SYNC)
     # ==========================================================================
     # ❌ Auto load on menu sudah dihapus: Halaman terbuka cepat tanpa loading otomatis.
