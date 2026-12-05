@@ -3916,24 +3916,25 @@ def store_leader_rto_decision_view(state: AppState):
     )
 
 # ==============================================================================
-# VIEW: RELOC KOLI TO KOLI (JEZ SURABAYA & ONLINE HUB SURABAYA)
+# VIEW: RELOC KOLI TO KOLI (GOOGLE SPREADSHEET + DELTA VS PREV)
 # ==============================================================================
 def reloc_koli_to_koli_view(state: AppState):
-    cur_branch = state.rk_filter_branch()
-    cur_type = state.rk_filter_type()
+    with reactive.isolate():
+        cur_branch = state.rk_filter_branch()
+        cur_type = state.rk_filter_type()
 
     top_bar = ui.div(
         ui.div(
             ui.div(
                 ui.h4("📦 Reloc Koli to Koli Analyzer", style="font-size: 16px; font-weight: 800; color: #1A202C; margin: 0 0 4px 0;"),
                 ui.p(
-                    "Sumber Data: Supabase stock_live_cache (JEZ SURABAYA & ONLINE HUB SURABAYA). "
+                    "Sumber Data: Google Spreadsheet (STOCK SURABAYA, STOCK ONLINE HUB SBY & PREV). "
                     "Validasi BIN KL1 (Wajib Genap 6) & KL2 (Wajib Genap 12).",
                     style="color: #718096; font-size: 12.5px; margin: 0;"
                 ),
             ),
             ui.tags.button(
-                ui.tags.span(ui.tags.i(class_="fa-solid fa-cloud-arrow-down", style="margin-right: 6px; font-size: 14px;"), "SYNC DATA SUPABASE"),
+                ui.tags.span(ui.tags.i(class_="fa-solid fa-file-excel", style="margin-right: 6px; font-size: 14px;"), "SYNC DATA SPREADSHEET"),
                 onclick="window.showGlobalSpinner(); Shiny.setInputValue('btn_sync_reloc_koli', Math.random(), {priority: 'event'});",
                 style="background: linear-gradient(135deg, #10B981 0%, #059669 100%); color: white; font-weight: 800; border: none; padding: 10px 18px; border-radius: 8px; cursor: pointer; font-size: 13px; box-shadow: 0 4px 12px rgba(16, 185, 129, 0.3);"
             ),

@@ -3400,7 +3400,7 @@ def server(input: Inputs, output: Outputs, session: Session):
                 style="color: #2B6CB0; font-weight: 700; font-size: 12px; display: block; margin-bottom: 2px;"
             ),
             ui.p(
-                "Data ditarik dari Google Spreadsheet ('STOCK SURABAYA', 'STOCK SURABAYA PREV', & 'SALES SURABAYA') dengan pengecualian BIN Defect, Reject, Karantina, Perbaikan, dan Toko.",
+                "Data ditarik dari Google Spreadsheet ('STOCK SURABAYA', 'STOCK ONLINE HUB SBY', 'PREV', 'SALES SURABAYA', & 'SALES ONLINE HUB SBY').",
                 style="color: #718096; font-size: 12px; margin: 0;"
             )
         )
@@ -8365,10 +8365,16 @@ def server(input: Inputs, output: Outputs, session: Session):
             if not state.rk_processed():
                 state.load_reloc_koli_from_supabase()
 
+    # ==========================================================================
+    # RELOC KOLI TO KOLI CONTROLLER (HANYA AMBIL SAAT KLIK TOMBOL SYNC)
+    # ==========================================================================
+    # ❌ Auto load on menu sudah dihapus: Halaman terbuka cepat tanpa loading otomatis.
+
+    # 1. TRIGGER SYNC: Data hanya ditarik saat tombol ini diklik
     @reactive.Effect
     @reactive.event(input.btn_sync_reloc_koli)
     def _on_sync_reloc_koli():
-        succ, msg = state.load_reloc_koli_from_supabase()
+        succ, msg = state.load_reloc_koli_from_gsheet(force_refresh=True)
         ui.insert_ui(ui.tags.script("if (window.hideGlobalSpinner) window.hideGlobalSpinner();"), selector="head", where="beforeEnd")
         if succ:
             state.show_success_modal.set(True)
@@ -8377,20 +8383,40 @@ def server(input: Inputs, output: Outputs, session: Session):
             state.error_modal_message.set(msg)
             state.show_error_modal.set(True)
 
+    # 2. Filter dropdown hanya bekerja jika data sudah pernah di-sync
     @reactive.Effect
     @reactive.event(input.change_rk_branch)
     def _on_change_rk_branch():
-        state.apply_reloc_koli_filters(branch_filter=input.change_rk_branch())
+        val = input.change_rk_branch()
+        if state.rk_processed():
+            state.apply_reloc_koli_filters(branch_filter=val)
+        else:
+            state.rk_filter_branch.set(val)
 
     @reactive.Effect
     @reactive.event(input.change_rk_type)
     def _on_change_rk_type():
-        state.apply_reloc_koli_filters(type_filter=input.change_rk_type())
+        val = input.change_rk_type()
+        if state.rk_processed():
+            state.apply_reloc_koli_filters(type_filter=val)
+        else:
+            state.rk_filter_type.set(val)
 
+    # 3. Kontainer Hasil: Menampilkan placeholder ramah sebelum tombol SYNC diklik
     @render.ui
     def reloc_koli_results_container():
         if not state.rk_processed():
-            return ui.div()
+            return ui.div(
+                ui.div(
+                    ui.tags.i(class_="fa-solid fa-cloud-arrow-down", style="font-size: 32px; color: #10B981; margin-bottom: 10px;"),
+                    ui.h4("Data Reloc Koli Belum Dimuat", style="font-size: 15px; font-weight: 800; color: #1A202C; margin: 0 0 6px 0;"),
+                    ui.p("Silakan klik tombol 'SYNC DATA SPREADSHEET' di pojok kanan atas untuk memuat data stok terbaru dan pembanding PREV.", style="color: #718096; font-size: 13px; margin: 0;"),
+                    style="text-align: center; padding: 3rem 1.5rem;"
+                ),
+                style="background: white; border-radius: 12px; border: 2px dashed #CBD5E0; margin-top: 1rem;"
+            )
+
+        from views import dark_metric_box_with_delta
 
         tot_bin = state.rk_total_bin()
         genap_bin = state.rk_genap_bin()
@@ -8409,11 +8435,12 @@ def server(input: Inputs, output: Outputs, session: Session):
         kl2_pct_ok = round((kl2_gen / kl2_tot * 100.0), 1) if kl2_tot > 0 else 0.0
 
         other_cnt = state.rk_other_bin()
+        delta_rows = state.df_rk_delta_rows()
+        prev_lbl = f" • Pembanding: {state.rk_prev_label()}" if state.rk_has_prev() else " • (Belum ada sheet PREV)"
 
-        # Progress bar proporsi Genap vs Perlu Reloc
         proportion_bar = ui.div(
             ui.div(
-                ui.span(f"Proporsi Kepatuhan Isi Koli (Last Sync: {state.rk_last_sync()})", style="font-size: 12.5px; font-weight: 800; color: #1A202C;"),
+                ui.span(f"Proporsi Kepatuhan Isi Koli (Last Sync: {state.rk_last_sync()}{prev_lbl})", style="font-size: 12.5px; font-weight: 800; color: #1A202C;"),
                 ui.span(f"Genap: {pct_genap:.1f}%  |  Perlu Reloc: {pct_reloc:.1f}%", style="font-size: 12px; font-weight: 800; color: #4A5568;"),
                 style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; flex-wrap: wrap; gap: 6px;"
             ),
@@ -8431,18 +8458,38 @@ def server(input: Inputs, output: Outputs, session: Session):
             style="background: #F8FAFC; border: 1px solid #CBD5E0; padding: 1rem 1.25rem; border-radius: 10px; margin-bottom: 1.25rem;"
         )
 
-        # Breakdown KPI Cards
+        # 5 KPI Cards dengan Delta Kenaikan & Penurunan vs PREV
         kpi_row1 = ui.div(
-            dark_metric_box("📦 TOTAL BIN KOLI (KL1 & KL2)", f"{tot_bin:,} BIN", "#3182CE"),
-            dark_metric_box("✅ BIN SUDAH GENAP", f"{genap_bin:,} BIN ({pct_genap:.1f}%)", "#10B981"),
-            dark_metric_box("🚨 BIN PERLU RELOC", f"{reloc_bin:,} BIN ({pct_reloc:.1f}%)", "#E53E3E"),
-            dark_metric_box("📦 KL1 (WAJIB GENAP 6)", f"{kl1_gen:,}/{kl1_tot:,} ({kl1_pct_ok:.1f}%)", "#C5A059"),
-            dark_metric_box("📦 KL2 (WAJIB GENAP 12)", f"{kl2_gen:,}/{kl2_tot:,} ({kl2_pct_ok:.1f}%)", "#805AD5"),
+            dark_metric_box_with_delta(
+                "📦 TOTAL BIN KOLI (KL1 & KL2)", f"{tot_bin:,} BIN",
+                state.rk_delta_total_bin(), " BIN", "#3182CE", vs_label="vs PREV"
+            ),
+            dark_metric_box_with_delta(
+                "✅ BIN SUDAH GENAP", f"{genap_bin:,} BIN ({pct_genap:.1f}%)",
+                state.rk_delta_pct_genap(), "%", "#10B981", vs_label="vs PREV"
+            ),
+            dark_metric_box_with_delta(
+                "🚨 BIN PERLU RELOC", f"{reloc_bin:,} BIN ({pct_reloc:.1f}%)",
+                state.rk_delta_pct_reloc(), "%", "#E53E3E", invert_color=True, vs_label="vs PREV"
+            ),
+            dark_metric_box_with_delta(
+                "📦 KL1 (WAJIB GENAP 6)", f"{kl1_gen:,}/{kl1_tot:,} ({kl1_pct_ok:.1f}%)",
+                state.rk_delta_kl1_pct_ok(), "%", "#C5A059", vs_label="vs PREV"
+            ),
+            dark_metric_box_with_delta(
+                "📦 KL2 (WAJIB GENAP 12)", f"{kl2_gen:,}/{kl2_tot:,} ({kl2_pct_ok:.1f}%)",
+                state.rk_delta_kl2_pct_ok(), "%", "#805AD5", vs_label="vs PREV"
+            ),
             style="display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 1rem; width: 100%; margin-bottom: 1.25rem;"
         )
 
         sub_info_kl = ui.div(
-            ui.span(f"• KL1 Perlu Reloc: {kl1_rel:,} BIN   |   • KL2 Perlu Reloc: {kl2_rel:,} BIN   |   • BIN KL/KOLI Lainnya (Non KL1/KL2): {other_cnt:,} BIN", style="font-size: 12px; font-weight: 700; color: #4A5568;"),
+            ui.span(
+                f"• KL1 Perlu Reloc: {kl1_rel:,} BIN   |   • KL2 Perlu Reloc: {kl2_rel:,} BIN   |   "
+                f"• BIN Genap Δ: {state.rk_delta_genap_bin():+d} BIN   |   • BIN Perlu Reloc Δ: {state.rk_delta_reloc_bin():+d} BIN   |   "
+                f"• BIN KL/KOLI Lainnya: {other_cnt:,} BIN",
+                style="font-size: 12px; font-weight: 700; color: #4A5568;"
+            ),
             ui.download_button(
                 "btn_dl_reloc_koli",
                 ui.tags.span(ui.tags.i(class_="fa-solid fa-file-excel", style="margin-right: 6px;"), "DOWNLOAD REPORT RELOC KOLI (.XLSX)"),
@@ -8483,11 +8530,17 @@ def server(input: Inputs, output: Outputs, session: Session):
                         render_clean_table(state.df_rk_other_headers(), state.df_rk_other_rows(), "tbl_rk_other"),
                         style="padding: 0.75rem 0;"
                     )
+                ),
+                ui.nav_panel(
+                    f"🔄 DELTA VS PREV ({len(delta_rows)})",
+                    ui.div(
+                        render_clean_table(state.df_rk_delta_headers(), delta_rows, "tbl_rk_delta"),
+                        style="padding: 0.75rem 0;"
+                    )
                 )
             ),
             style="width: 100%; background: white; padding: 1.5rem; border-radius: 12px; border: 1px solid #E2E8F0;"
         )
-
     @render.download(
         filename=lambda: f"RELOC_KOLI_TO_KOLI_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx"
     )
