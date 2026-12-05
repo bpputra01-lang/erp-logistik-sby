@@ -3391,10 +3391,24 @@ def server(input: Inputs, output: Outputs, session: Session):
     # ==========================================================================
     # BALANCING STOCK: CONTROLLER MURNI SUPABASE (TANPA UPLOADER MANUAL)
     # ==========================================================================
+    @render.ui
+    def bs_header_status_ui():
+        return ui.div(
+            ui.h4("Balancing Stock & Dynamic Distribution", style="font-size: 16px; font-weight: 800; color: #1A202C; margin: 0 0 4px 0;"),
+            ui.span(
+                f"Sumber: {state.bs_data_source()} • Last Sync: {state.bs_last_sync_time()}",
+                style="color: #2B6CB0; font-weight: 700; font-size: 12px; display: block; margin-bottom: 2px;"
+            ),
+            ui.p(
+                "Data ditarik dari Google Spreadsheet ('STOCK SURABAYA', 'STOCK SURABAYA PREV', & 'SALES SURABAYA') dengan pengecualian BIN Defect, Reject, Karantina, Perbaikan, dan Toko.",
+                style="color: #718096; font-size: 12px; margin: 0;"
+            )
+        )
+
     @reactive.Effect
     @reactive.event(input.btn_sync_balancing_supabase)
     def _on_sync_balancing_supabase():
-        succ, msg = state.load_balancing_data_from_supabase()
+        succ, msg = state.load_balancing_data_from_gsheet(force_refresh=True)
         ui.insert_ui(ui.tags.script("if (window.hideGlobalSpinner) window.hideGlobalSpinner();"), selector="head", where="beforeEnd")
         if succ:
             state.show_success_modal.set(True)
@@ -3402,7 +3416,6 @@ def server(input: Inputs, output: Outputs, session: Session):
         else:
             state.error_modal_message.set(msg)
             state.show_error_modal.set(True)
-
     @output
     @render.ui
     def bs_category_filter_container_ui():
@@ -4152,23 +4165,53 @@ def server(input: Inputs, output: Outputs, session: Session):
             state.error_modal_message.set(msg)
             state.show_error_modal.set(True)
     @render.ui
+    def pd_header_status_ui():
+        prev_info = f" • Delta vs: {state.pd_prev_sheet_name()}" if state.pd_has_prev() else " • (Belum ada data PREV)"
+        return ui.div(
+            ui.h4("Percentage Display & Refill Toko", style="font-size: 16px; font-weight: 800; color: #1A202C; margin: 0 0 4px 0;"),
+            ui.span(
+                f"Cabang Terpilih: {state.pd_selected_branch()} • Sumber: {state.pd_data_source()} • Last Sync: {state.pd_last_sync_time()}{prev_info}",
+                style="color: #2B6CB0; font-weight: 700; font-size: 12px; display: block; margin-bottom: 2px;"
+            ),
+            ui.span(
+                "Pengecualian BIN: EVENT, REJECT, DEFECT, KARANTINA, PERBAIKAN, RESELLER • Refill: Khusus LOWER BODY (Target 10 pcs).",
+                style="color: #4A5568; font-weight: 600; font-size: 12px;"
+            )
+        )
+
+    @render.ui
     def percentage_display_results_container():
         if not state.pd_processed():
             return ui.div()
 
-        # TAB 1: DISPLAY AVAILABILITY (ARTICLE BASE)
+        from views import dark_metric_box_with_delta
+
+        # TAB 1: DISPLAY AVAILABILITY (ARTICLE BASE + DELTA VS PREV)
         tab1_display_content = ui.div(
-            # BARIS 1: METRIK UTAMA DISPLAY
             ui.div(
-                dark_metric_box("🧥 TOTAL ARTICLE", f"{state.pd_total_art():,} ART", "#7B61FF"),
-                dark_metric_box("✅ ON DISPLAY", f"{state.pd_on_display():,} ({state.pd_perc_display():.1f}%)", "#10B981"),
-                dark_metric_box("⚠️ NEED DISPLAY", f"{state.pd_need_display():,} ({state.pd_perc_need():.1f}%)", "#E53E3E"),
+                dark_metric_box_with_delta(
+                    "🧥 TOTAL ARTICLE", f"{state.pd_total_art():,} ART",
+                    state.pd_delta_total_art(), " ART", "#7B61FF", vs_label="vs PREV"
+                ),
+                dark_metric_box_with_delta(
+                    "✅ ON DISPLAY", f"{state.pd_on_display():,} ({state.pd_perc_display():.1f}%)",
+                    state.pd_delta_perc_display(), "%", "#10B981", vs_label="vs PREV"
+                ),
+                dark_metric_box_with_delta(
+                    "⚠️ NEED DISPLAY", f"{state.pd_need_display():,} ({state.pd_perc_need():.1f}%)",
+                    state.pd_delta_perc_need(), "%", "#E53E3E", invert_color=True, vs_label="vs PREV"
+                ),
                 style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; width: 100%; margin-bottom: 1rem;"
             ),
-            # BARIS 2: METRIK GUDANG (DISATUKAN) & SKU DIKECUALIKAN
             ui.div(
-                dark_metric_box("📦 ARTIKEL TERSEDIA DI GUDANG (OFF / LOG / ONL / LAINNYA)", f"{state.pd_need_display():,} ART", "#3182CE"),
-                dark_metric_box("🚫 SKU DI BIN DIKECUALIKAN", f"{state.pd_excluded_sku():,} SKU", "#E53E3E"),
+                dark_metric_box_with_delta(
+                    "📦 ARTIKEL TERSEDIA DI GUDANG (OFF / LOG / ONL / LAINNYA)", f"{state.pd_need_display():,} ART",
+                    state.pd_delta_need_display(), " ART", "#3182CE", invert_color=True, vs_label="vs PREV"
+                ),
+                dark_metric_box_with_delta(
+                    "🚫 SKU DI BIN DIKECUALIKAN", f"{state.pd_excluded_sku():,} SKU",
+                    state.pd_delta_excluded_sku(), " SKU", "#E53E3E", invert_color=True, vs_label="vs PREV"
+                ),
                 style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 1rem; width: 100%; margin-bottom: 1.25rem;"
             ),
             ui.div(
@@ -4186,12 +4229,21 @@ def server(input: Inputs, output: Outputs, session: Session):
             )
         )
 
-        # TAB 2: REFILL TOKO (KHUSUS LOWER BODY, TARGET 10 PCS)
+        # TAB 2: REFILL TOKO (KHUSUS LOWER BODY + DELTA VS PREV)
         tab2_refill_content = ui.div(
             ui.div(
-                dark_metric_box("👖 TOTAL SKU LOWER BODY PERLU REFILL", f"{state.rt_total_sku():,} SKU", "#3182CE"),
-                dark_metric_box("🔥 PRIORITY (QTY TOKO 0)", f"{state.rt_priority_sku():,} SKU", "#DD6B20"),
-                dark_metric_box("🔢 TOTAL QTY REFILL (TARGET 10)", f"{state.rt_total_qty_refill():,} PCS", "#10B981"),
+                dark_metric_box_with_delta(
+                    "👖 TOTAL SKU LOWER BODY PERLU REFILL", f"{state.rt_total_sku():,} SKU",
+                    state.rt_delta_total_sku(), " SKU", "#3182CE", invert_color=True, vs_label="vs PREV"
+                ),
+                dark_metric_box_with_delta(
+                    "🔥 PRIORITY (QTY TOKO 0)", f"{state.rt_priority_sku():,} SKU",
+                    state.rt_delta_priority_sku(), " SKU", "#DD6B20", invert_color=True, vs_label="vs PREV"
+                ),
+                dark_metric_box_with_delta(
+                    "🔢 TOTAL QTY REFILL (TARGET 10)", f"{state.rt_total_qty_refill():,} PCS",
+                    state.rt_delta_total_qty_refill(), " PCS", "#10B981", invert_color=True, vs_label="vs PREV"
+                ),
                 style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 1rem; width: 100%; margin-bottom: 1.25rem;"
             ),
             ui.div(
@@ -4212,20 +4264,42 @@ def server(input: Inputs, output: Outputs, session: Session):
             )
         )
 
+        # TAB 3: RINCIAN DELTA PERUBAHAN VS PREV
+        tab3_delta_content = ui.div(
+            ui.div(
+                ui.div(
+                    ui.h4(f"🔄 Rincian Perubahan Display & Refill ({state.pd_prev_sheet_name()} ➔ Terbaru)", style="font-size: 15px; font-weight: 800; color: #1A202C; margin: 0 0 2px 0;"),
+                    ui.p("Menampilkan artikel yang baru selesai dipajang, baru kosong di display, serta perubahan stok toko kategori Lower Body.", style="color: #718096; font-size: 12px; margin: 0;")
+                ),
+                ui.download_button(
+                    "btn_dl_pd_delta",
+                    ui.tags.span(ui.tags.i(class_="fa-solid fa-download", style="margin-right: 6px; font-size: 14px;"), "Download Delta (.xlsx)"),
+                    style="background-color: #805AD5; color: white; font-weight: bold; border-radius: 6px; border: none; padding: 8px 16px; cursor: pointer; font-size: 12px;"
+                ),
+                style="display: flex; justify-content: space-between; align-items: center; width: 100%; margin-bottom: 0.75rem; flex-wrap: wrap; gap: 8px;"
+            ),
+            render_clean_table(state.df_pd_delta_headers(), state.df_pd_delta_rows(), "tbl_pd_delta"),
+            style="padding: 0.75rem 0;"
+        )
+
         return ui.div(
             ui.hr(style="margin: 1.5rem 0; border-color: #CBD5E0;"),
             ui.navset_card_tab(
                 ui.nav_panel("📊 DISPLAY AVAILABILITY (ARTICLE BASE)", tab1_display_content),
-                ui.nav_panel("🏬 REFILL TOKO (KHUSUS LOWER BODY)", tab2_refill_content)
+                ui.nav_panel("🏬 REFILL TOKO (KHUSUS LOWER BODY)", tab2_refill_content),
+                ui.nav_panel(f"🔄 DELTA VS PREV ({len(state.df_pd_delta_rows())})", tab3_delta_content)
             ),
             style="width: 100%; background: white; padding: 1.5rem; border-radius: 12px; border: 1px solid #E2E8F0;"
         )
-    # Handler Download Excel
-    @render.download(filename="LIST_PENARIKAN_DISPLAY.xlsx")
-    def btn_dl_display_refill():
+
+    @render.download(filename="DELTA_DISPLAY_REFILL.xlsx")
+    def btn_dl_pd_delta():
         buf = io.BytesIO()
+        df_d = getattr(state, "_raw_df_pd_delta", pd.DataFrame())
+        if df_d is None or df_d.empty:
+            df_d = pd.DataFrame(columns=["KATEGORI", "STATUS PERUBAHAN", "ARTICLE / SKU", "KETERANGAN"])
         with pd.ExcelWriter(buf, engine='openpyxl') as writer:
-            state._raw_df_pd_display.to_excel(writer, sheet_name='DISPLAY_REFILL', index=False)
+            df_d.to_excel(writer, sheet_name='DELTA_VS_PREV', index=False)
         buf.seek(0)
         yield buf.getvalue()
 

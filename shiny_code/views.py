@@ -1152,13 +1152,10 @@ def cross_check_real_system_view(state: AppState):
 def balancing_stock_view(state: AppState):
     top_control_bar = ui.div(
         ui.div(
-            ui.div(
-                ui.h4("Balancing Stock & Dynamic Distribution", style="font-size: 16px; font-weight: 800; color: #1A202C; margin: 0 0 4px 0;"),
-                ui.p("Data disinkronkan otomatis dari database Supabase ('stock_live_cache': Surabaya + Online Hub Surabaya & 'balancing_sales_cache') dengan pengecualian BIN Defect, Reject, Karantina, Perbaikan, dan Toko.", style="color: #718096; font-size: 12.5px; margin: 0;"),
-            ),
+            ui.output_ui("bs_header_status_ui"),
             ui.div(
                 ui.tags.button(
-                    ui.tags.span(ui.tags.i(class_="fa-solid fa-cloud-arrow-down", style="margin-right: 6px; font-size: 14px;"), "SYNC DATA SUPABASE"),
+                    ui.tags.span(ui.tags.i(class_="fa-solid fa-file-excel", style="margin-right: 6px; font-size: 14px;"), "SYNC DATA SPREADSHEET"),
                     onclick="window.showGlobalSpinner(); Shiny.setInputValue('btn_sync_balancing_supabase', Math.random(), {priority: 'event'});",
                     style="background: linear-gradient(135deg, #10B981 0%, #059669 100%); color: white; font-weight: 800; border: none; padding: 10px 18px; border-radius: 8px; cursor: pointer; font-size: 13px; box-shadow: 0 4px 12px rgba(16, 185, 129, 0.3);"
                 ),
@@ -1166,7 +1163,6 @@ def balancing_stock_view(state: AppState):
             ),
             style="display: flex; justify-content: space-between; align-items: center; width: 100%; flex-wrap: wrap; gap: 10px;"
         ),
-        # Filter Kategori Otomatis dari Supabase
         ui.output_ui("bs_category_filter_container_ui"),
         style="background: white; padding: 1.5rem; border-radius: 12px; border: 1px solid #E2E8F0; margin-bottom: 1.25rem; box-shadow: 0 2px 8px rgba(0,0,0,0.02);"
     )
@@ -3666,10 +3662,10 @@ def fdr_controller_view(state: AppState):
     )
 
 
-def dark_metric_box_with_delta(title: str, val_str: str, delta_val: float, unit_suffix: str, border_color: str, invert_color: bool = False):
+def dark_metric_box_with_delta(title: str, val_str: str, delta_val: float, unit_suffix: str, border_color: str, invert_color: bool = False, vs_label: str = "vs sync lalu"):
     """
     Kotak metrik modern dilengkapi indikator panah naik / turun.
-    invert_color=True digunakan untuk metrik seperti 'Defisit' (jika turun = bagus/hijau, naik = merah).
+    invert_color=True untuk metrik negatif (misal Defisit/Need Display: turun = hijau, naik = merah).
     """
     if delta_val > 0:
         arrow_icon = "fa-solid fa-arrow-trend-up"
@@ -3690,7 +3686,7 @@ def dark_metric_box_with_delta(title: str, val_str: str, delta_val: float, unit_
     delta_badge = ui.div(
         ui.tags.i(class_=arrow_icon, style=f"margin-right: 4px; font-size: 11px; color: {badge_color};"),
         ui.span(delta_text, style=f"font-size: 11px; font-weight: 800; color: {badge_color};"),
-        ui.span(" vs sync lalu", style="font-size: 10px; color: #718096; margin-left: 4px;"),
+        ui.span(f" {vs_label}", style="font-size: 10px; color: #718096; margin-left: 4px;"),
         style=f"display: inline-flex; align-items: center; background: {badge_bg}; padding: 2px 8px; border-radius: 6px; margin-top: 6px;"
     )
 

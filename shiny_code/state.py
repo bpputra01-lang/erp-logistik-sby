@@ -517,6 +517,8 @@ class AppState:
         self._raw_df_crs_filtered = pd.DataFrame()
 
         # --- BALANCING STOCK & DYNAMIC ALLOCATION STATE ---
+        self.bs_last_sync_time = reactive.Value("-")
+        self.bs_data_source = reactive.Value("Google Spreadsheet (Belum Sync)")
         self.bs_processed = reactive.Value(False)
         self.bs_total_sku = reactive.Value(0)
         self.bs_total_stock = reactive.Value(0)
@@ -607,7 +609,22 @@ class AppState:
         self.df_rt_rows = reactive.Value([])
         self._raw_df_rt_filtered = pd.DataFrame()
 
-        # Default cabang & info sync Spreadsheet
+        # Delta vs PREV (Display & Refill)
+        self.pd_has_prev = reactive.Value(False)
+        self.pd_prev_sheet_name = reactive.Value("-")
+        self.pd_delta_total_art = reactive.Value(0)
+        self.pd_delta_on_display = reactive.Value(0)
+        self.pd_delta_perc_display = reactive.Value(0.0)
+        self.pd_delta_need_display = reactive.Value(0)
+        self.pd_delta_perc_need = reactive.Value(0.0)
+        self.pd_delta_excluded_sku = reactive.Value(0)
+        self.rt_delta_total_sku = reactive.Value(0)
+        self.rt_delta_priority_sku = reactive.Value(0)
+        self.rt_delta_total_qty_refill = reactive.Value(0)
+        self.df_pd_delta_headers = reactive.Value([])
+        self.df_pd_delta_rows = reactive.Value([])
+        self._raw_df_pd_delta = pd.DataFrame()
+
         self.pd_selected_branch = reactive.Value("JEZ SURABAYA")
         self.pd_last_sync_time = reactive.Value("-")
         self.pd_data_source = reactive.Value("Google Spreadsheet (Belum Sync)")
@@ -5223,261 +5240,356 @@ class AppState:
 # ==========================================================================
     # BALANCING STOCK: TARIK DARI stock_live_cache (SURABAYA + ONLINE HUB SBY)
     # ==========================================================================
-    def load_balancing_data_from_supabase(self):
-        """Menarik data stok SURABAYA & ONLINE HUB SURABAYA dari stock_live_cache + sales dari balancing_sales_cache"""
+    def _get_gsheet_workbook_xlsx(self, force_refresh: bool = True):
+        """Mengambil ExcelFile workbook Google Spreadsheet dengan cache opsional (< 5 menit)."""
+        sheet_id = self.pd_spreadsheet_id
+        xlsx_bytes = None
+        if (not force_refresh) and self._pd_gsheet_xlsx_bytes and (time.time() - self._pd_gsheet_last_fetch < 300):
+            xlsx_bytes = self._pd_gsheet_xlsx_bytes
+        else:
+            try:
+                xlsx_bytes = self._download_gsheet_xlsx(sheet_id)
+                if xlsx_bytes:
+                    self._pd_gsheet_xlsx_bytes = xlsx_bytes
+                    self._pd_gsheet_last_fetch = time.time()
+            except Exception as e_dl:
+                print("XLSX GSheet download error:", e_dl)
+                xlsx_bytes = None
+
+        if not xlsx_bytes:
+            return None
+        return pd.ExcelFile(io.BytesIO(xlsx_bytes), engine="openpyxl")
+
+    def _read_gsheet_tab_df(self, xl, tab_name: str) -> pd.DataFrame:
+        """Membaca 1 tab dari ExcelFile secara case-insensitive dengan fallback gspread."""
+        if xl is not None:
+            matched = next((s for s in xl.sheet_names if s.strip().upper() == tab_name.upper()), None)
+            if matched:
+                return pd.read_excel(xl, sheet_name=matched, dtype=str)
+            return pd.DataFrame()
+        # Fallback gspread jika Spreadsheet Restricted
         try:
-            import json
-            client = get_supabase_cache()
-            if not client:
-                return False, "Koneksi ke Supabase gagal!"
+            df_gs = self._fetch_gsheet_tab_gspread_fallback(self.pd_spreadsheet_id, tab_name)
+            return df_gs if df_gs is not None else pd.DataFrame()
+        except Exception:
+            return pd.DataFrame()
 
-            # 1. Tarik metadata ringan dari stock_live_cache untuk deteksi ID Surabaya & Online Hub Surabaya
-            res_meta = client.table("stock_live_cache").select("id, branch, updated_at").execute()
-            meta_rows = res_meta.data if res_meta and hasattr(res_meta, "data") and res_meta.data else []
+    def _get_snapshot_log_time(self, xl, target_code: str) -> str:
+        """Membaca waktu last_updated dari tab SNAPSHOT_LOG jika tersedia."""
+        try:
+            df_log = self._read_gsheet_tab_df(xl, "SNAPSHOT_LOG")
+            if not df_log.empty and "code" in df_log.columns and "last_updated" in df_log.columns:
+                m = df_log[df_log["code"].astype(str).str.strip().str.upper() == target_code.upper()]
+                if not m.empty:
+                    return str(m["last_updated"].iloc[0]).strip()
+        except Exception:
+            pass
+        return ""
 
-            sby_ids = []
-            onl_hub_ids = []
-            for mr in meta_rows:
-                if not isinstance(mr, dict):
-                    continue
-                r_id = str(mr.get("id", "")).strip()
-                r_id_up = r_id.upper()
-                r_br_up = str(mr.get("branch", "")).strip().upper()
+    # ==========================================================================
+    # BALANCING STOCK: MURNI GOOGLE SPREADSHEET (TANPA SUPABASE)
+    # ==========================================================================
+    def load_balancing_data_from_gsheet(self, force_refresh: bool = True):
+        """Menarik STOCK SURABAYA, STOCK SURABAYA PREV, & SALES SURABAYA dari Google Spreadsheet."""
+        try:
+            xl = self._get_gsheet_workbook_xlsx(force_refresh=force_refresh)
 
-                # Deteksi Online Hub Surabaya
-                if ("ONLINE" in r_br_up and "SURABAYA" in r_br_up) or \
-                   ("ONLINE" in r_id_up and "SURABAYA" in r_id_up) or \
-                   ("ONL" in r_id_up and "SURABAYA" in r_id_up):
-                    onl_hub_ids.append(r_id)
-                # Deteksi Surabaya Utama (bukan Online Hub, bukan Sidoarjo)
-                elif r_id_up == "SURABAYA_LATEST" or (r_br_up in ["SURABAYA", "JEZ SURABAYA"]):
-                    sby_ids.append(r_id)
+            df_sby_raw = self._read_gsheet_tab_df(xl, "STOCK SURABAYA")
+            if df_sby_raw.empty:
+                return False, (
+                    "Gagal membaca tab 'STOCK SURABAYA' dari Google Spreadsheet! "
+                    "Pastikan akses Share Spreadsheet 'Anyone with the link (Viewer)' aktif."
+                )
 
-            def parse_stock_rows(raw_data, source_tag):
-                if isinstance(raw_data, str):
-                    try:
-                        raw_data = json.loads(raw_data)
-                    except Exception:
-                        raw_data = []
-                if not isinstance(raw_data, list) or len(raw_data) == 0:
-                    return []
-                df_part = pd.DataFrame(raw_data)
-                if df_part.empty:
-                    return []
-                # Jika formatnya list-of-lists tanpa header dict
-                if all(isinstance(c, int) for c in df_part.columns) and df_part.shape[1] >= 10:
-                    df_std = pd.DataFrame({
-                        "Identify": df_part.iloc[:, 0],
-                        "BIN": df_part.iloc[:, 1],
-                        "SKU": df_part.iloc[:, 2],
-                        "BRAND": df_part.iloc[:, 3],
-                        "ITEM NAME": df_part.iloc[:, 4],
-                        "VARIANT": df_part.iloc[:, 5],
-                        "SUB KATEGORI": df_part.iloc[:, 6],
-                        "Harga Beli": df_part.iloc[:, 7],
-                        "Harga Jual": df_part.iloc[:, 8],
-                        "QTY SYSTEM": df_part.iloc[:, 9]
-                    })
-                else:
-                    df_std = self._standardize_to_manual_excel_format(df_part)
-                if df_std.empty:
-                    return []
-                df_std["_SOURCE_AREA"] = source_tag
-                return [df_std]
+            df_sby_std = self._standardize_to_manual_excel_format(df_sby_raw)
+            df_sby_std["_SOURCE_AREA"] = "SURABAYA"
+            stk_parts = [df_sby_std]
 
-            df_parts = []
-            sby_updated_str = ""
-            onl_updated_str = ""
+            # Opsional: jika di spreadsheet ditambahkan tab STOCK ONLINE HUB SBY
+            df_hub_raw = self._read_gsheet_tab_df(xl, "STOCK ONLINE HUB SBY")
+            if not df_hub_raw.empty:
+                df_hub_std = self._standardize_to_manual_excel_format(df_hub_raw)
+                df_hub_std["_SOURCE_AREA"] = "ONLINE_HUB"
+                stk_parts.append(df_hub_std)
 
-            # Ambil stock_data hanya untuk Surabaya & Online Hub Surabaya
-            target_fetch_ids = list(dict.fromkeys(sby_ids + onl_hub_ids))
-            if target_fetch_ids:
-                res_live = client.table("stock_live_cache") \
-                                 .select("id, branch, stock_data, updated_at") \
-                                 .in_("id", target_fetch_ids) \
-                                 .execute()
-                for row in (res_live.data or []):
-                    r_id = str(row.get("id", "")).strip()
-                    is_onl_hub = r_id in onl_hub_ids
-                    tag = "ONLINE_HUB" if is_onl_hub else "SURABAYA"
-                    if is_onl_hub:
-                        onl_updated_str = str(row.get("updated_at", ""))[:19]
-                    else:
-                        sby_updated_str = str(row.get("updated_at", ""))[:19]
-                    df_parts.extend(parse_stock_rows(row.get("stock_data", []), tag))
+            df_stk = pd.concat(stk_parts, ignore_index=True)
 
-            # Fallback ke balancing_stock_cache hanya jika Surabaya Utama kosong di stock_live_cache
-            has_sby = any(not d.empty and (d["_SOURCE_AREA"] == "SURABAYA").any() for d in df_parts)
-            if not has_sby:
-                res_stk = client.table("balancing_stock_cache") \
-                                .select("*") \
-                                .eq("id", "SURABAYA_BALANCING_STOCK") \
-                                .execute()
-                if res_stk and res_stk.data:
-                    for row in res_stk.data:
-                        raw_data = row.get("stock_data") or row.get("data") or []
-                        sby_updated_str = str(row.get("updated_at", ""))[:19]
-                        df_parts.extend(parse_stock_rows(raw_data, "SURABAYA"))
+            # Baca STOCK SURABAYA PREV (untuk Delta & Tab 3 Analisa)
+            df_prev_raw = self._read_gsheet_tab_df(xl, "STOCK SURABAYA PREV")
+            df_stk_prev = pd.DataFrame()
+            if not df_prev_raw.empty:
+                df_prev_std = self._standardize_to_manual_excel_format(df_prev_raw)
+                df_prev_std["_SOURCE_AREA"] = "SURABAYA"
+                prev_parts = [df_prev_std]
 
-            if not df_parts:
-                return False, "Data stok SURABAYA & ONLINE HUB SURABAYA di stock_live_cache masih kosong!"
+                df_hub_prev_raw = self._read_gsheet_tab_df(xl, "STOCK ONLINE HUB SBY PREV")
+                if not df_hub_prev_raw.empty:
+                    df_hub_prev_std = self._standardize_to_manual_excel_format(df_hub_prev_raw)
+                    df_hub_prev_std["_SOURCE_AREA"] = "ONLINE_HUB"
+                    prev_parts.append(df_hub_prev_std)
 
-            df_stk = pd.concat(df_parts, ignore_index=True)
+                df_stk_prev = pd.concat(prev_parts, ignore_index=True)
 
-            # 2. Tarik Data Sales Surabaya dari balancing_sales_cache
-            res_sls = client.table("balancing_sales_cache") \
-                            .select("*") \
-                            .eq("id", "SURABAYA_SALES_90D") \
-                            .execute()
+            # Baca SALES SURABAYA (60 hari)
+            df_sls = self._read_gsheet_tab_df(xl, "SALES SURABAYA")
 
-            sls_records = []
-            if res_sls and res_sls.data:
-                for row in res_sls.data:
-                    raw_data = row.get("sales_data") or row.get("data") or []
-                    if isinstance(raw_data, str):
-                        try:
-                            raw_data = json.loads(raw_data)
-                        except Exception:
-                            raw_data = []
-                    if isinstance(raw_data, list):
-                        sls_records.extend(raw_data)
-                    else:
-                        sls_records.append(row)
+            log_ts = self._get_snapshot_log_time(xl, "SURABAYA")
+            sync_ts = log_ts or datetime.now(WIB).strftime("%Y-%m-%d %H:%M:%S")
+            src_lbl = "Google Sheet (STOCK SURABAYA + SALES SURABAYA)"
 
-            df_sls = pd.DataFrame(sls_records) if sls_records else pd.DataFrame()
+            self.bs_last_sync_time.set(sync_ts + (" WIB" if "WIB" not in sync_ts else ""))
+            self.bs_data_source.set(src_lbl)
 
-            src_lbl = "stock_live_cache (Surabaya + Online Hub Surabaya)" if onl_hub_ids else "stock_live_cache (Surabaya)"
-            sync_ts = sby_updated_str or onl_updated_str or datetime.now(WIB).strftime("%Y-%m-%d %H:%M:%S")
-            return self._compute_balancing_stock(df_stk, df_sls, source_label=src_lbl, sync_ts=sync_ts)
+            return self._compute_balancing_stock(
+                df_stk,
+                df_sls,
+                df_stk_prev=df_stk_prev,
+                source_label=src_lbl,
+                sync_ts=sync_ts,
+                prev_ts="STOCK SURABAYA PREV"
+            )
         except Exception as e:
             import traceback
             traceback.print_exc()
-            return False, f"Gagal sinkronisasi data Supabase: {str(e)}"
+            return False, f"Gagal memuat Balancing Stock dari Spreadsheet: {str(e)}"
 
-    def _sync_bs_snapshots(self, curr_snapshot: dict):
-        """
-        Menyimpan & merotasi snapshot Balancing Stock (Latest vs Prev) secara hybrid:
-        1. File cache lokal di temp folder (tahan refresh & tidak terblokir RLS)
-        2. Supabase 2 balancing_stock_cache (jika diizinkan write)
-        """
-        import json
-        import os
-        import tempfile
+    def load_balancing_data_from_supabase(self):
+        """Alias kompatibilitas -> diarahkan ke Google Spreadsheet."""
+        return self.load_balancing_data_from_gsheet(force_refresh=True)
 
-        cache_file = os.path.join(tempfile.gettempdir(), "zkn_bs_snapshots_sby.json")
-
-        def snapshots_equal(s1_skus: dict, s2_skus: dict) -> bool:
-            if not s1_skus or not s2_skus or len(s1_skus) != len(s2_skus):
-                return False
-            for k, v1 in s1_skus.items():
-                v2 = s2_skus.get(k)
-                if not v2:
-                    return False
-                if (v1.get("l"), v1.get("f"), v1.get("or", 0), v1.get("oh", 0), v1.get("t"), v1.get("sf"), v1.get("so")) != \
-                   (v2.get("l"), v2.get("f"), v2.get("or", 0), v2.get("oh", 0), v2.get("t"), v2.get("sf"), v2.get("so")):
-                    return False
-                if v1.get("bl") != v2.get("bl") or v1.get("bf") != v2.get("bf") or \
-                   v1.get("bor", {}) != v2.get("bor", {}) or v1.get("boh", {}) != v2.get("boh", {}):
-                    return False
-            return True
-
-        latest_saved = self._curr_bs_snapshot
-        prev_saved = self._prev_bs_snapshot
-
-        if os.path.exists(cache_file):
+    def _build_bs_snapshot_skus(self, df_stk_raw: pd.DataFrame, sales_agg: dict, sales_norm_map: dict):
+        """Helper standar untuk klasifikasi area BIN, alokasi kuota, dan snapshot SKU (dipakai NEW & PREV)."""
+        def to_int(v):
             try:
-                with open(cache_file, "r", encoding="utf-8") as fp:
-                    local_data = json.load(fp)
-                    if isinstance(local_data, dict):
-                        if local_data.get("latest") and "skus" in local_data["latest"]:
-                            latest_saved = local_data["latest"]
-                        if local_data.get("prev") and "skus" in local_data["prev"]:
-                            prev_saved = local_data["prev"]
+                if pd.isna(v) or v is None:
+                    return 0
+                s = str(v).strip().upper().replace(',', '')
+                if s in ('NAN', 'NONE', '', '-', 'NULL'):
+                    return 0
+                return int(round(float(s)))
             except Exception:
-                pass
+                return 0
 
-        if latest_saved is None:
-            try:
-                # 1. READ: Ambil dari Supabase 2
-                client = get_supabase_cache()
-                if client:
-                    res_snaps = client.table("balancing_stock_cache") \
-                                      .select("*") \
-                                      .in_("id", ["SURABAYA_BALANCING_LATEST_SNAP", "SURABAYA_BALANCING_PREV_SNAP"]) \
-                                      .execute()
-                    for r in (res_snaps.data or []):
-                        r_id = r.get("id")
-                        raw_sd = r.get("stock_data") or r.get("data")
-                        if isinstance(raw_sd, str):
-                            try:
-                                raw_sd = json.loads(raw_sd)
-                            except Exception:
-                                raw_sd = None
-                        if isinstance(raw_sd, dict) and "skus" in raw_sd:
-                            if r_id == "SURABAYA_BALANCING_LATEST_SNAP":
-                                latest_saved = raw_sd
-                            elif r_id == "SURABAYA_BALANCING_PREV_SNAP":
-                                prev_saved = raw_sd
-            except Exception as e:
-                print("Read snapshot Supabase (non-fatal):", e)
+        def clean_sku_str(val):
+            if pd.isna(val) or val is None:
+                return ""
+            s = str(val).strip().upper()
+            if s.endswith('.0'):
+                s = s[:-2]
+            return s
 
-        if latest_saved is None:
-            new_latest = curr_snapshot
-            new_prev = None
-        elif not snapshots_equal(curr_snapshot["skus"], latest_saved["skus"]):
-            new_prev = latest_saved
-            new_latest = curr_snapshot
-        else:
-            new_latest = latest_saved
-            new_prev = prev_saved
+        def normalize_sku_key(val):
+            s = clean_sku_str(val)
+            s_lstrip = s.lstrip('0')
+            return s_lstrip if s_lstrip != "" else "0"
 
+        def get_col(df, fixed_idx, exact_names, fallback_kws, default_val=""):
+            col_map = {str(c).strip().upper(): c for c in df.columns}
+            for name in exact_names:
+                if name.upper() in col_map:
+                    return df[col_map[name.upper()]]
+            for kw in fallback_kws:
+                for c_up, orig_col in col_map.items():
+                    if kw.upper() in c_up:
+                        return df[orig_col]
+            if df.shape[1] > fixed_idx:
+                return df.iloc[:, fixed_idx]
+            return pd.Series(default_val, index=df.index)
+
+        bin_raw = get_col(df_stk_raw, 1, ['BIN', 'BIN_CODE', 'LOKASI', 'LOKASI RAK'], ['BIN', 'LOKASI', 'RAK'], "")
+        sku_raw = get_col(df_stk_raw, 2, ['SKU', 'BARCODE_SKU', 'BARCODE', 'PS_BARCODE'], ['SKU', 'BARCODE', 'ITEM CODE'], "")
+        brand_raw = get_col(df_stk_raw, 3, ['BRAND', 'MERK'], ['BRAND', 'MERK'], "-")
+        desc_raw = get_col(df_stk_raw, 4, ['ITEM NAME', 'ITEM_NAME', 'ARTIKEL'], ['ITEM NAME', 'ARTIKEL', 'DESCRIPTION', 'NAMA'], "-")
+        size_raw = get_col(df_stk_raw, 5, ['VARIANT', 'SIZE', 'UKURAN'], ['VARIANT', 'VARIAN', 'SIZE', 'UKURAN'], "-")
+        sub_raw = get_col(df_stk_raw, 6, ['SUB KATEGORI', 'SUB_KATEGORI', 'SUB CATEGORY'], ['SUB KATEGORI', 'KATEGORI', 'CATEGORY'], "UNKNOWN")
+        qty_raw = get_col(df_stk_raw, 9, ['QTY SYSTEM', 'QTY_SYSTEM', 'QTY SYS', 'QTY EXPORT', 'STOK'], ['QTY SYSTEM', 'QTY SYS', 'STOK', 'QUANTITY', 'QTY'], 0)
+
+        src_area_raw = df_stk_raw['_SOURCE_AREA'] if '_SOURCE_AREA' in df_stk_raw.columns else pd.Series('SURABAYA', index=df_stk_raw.index)
+
+        bin_series = bin_raw.fillna('').astype(str).str.strip().str.upper()
+        sku_series = sku_raw.apply(clean_sku_str)
+        qty_series = pd.to_numeric(qty_raw.fillna('0').astype(str).str.strip().str.replace(',', '', regex=False), errors='coerce').fillna(0)
+        src_series = src_area_raw.fillna('SURABAYA').astype(str).str.strip().str.upper()
+
+        excl_pattern = "DEFECT|REJECT|KARANTINA|PERBAIKAN|EVENT|LIVE|PUTAWAY|RESELLER|MARKOM|GARAGE|TOKO"
+        mask_valid = ~bin_series.str.contains(excl_pattern, na=False) & (sku_series != "") & (sku_series != "NAN")
+
+        df_stk = pd.DataFrame({
+            'BIN': bin_series[mask_valid].values,
+            'SKU': sku_series[mask_valid].values,
+            'BRAND': brand_raw[mask_valid].fillna('-').astype(str).str.strip().str.upper().values,
+            'ITEM_NAME': desc_raw[mask_valid].fillna('-').astype(str).str.strip().values,
+            'SIZE': size_raw[mask_valid].fillna('-').astype(str).str.strip().str.upper().values,
+            'SUB_KATEGORI': sub_raw[mask_valid].fillna('UNKNOWN').astype(str).str.strip().str.upper().values,
+            'QTY': qty_series[mask_valid].values,
+            'SOURCE_AREA': src_series[mask_valid].values
+        })
+
+        df_stk['QTY_POS'] = df_stk['QTY'].clip(lower=0)
+        bin_upper = df_stk['BIN'].str.upper()
+        is_from_onl_hub = (df_stk['SOURCE_AREA'] == 'ONLINE_HUB')
+
+        excl_hard_pattern = r"DEFECT|REJECT|MARKOM|RESELLER|TOKO|PERBAIKAN|GARAGE|KARANTINA|EVENT|LIVE|PUTAWAY"
+        is_hard_excl = bin_upper.str.contains(excl_hard_pattern, na=False, regex=True)
+        is_inb_mask = bin_upper.str.contains(r"INB|INBOUND", na=False, regex=True) & (~is_hard_excl)
+
+        df_stk['IS_ONL_REG'] = (~is_hard_excl) & (~is_inb_mask) & (~is_from_onl_hub) & bin_upper.str.contains('ONL', na=False)
+        df_stk['IS_ONL_HUB'] = (~is_hard_excl) & (~is_inb_mask) & is_from_onl_hub
+        df_stk['IS_ONL']     = df_stk['IS_ONL_REG'] | df_stk['IS_ONL_HUB']
+
+        df_stk['IS_OFF'] = (~is_hard_excl) & (~is_inb_mask) & (~df_stk['IS_ONL']) & bin_upper.str.contains('OFF', na=False)
+        df_stk['IS_LOG'] = (~is_hard_excl) & (~is_inb_mask) & (~df_stk['IS_ONL']) & (~df_stk['IS_OFF'])
+
+        df_stk['AREA_TAG'] = np.where(
+            is_inb_mask, 'INB',
+            np.where(df_stk['IS_ONL_HUB'], 'ONL_HUB',
+                     np.where(df_stk['IS_ONL_REG'], 'ONL_REG',
+                              np.where(df_stk['IS_OFF'], 'OFF',
+                                       np.where(df_stk['IS_LOG'], 'LOG', 'EXCL'))))
+        )
+
+        df_stk['QTY_LOG']     = np.where(df_stk['IS_LOG'], df_stk['QTY_POS'], 0)
+        df_stk['QTY_OFF']     = np.where(df_stk['IS_OFF'], df_stk['QTY_POS'], 0)
+        df_stk['QTY_ONL_REG'] = np.where(df_stk['IS_ONL_REG'], df_stk['QTY_POS'], 0)
+        df_stk['QTY_ONL_HUB'] = np.where(df_stk['IS_ONL_HUB'], df_stk['QTY_POS'], 0)
+        df_stk['QTY_ONL']     = np.where(df_stk['IS_ONL'], df_stk['QTY_POS'], 0)
+
+        sku_meta_brand = df_stk.drop_duplicates('SKU').set_index('SKU')['BRAND'].to_dict()
+        sku_meta_name  = df_stk.drop_duplicates('SKU').set_index('SKU')['ITEM_NAME'].to_dict()
+        sku_meta_size  = df_stk.drop_duplicates('SKU').set_index('SKU')['SIZE'].to_dict()
+        sku_meta_sub   = df_stk.drop_duplicates('SKU').set_index('SKU')['SUB_KATEGORI'].to_dict()
+
+        sku_grouped = df_stk.groupby('SKU', as_index=False).agg(
+            QTY_LOG=('QTY_LOG', 'sum'),
+            QTY_OFF=('QTY_OFF', 'sum'),
+            QTY_ONL_REG=('QTY_ONL_REG', 'sum'),
+            QTY_ONL_HUB=('QTY_ONL_HUB', 'sum'),
+            QTY_ONL=('QTY_ONL', 'sum'),
+            TOTAL_STOK=('QTY_POS', 'sum')
+        )
+
+        bin_sku_grouped = df_stk[df_stk['QTY_POS'] > 0].groupby(['SKU', 'BIN', 'AREA_TAG'], as_index=False)['QTY_POS'].sum()
+        sku_bins_map = {}
+        sku_area_bins_detail = {}
+        for _, r in bin_sku_grouped.iterrows():
+            s = r['SKU']
+            b = str(r['BIN'])
+            a = str(r['AREA_TAG'])
+            q = to_int(r['QTY_POS'])
+            sku_bins_map.setdefault(s, []).append({'BIN': b, 'AREA': a, 'QTY': q})
+            if a in ('LOG', 'OFF', 'ONL_REG', 'ONL_HUB'):
+                if s not in sku_area_bins_detail:
+                    sku_area_bins_detail[s] = {'LOG': {}, 'OFF': {}, 'ONL_REG': {}, 'ONL_HUB': {}}
+                sku_area_bins_detail[s][a][b] = sku_area_bins_detail[s][a].get(b, 0) + q
+
+        snap_skus = {}
+        sku_targets_info = {}
+
+        for _, r_sku in sku_grouped.iterrows():
+            sku = str(r_sku['SKU'])
+            q_log = to_int(r_sku['QTY_LOG'])
+            q_off = to_int(r_sku['QTY_OFF'])
+            q_onl_reg = to_int(r_sku['QTY_ONL_REG'])
+            q_onl_hub = to_int(r_sku['QTY_ONL_HUB'])
+            q_onl = to_int(r_sku['QTY_ONL'])
+            tot_stk = to_int(r_sku['TOTAL_STOK'])
+
+            sls = sales_agg.get(sku) or sales_norm_map.get(normalize_sku_key(sku)) or {'SALES_OFF': 0, 'SALES_ONL': 0, 'TOTAL_SALES': 0}
+            s_off = to_int(sls['SALES_OFF'])
+            s_onl = to_int(sls['SALES_ONL'])
+            s_tot = to_int(sls['TOTAL_SALES'])
+
+            turnover_rate = (s_tot / tot_stk) if tot_stk > 0 else 0.0
+            r_on = (s_onl / s_tot) if s_tot > 0 else 0.0
+            r_off = (s_off / s_tot) if s_tot > 0 else 0.0
+
+            if s_tot == 0:
+                pct_log, pct_off, pct_on = 0.80, 0.10, 0.10
+                klasifikasi = "NO SALES (80% LOG | 10% OFF | 10% ONL)"
+            elif s_tot <= 2 or turnover_rate < 0.40:
+                if r_off > 0.70:
+                    pct_log, pct_off, pct_on = 0.65, 0.25, 0.10
+                    klasifikasi = "SLOW MOVING - KEBUTUHAN OFFLINE (65% LOG | 25% OFF | 10% ONL)"
+                elif r_on > 0.70:
+                    pct_log, pct_off, pct_on = 0.65, 0.10, 0.25
+                    klasifikasi = "SLOW MOVING - KEBUTUHAN ONLINE (65% LOG | 10% OFF | 25% ONL)"
+                else:
+                    pct_log, pct_off, pct_on = 0.60, 0.20, 0.20
+                    klasifikasi = "SLOW MOVING - BALANCED (60% LOG | 20% OFF | 20% ONL)"
+            elif turnover_rate < 0.75:
+                if r_off > 0.70:
+                    pct_log, pct_off, pct_on = 0.35, 0.50, 0.15
+                    klasifikasi = "MEDIUM - DOMINAN OFFLINE (35% LOG | 50% OFF | 15% ONL)"
+                elif r_on > 0.70:
+                    pct_log, pct_off, pct_on = 0.35, 0.15, 0.50
+                    klasifikasi = "MEDIUM - DOMINAN ONLINE (35% LOG | 15% OFF | 50% ONL)"
+                else:
+                    pct_log, pct_off, pct_on = 0.30, 0.35, 0.35
+                    klasifikasi = "MEDIUM - BALANCED (30% LOG | 35% OFF | 35% ONL)"
+            else:
+                if r_off > 0.70:
+                    pct_log, pct_off, pct_on = 0.15, 0.70, 0.15
+                    klasifikasi = "FAST MOVING - DOMINAN OFFLINE (15% LOG | 70% OFF | 15% ONL)"
+                elif r_on > 0.70:
+                    pct_log, pct_off, pct_on = 0.15, 0.15, 0.70
+                    klasifikasi = "FAST MOVING - DOMINAN ONLINE (15% LOG | 15% OFF | 70% ONL)"
+                else:
+                    pct_log, pct_off, pct_on = 0.20, 0.40, 0.40
+                    klasifikasi = "FAST MOVING - BALANCED (20% LOG | 40% OFF | 40% ONL)"
+
+            if tot_stk == 1:
+                if s_off > s_onl:
+                    tgt_log, tgt_off, tgt_onl = 0, 1, 0
+                elif s_onl > s_off:
+                    tgt_log, tgt_off, tgt_onl = 0, 0, 1
+                else:
+                    tgt_log, tgt_off, tgt_onl = 1, 0, 0
+            elif tot_stk > 1:
+                raw_log, raw_off, raw_on = tot_stk * pct_log, tot_stk * pct_off, tot_stk * pct_on
+                flr_log, flr_off, flr_on = int(raw_log), int(raw_off), int(raw_on)
+                rem = tot_stk - (flr_log + flr_off + flr_on)
+                candidates = [
+                    (raw_log - flr_log, 5, 'LOG'),
+                    (raw_off - flr_off, 10 + (1 if s_off >= s_onl else 0), 'OFF'),
+                    (raw_on - flr_on, 10 + (1 if s_onl > s_off else 0), 'ONL')
+                ]
+                candidates.sort(key=lambda x: (x[0], x[1]), reverse=True)
+                for i in range(rem):
+                    cat = candidates[i][2]
+                    if cat == 'OFF': flr_off += 1
+                    elif cat == 'ONL': flr_on += 1
+                    elif cat == 'LOG': flr_log += 1
+                tgt_log, tgt_off, tgt_onl = flr_log, flr_off, flr_on
+            else:
+                tgt_log, tgt_off, tgt_onl = 0, 0, 0
+
+            sub_kat = sku_meta_sub.get(sku, "-")
+            nm_brg = sku_meta_name.get(sku, "-")
+            b_det = sku_area_bins_detail.get(sku, {'LOG': {}, 'OFF': {}, 'ONL_REG': {}, 'ONL_HUB': {}})
+
+            snap_skus[sku] = {
+                "n": nm_brg, "c": sub_kat,
+                "l": q_log, "f": q_off, "or": q_onl_reg, "oh": q_onl_hub, "o": q_onl, "t": tot_stk,
+                "sf": s_off, "so": s_onl,
+                "tl": tgt_log, "tf": tgt_off, "to": tgt_onl,
+                "bl": b_det['LOG'], "bf": b_det['OFF'], "bor": b_det['ONL_REG'], "boh": b_det['ONL_HUB']
+            }
+
+            sku_targets_info[sku] = {
+                "brand": sku_meta_brand.get(sku, "-"),
+                "name": nm_brg,
+                "size": sku_meta_size.get(sku, "-"),
+                "sub": sub_kat,
+                "q_log": q_log, "q_off": q_off, "q_onl_reg": q_onl_reg, "q_onl_hub": q_onl_hub, "q_onl": q_onl,
+                "tot_stk": tot_stk, "s_off": s_off, "s_onl": s_onl,
+                "klasifikasi": klasifikasi,
+                "tgt_log": tgt_log, "tgt_off": tgt_off, "tgt_onl": tgt_onl
+            }
+
+        return snap_skus, sku_targets_info, sku_bins_map
+
+    def _compute_balancing_stock(self, df_stk_raw, df_sls_raw, df_stk_prev=None, source_label="", sync_ts="", prev_ts="STOCK SURABAYA PREV"):
         try:
-            with open(cache_file, "w", encoding="utf-8") as fp:
-                json.dump({"latest": new_latest, "prev": new_prev}, fp)
-        except Exception as e:
-            print("Write local snapshot error (non-fatal):", e)
-
-        if latest_saved is None or (new_prev is not None and new_latest is curr_snapshot):
-            try:
-                # 2. WRITE: Simpan ke Supabase 2 (get_supabase_cache)
-                client = get_supabase_cache()
-                if client:
-                    def save_snap_db(snap_id: str, snap_obj: dict):
-                        if not snap_obj:
-                            return
-                        try:
-                            client.table("balancing_stock_cache").delete().eq("id", snap_id).execute()
-                        except Exception:
-                            pass
-                        try:
-                            client.table("balancing_stock_cache").insert({
-                                "id": snap_id,
-                                "stock_data": snap_obj,
-                                "updated_at": datetime.now(WIB).isoformat()
-                            }).execute()
-                        except Exception:
-                            client.table("balancing_stock_cache").insert({
-                                "id": snap_id,
-                                "data": snap_obj,
-                                "updated_at": datetime.now(WIB).isoformat()
-                            }).execute()
-
-                    save_snap_db("SURABAYA_BALANCING_LATEST_SNAP", new_latest)
-                    if new_prev is not None:
-                        save_snap_db("SURABAYA_BALANCING_PREV_SNAP", new_prev)
-            except Exception as e:
-                print("Write snapshot Supabase (non-fatal):", e)
-
-        self._curr_bs_snapshot = new_latest
-        self._prev_bs_snapshot = new_prev
-        return new_prev
-
-    def _compute_balancing_stock(self, df_stk_raw, df_sls_raw, source_label="", sync_ts=""):
-        try:
-            import re
-            import numpy as np
-            import pandas as pd
-
             def to_int(v):
                 try:
                     if pd.isna(v) or v is None:
@@ -5502,56 +5614,12 @@ class AppState:
                 s_lstrip = s.lstrip('0')
                 return s_lstrip if s_lstrip != "" else "0"
 
-            def get_col(df, fixed_idx, exact_names, fallback_kws, default_val=""):
-                col_map = {str(c).strip().upper(): c for c in df.columns}
-                for name in exact_names:
-                    if name.upper() in col_map:
-                        return df[col_map[name.upper()]]
-                for kw in fallback_kws:
-                    for c_up, orig_col in col_map.items():
-                        if kw.upper() in c_up:
-                            return df[orig_col]
-                if df.shape[1] > fixed_idx:
-                    return df.iloc[:, fixed_idx]
-                return pd.Series(default_val, index=df.index)
-
             if df_stk_raw.empty:
                 return False, "Data stok kosong!"
 
-            bin_raw = get_col(df_stk_raw, 1, ['BIN', 'BIN_CODE', 'LOKASI', 'LOKASI RAK'], ['BIN', 'LOKASI', 'RAK'], "")
-            sku_raw = get_col(df_stk_raw, 2, ['SKU', 'BARCODE_SKU', 'BARCODE', 'PS_BARCODE'], ['SKU', 'BARCODE', 'ITEM CODE'], "")
-            brand_raw = get_col(df_stk_raw, 3, ['BRAND', 'MERK'], ['BRAND', 'MERK'], "-")
-            desc_raw = get_col(df_stk_raw, 4, ['ITEM NAME', 'ITEM_NAME', 'ARTIKEL'], ['ITEM NAME', 'ARTIKEL', 'DESCRIPTION', 'NAMA'], "-")
-            size_raw = get_col(df_stk_raw, 5, ['VARIANT', 'SIZE', 'UKURAN'], ['VARIANT', 'VARIAN', 'SIZE', 'UKURAN'], "-")
-            sub_raw = get_col(df_stk_raw, 6, ['SUB KATEGORI', 'SUB_KATEGORI', 'SUB CATEGORY'], ['SUB KATEGORI', 'KATEGORI', 'CATEGORY'], "UNKNOWN")
-            qty_raw = get_col(df_stk_raw, 9, ['QTY SYSTEM', 'QTY_SYSTEM', 'QTY SYS', 'QTY EXPORT', 'STOK'], ['QTY SYSTEM', 'QTY SYS', 'STOK', 'QUANTITY', 'QTY'], 0)
-
-            src_area_raw = df_stk_raw['_SOURCE_AREA'] if '_SOURCE_AREA' in df_stk_raw.columns else pd.Series('SURABAYA', index=df_stk_raw.index)
-
-            bin_series = bin_raw.fillna('').astype(str).str.strip().str.upper()
-            sku_series = sku_raw.apply(clean_sku_str)
-            qty_series = pd.to_numeric(qty_raw, errors='coerce').fillna(0)
-            src_series = src_area_raw.fillna('SURABAYA').astype(str).str.strip().str.upper()
-
-            excl_pattern = "DEFECT|REJECT|KARANTINA|PERBAIKAN|EVENT|LIVE|PUTAWAY|RESELLER|MARKOM|GARAGE|TOKO"
-            mask_valid = ~bin_series.str.contains(excl_pattern, na=False) & (sku_series != "") & (sku_series != "NAN")
-
-            df_stk = pd.DataFrame({
-                'BIN': bin_series[mask_valid].values,
-                'SKU': sku_series[mask_valid].values,
-                'BRAND': brand_raw[mask_valid].fillna('-').astype(str).str.strip().str.upper().values,
-                'ITEM_NAME': desc_raw[mask_valid].fillna('-').astype(str).str.strip().values,
-                'SIZE': size_raw[mask_valid].fillna('-').astype(str).str.strip().str.upper().values,
-                'SUB_KATEGORI': sub_raw[mask_valid].fillna('UNKNOWN').astype(str).str.strip().str.upper().values,
-                'QTY': qty_series[mask_valid].values,
-                'SOURCE_AREA': src_series[mask_valid].values
-            })
-
-            # ------------------------------------------------------------------
-            # 2. BACA DATA SALES (balancing_sales_cache)
-            # ------------------------------------------------------------------
+            # 1. Baca Data Sales dari tab SALES SURABAYA
             sales_agg = {}
-            if not df_sls_raw.empty:
+            if df_sls_raw is not None and not df_sls_raw.empty:
                 sls_cols = [str(c).strip().upper() for c in df_sls_raw.columns]
                 if any('ONLINE' in c for c in sls_cols) or any('OFFLINE' in c for c in sls_cols):
                     col_sku_s = next((c for c in df_sls_raw.columns if str(c).strip().upper() in ['SKU', 'BARCODE']), df_sls_raw.columns[0])
@@ -5567,30 +5635,6 @@ class AppState:
                         s_onl = to_int(r_sls[col_onl_s]) if col_onl_s and col_onl_s in r_sls else 0
                         s_tot = to_int(r_sls[col_tot_s]) if col_tot_s and col_tot_s in r_sls else (s_off + s_onl)
                         sales_agg[s_code] = {'SALES_OFF': s_off, 'SALES_ONL': s_onl, 'TOTAL_SALES': s_tot}
-                else:
-                    col_inv = next((c for c in df_sls_raw.columns if any(k in str(c).strip().upper() for k in ['INV', 'INVOICE'])), df_sls_raw.columns[0])
-                    col_sku = next((c for c in df_sls_raw.columns if any(k in str(c).strip().upper() for k in ['SKU', 'BARCODE'])), df_sls_raw.columns[1])
-                    col_qty = next((c for c in df_sls_raw.columns if any(k in str(c).strip().upper() for k in ['QTY', 'JUMLAH'])), df_sls_raw.columns[-1])
-                    col_stat = next((c for c in df_sls_raw.columns if 'STATUS' in str(c).strip().upper()), None)
-
-                    for _, r_sls in df_sls_raw.iterrows():
-                        s_code = clean_sku_str(r_sls[col_sku])
-                        if not s_code:
-                            continue
-                        q_val = to_int(r_sls[col_qty])
-                        if q_val <= 0:
-                            continue
-                        inv_str = str(r_sls[col_inv]).strip().upper()
-                        stat_str = str(r_sls[col_stat]).strip().upper() if col_stat else ""
-                        is_onl = ('ONLINE' in stat_str) or ('INV' not in inv_str)
-
-                        if s_code not in sales_agg:
-                            sales_agg[s_code] = {'SALES_OFF': 0, 'SALES_ONL': 0, 'TOTAL_SALES': 0}
-                        if is_onl:
-                            sales_agg[s_code]['SALES_ONL'] += q_val
-                        else:
-                            sales_agg[s_code]['SALES_OFF'] += q_val
-                        sales_agg[s_code]['TOTAL_SALES'] += q_val
 
             sales_norm_map = {}
             for s_code, data in sales_agg.items():
@@ -5601,214 +5645,39 @@ class AppState:
                 sales_norm_map[s_norm]['SALES_ONL'] += data['SALES_ONL']
                 sales_norm_map[s_norm]['TOTAL_SALES'] += data['TOTAL_SALES']
 
-            # ------------------------------------------------------------------
-            # 3. KLASIFIKASI AREA BIN (ONLINE DIPISAH: ONL_REG vs ONL_HUB)
-            # ------------------------------------------------------------------
-            df_stk['QTY_POS'] = df_stk['QTY'].clip(lower=0)
-            bin_upper = df_stk['BIN'].str.upper()
-            is_from_onl_hub = (df_stk['SOURCE_AREA'] == 'ONLINE_HUB')
-
-            excl_hard_pattern = r"DEFECT|REJECT|MARKOM|RESELLER|TOKO|PERBAIKAN|GARAGE|KARANTINA|EVENT|LIVE|PUTAWAY"
-            is_hard_excl = bin_upper.str.contains(excl_hard_pattern, na=False, regex=True)
-            is_inb_mask = bin_upper.str.contains(r"INB|INBOUND", na=False, regex=True) & (~is_hard_excl)
-
-            # Online Reguler: BIN mengandung 'ONL' dari gudang Surabaya Reguler
-            df_stk['IS_ONL_REG'] = (~is_hard_excl) & (~is_inb_mask) & (~is_from_onl_hub) & bin_upper.str.contains('ONL', na=False)
-            # Hub Online: Seluruh stok operasional dari cabang ONLINE HUB SURABAYA
-            df_stk['IS_ONL_HUB'] = (~is_hard_excl) & (~is_inb_mask) & is_from_onl_hub
-            df_stk['IS_ONL']     = df_stk['IS_ONL_REG'] | df_stk['IS_ONL_HUB']
-
-            # Offline & Logistik (termasuk RSN)
-            df_stk['IS_OFF'] = (~is_hard_excl) & (~is_inb_mask) & (~df_stk['IS_ONL']) & bin_upper.str.contains('OFF', na=False)
-            df_stk['IS_LOG'] = (~is_hard_excl) & (~is_inb_mask) & (~df_stk['IS_ONL']) & (~df_stk['IS_OFF'])
-
-            df_stk['AREA_TAG'] = np.where(
-                is_inb_mask, 'INB',
-                np.where(df_stk['IS_ONL_HUB'], 'ONL_HUB',
-                         np.where(df_stk['IS_ONL_REG'], 'ONL_REG',
-                                  np.where(df_stk['IS_OFF'], 'OFF',
-                                           np.where(df_stk['IS_LOG'], 'LOG', 'EXCL'))))
+            # 2. Hitung Snapshot NEW (STOCK SURABAYA)
+            snap_skus, sku_targets_info, sku_bins_map = self._build_bs_snapshot_skus(
+                df_stk_raw, sales_agg, sales_norm_map
             )
-
-            df_stk['QTY_LOG']     = np.where(df_stk['IS_LOG'], df_stk['QTY_POS'], 0)
-            df_stk['QTY_OFF']     = np.where(df_stk['IS_OFF'], df_stk['QTY_POS'], 0)
-            df_stk['QTY_ONL_REG'] = np.where(df_stk['IS_ONL_REG'], df_stk['QTY_POS'], 0)
-            df_stk['QTY_ONL_HUB'] = np.where(df_stk['IS_ONL_HUB'], df_stk['QTY_POS'], 0)
-            df_stk['QTY_ONL']     = np.where(df_stk['IS_ONL'], df_stk['QTY_POS'], 0)
-
-            sku_meta_brand = df_stk.drop_duplicates('SKU').set_index('SKU')['BRAND'].to_dict()
-            sku_meta_name  = df_stk.drop_duplicates('SKU').set_index('SKU')['ITEM_NAME'].to_dict()
-            sku_meta_size  = df_stk.drop_duplicates('SKU').set_index('SKU')['SIZE'].to_dict()
-            sku_meta_sub   = df_stk.drop_duplicates('SKU').set_index('SKU')['SUB_KATEGORI'].to_dict()
-
-            sku_grouped = df_stk.groupby('SKU', as_index=False).agg(
-                QTY_LOG=('QTY_LOG', 'sum'),
-                QTY_OFF=('QTY_OFF', 'sum'),
-                QTY_ONL_REG=('QTY_ONL_REG', 'sum'),
-                QTY_ONL_HUB=('QTY_ONL_HUB', 'sum'),
-                QTY_ONL=('QTY_ONL', 'sum'),
-                TOTAL_STOK=('QTY_POS', 'sum')
-            )
-
-            bin_sku_grouped = df_stk[df_stk['QTY_POS'] > 0].groupby(['SKU', 'BIN', 'AREA_TAG'], as_index=False)['QTY_POS'].sum()
-            sku_bins_map = {}
-            sku_area_bins_detail = {}
-            for _, r in bin_sku_grouped.iterrows():
-                s = r['SKU']
-                b = str(r['BIN'])
-                a = str(r['AREA_TAG'])
-                q = to_int(r['QTY_POS'])
-                if s not in sku_bins_map:
-                    sku_bins_map[s] = []
-                sku_bins_map[s].append({'BIN': b, 'AREA': a, 'QTY': q})
-
-                if a in ('LOG', 'OFF', 'ONL_REG', 'ONL_HUB'):
-                    if s not in sku_area_bins_detail:
-                        sku_area_bins_detail[s] = {'LOG': {}, 'OFF': {}, 'ONL_REG': {}, 'ONL_HUB': {}}
-                    sku_area_bins_detail[s][a][b] = sku_area_bins_detail[s][a].get(b, 0) + q
 
             tab1_rows = []
             tab2_rows = []
-            snap_skus = {}
 
-            for _, r_sku in sku_grouped.iterrows():
-                sku = str(r_sku['SKU'])
-                q_log = to_int(r_sku['QTY_LOG'])
-                q_off = to_int(r_sku['QTY_OFF'])
-                q_onl_reg = to_int(r_sku['QTY_ONL_REG'])
-                q_onl_hub = to_int(r_sku['QTY_ONL_HUB'])
-                q_onl = to_int(r_sku['QTY_ONL'])
-                tot_stk = to_int(r_sku['TOTAL_STOK'])
-
-                sls = sales_agg.get(sku) or sales_norm_map.get(normalize_sku_key(sku)) or {'SALES_OFF': 0, 'SALES_ONL': 0, 'TOTAL_SALES': 0}
-                s_off = to_int(sls['SALES_OFF'])
-                s_onl = to_int(sls['SALES_ONL'])
-                s_tot = to_int(sls['TOTAL_SALES'])
-
-                turnover_rate = (s_tot / tot_stk) if tot_stk > 0 else 0.0
-                r_on = (s_onl / s_tot) if s_tot > 0 else 0.0
-                r_off = (s_off / s_tot) if s_tot > 0 else 0.0
-
-                if s_tot == 0:
-                    pct_log, pct_off, pct_on = 0.80, 0.10, 0.10
-                    klasifikasi = "NO SALES (80% LOG | 10% OFF | 10% ONL)"
-                elif s_tot <= 2 or turnover_rate < 0.40:
-                    if r_off > 0.70:
-                        pct_log, pct_off, pct_on = 0.65, 0.25, 0.10
-                        klasifikasi = "SLOW MOVING - KEBUTUHAN OFFLINE (65% LOG | 25% OFF | 10% ONL)"
-                    elif r_on > 0.70:
-                        pct_log, pct_off, pct_on = 0.65, 0.10, 0.25
-                        klasifikasi = "SLOW MOVING - KEBUTUHAN ONLINE (65% LOG | 10% OFF | 25% ONL)"
-                    else:
-                        pct_log, pct_off, pct_on = 0.60, 0.20, 0.20
-                        klasifikasi = "SLOW MOVING - BALANCED (60% LOG | 20% OFF | 20% ONL)"
-                elif turnover_rate < 0.75:
-                    if r_off > 0.70:
-                        pct_log, pct_off, pct_on = 0.35, 0.50, 0.15
-                        klasifikasi = "MEDIUM - DOMINAN OFFLINE (35% LOG | 50% OFF | 15% ONL)"
-                    elif r_on > 0.70:
-                        pct_log, pct_off, pct_on = 0.35, 0.15, 0.50
-                        klasifikasi = "MEDIUM - DOMINAN ONLINE (35% LOG | 15% OFF | 50% ONL)"
-                    else:
-                        pct_log, pct_off, pct_on = 0.30, 0.35, 0.35
-                        klasifikasi = "MEDIUM - BALANCED (30% LOG | 35% OFF | 35% ONL)"
-                else:
-                    if r_off > 0.70:
-                        pct_log, pct_off, pct_on = 0.15, 0.70, 0.15
-                        klasifikasi = "FAST MOVING - DOMINAN OFFLINE (15% LOG | 70% OFF | 15% ONL)"
-                    elif r_on > 0.70:
-                        pct_log, pct_off, pct_on = 0.15, 0.15, 0.70
-                        klasifikasi = "FAST MOVING - DOMINAN ONLINE (15% LOG | 15% OFF | 70% ONL)"
-                    else:
-                        pct_log, pct_off, pct_on = 0.20, 0.40, 0.40
-                        klasifikasi = "FAST MOVING - BALANCED (20% LOG | 40% OFF | 40% ONL)"
-
-                if tot_stk == 1:
-                    if s_off > s_onl:
-                        tgt_log, tgt_off, tgt_onl = 0, 1, 0
-                    elif s_onl > s_off:
-                        tgt_log, tgt_off, tgt_onl = 0, 0, 1
-                    else:
-                        tgt_log, tgt_off, tgt_onl = 1, 0, 0
-                elif tot_stk > 1:
-                    raw_log, raw_off, raw_on = tot_stk * pct_log, tot_stk * pct_off, tot_stk * pct_on
-                    flr_log, flr_off, flr_on = int(raw_log), int(raw_off), int(raw_on)
-                    rem = tot_stk - (flr_log + flr_off + flr_on)
-
-                    candidates = [
-                        (raw_log - flr_log, 5, 'LOG'),
-                        (raw_off - flr_off, 10 + (1 if s_off >= s_onl else 0), 'OFF'),
-                        (raw_on - flr_on, 10 + (1 if s_onl > s_off else 0), 'ONL')
-                    ]
-                    candidates.sort(key=lambda x: (x[0], x[1]), reverse=True)
-
-                    for i in range(rem):
-                        cat = candidates[i][2]
-                        if cat == 'OFF':
-                            flr_off += 1
-                        elif cat == 'ONL':
-                            flr_on += 1
-                        elif cat == 'LOG':
-                            flr_log += 1
-
-                    tgt_log, tgt_off, tgt_onl = flr_log, flr_off, flr_on
-                else:
-                    tgt_log, tgt_off, tgt_onl = 0, 0, 0
-
-                need_log = max(0, tgt_log - q_log)
-                need_off = max(0, tgt_off - q_off)
-                need_onl = max(0, tgt_onl - q_onl)
+            for sku, info in sku_targets_info.items():
+                need_log = max(0, info["tgt_log"] - info["q_log"])
+                need_off = max(0, info["tgt_off"] - info["q_off"])
+                need_onl = max(0, info["tgt_onl"] - info["q_onl"])
                 status_refill = "PERLU REFILL" if (need_log > 0 or need_off > 0 or need_onl > 0) else "SEIMBANG / OK"
-
-                sub_kat = sku_meta_sub.get(sku, "-")
-                nm_brg = sku_meta_name.get(sku, "-")
 
                 tab1_rows.append({
                     "SKU": sku,
-                    "NAMA BARANG": nm_brg,
-                    "SUB KATEGORI": sub_kat,
-                    "QTY LOG": q_log,
-                    "QTY OFF": q_off,
-                    "QTY ONL REG": q_onl_reg,
-                    "QTY HUB ONL": q_onl_hub,
-                    "QTY ONL TOTAL": q_onl,
-                    "TOTAL STOK": tot_stk,
-                    "SALES OFFLINE": s_off,
-                    "SALES ONLINE": s_onl,
-                    "KLASIFIKASI": klasifikasi,
-                    "TARGET LOG": tgt_log,
-                    "TARGET OFF": tgt_off,
-                    "TARGET ONL": tgt_onl,
+                    "NAMA BARANG": info["name"],
+                    "SUB KATEGORI": info["sub"],
+                    "QTY LOG": info["q_log"],
+                    "QTY OFF": info["q_off"],
+                    "QTY ONL REG": info["q_onl_reg"],
+                    "QTY HUB ONL": info["q_onl_hub"],
+                    "QTY ONL TOTAL": info["q_onl"],
+                    "TOTAL STOK": info["tot_stk"],
+                    "SALES OFFLINE": info["s_off"],
+                    "SALES ONLINE": info["s_onl"],
+                    "KLASIFIKASI": info["klasifikasi"],
+                    "TARGET LOG": info["tgt_log"],
+                    "TARGET OFF": info["tgt_off"],
+                    "TARGET ONL": info["tgt_onl"],
                     "STATUS": status_refill
                 })
 
-                b_det = sku_area_bins_detail.get(sku, {'LOG': {}, 'OFF': {}, 'ONL_REG': {}, 'ONL_HUB': {}})
-                snap_skus[sku] = {
-                    "n": nm_brg,
-                    "c": sub_kat,
-                    "l": q_log,
-                    "f": q_off,
-                    "or": q_onl_reg,
-                    "oh": q_onl_hub,
-                    "o": q_onl,
-                    "t": tot_stk,
-                    "sf": s_off,
-                    "so": s_onl,
-                    "tl": tgt_log,
-                    "tf": tgt_off,
-                    "to": tgt_onl,
-                    "bl": b_det['LOG'],
-                    "bf": b_det['OFF'],
-                    "bor": b_det['ONL_REG'],
-                    "boh": b_det['ONL_HUB']
-                }
-
-                # --------------------------------------------------------------
-                # 4. TAB 2: PROGRESSIVE REFILL PER BIN (ATURAN KETAT)
-                #    - LOG : HANYA dari BIN INB / INBOUND
-                #    - OFF : HANYA dari BIN AREA LOG (RSN, LOG-KL, LOG-RAK, dll.)
-                #    - ONL : HANYA dari BIN AREA LOG (RSN, LOG-KL, LOG-RAK, dll.)
-                # --------------------------------------------------------------
                 rem_log = need_log if need_log > 0 else "NO REFILL"
                 rem_off = need_off if need_off > 0 else "NO REFILL"
                 rem_onl = need_onl if need_onl > 0 else "NO REFILL"
@@ -5823,7 +5692,6 @@ class AppState:
 
                         if not any(isinstance(v, (int, float)) and v > 0 for v in [rem_log, rem_off, rem_onl]):
                             break
-
                         if b_area == 'EXCL' or avail_qty <= 0:
                             continue
 
@@ -5857,9 +5725,9 @@ class AppState:
                             tab2_rows.append({
                                 "BIN": b_name,
                                 "SKU": sku,
-                                "BRAND": sku_meta_brand.get(sku, "-"),
-                                "ITEM NAME": nm_brg,
-                                "SIZE": sku_meta_size.get(sku, "-"),
+                                "BRAND": info["brand"],
+                                "ITEM NAME": info["name"],
+                                "SIZE": info["size"],
                                 "QTY LOG": alloc_log,
                                 "QTY OFF": alloc_off,
                                 "QTY ONL": alloc_onl
@@ -5867,8 +5735,8 @@ class AppState:
                 elif rem_log == "NO REFILL" and rem_off == "NO REFILL" and rem_onl == "NO REFILL":
                     default_bin = bins_available[0]['BIN'] if bins_available else "BIN RAK"
                     tab2_rows.append({
-                        "BIN": default_bin, "SKU": sku, "BRAND": sku_meta_brand.get(sku, "-"),
-                        "ITEM NAME": nm_brg, "SIZE": sku_meta_size.get(sku, "-"),
+                        "BIN": default_bin, "SKU": sku, "BRAND": info["brand"],
+                        "ITEM NAME": info["name"], "SIZE": info["size"],
                         "QTY LOG": "NO REFILL", "QTY OFF": "NO REFILL", "QTY ONL": "NO REFILL"
                     })
 
@@ -5881,15 +5749,25 @@ class AppState:
             self._raw_df_bs_alloc_base = df_tab1.copy()
             self._raw_df_bs_refill_base = df_tab2.copy()
 
+            # 3. Set Snapshot NEW & PREV langsung dari STOCK SURABAYA PREV (tanpa Supabase!)
             curr_snapshot = {
                 "ts": sync_ts or datetime.now(WIB).strftime("%Y-%m-%d %H:%M:%S"),
                 "skus": snap_skus
             }
-            self._sync_bs_snapshots(curr_snapshot)
+            self._curr_bs_snapshot = curr_snapshot
+
+            if df_stk_prev is not None and not df_stk_prev.empty:
+                prev_snap_skus, _, _ = self._build_bs_snapshot_skus(df_stk_prev, sales_agg, sales_norm_map)
+                self._prev_bs_snapshot = {
+                    "ts": prev_ts or "STOCK SURABAYA PREV",
+                    "skus": prev_snap_skus
+                }
+            else:
+                self._prev_bs_snapshot = None
 
             self.apply_bs_category_filter([])
             self.bs_processed.set(True)
-            return True, f"Balancing Stock berhasil diproses dari {source_label}! ({len(sku_grouped):,} SKU unik dianalisis)"
+            return True, f"Balancing Stock berhasil diproses dari {source_label}! ({len(snap_skus):,} SKU unik dianalisis)"
         except Exception as e:
             import traceback
             traceback.print_exc()
@@ -6820,12 +6698,12 @@ class AppState:
         return pd.DataFrame(vals[1:], columns=vals[0])
 
     def load_stock_from_gsheet_for_percentage_display(self, branch_name=None, silent=False, force_refresh=True):
-        """Menarik data stok dari Google Spreadsheet: STOCK SURABAYA, STOCK SIDOARJO, STOCK SEMARANG."""
+        """Menarik data stok NEW & PREV cabang dari Google Spreadsheet."""
         try:
             BRANCH_TO_SHEET = {
-                "JEZ SURABAYA": "STOCK SURABAYA",
-                "JEZ SIDOARJO": "STOCK SIDOARJO",
-                "JEZ SEMARANG": "STOCK SEMARANG",
+                "JEZ SURABAYA": ("STOCK SURABAYA", "STOCK SURABAYA PREV", "SURABAYA"),
+                "JEZ SIDOARJO": ("STOCK SIDOARJO", "STOCK SIDOARJO PREV", "SIDOARJO"),
+                "JEZ SEMARANG": ("STOCK SEMARANG", "STOCK SEMARANG PREV", "SEMARANG"),
             }
 
             target_branch = branch_name if branch_name else self.pd_selected_branch()
@@ -6833,56 +6711,35 @@ class AppState:
                 target_branch = "JEZ SURABAYA"
 
             self.pd_selected_branch.set(target_branch)
-            tab_name = BRANCH_TO_SHEET[target_branch]
-            sheet_id = self.pd_spreadsheet_id
+            tab_name, prev_tab_name, log_code = BRANCH_TO_SHEET[target_branch]
 
-            df_raw = None
-
-            # 1. UTAMA: Download / pakai cache XLSX (< 5 menit) supaya ganti cabang instan & kolom campuran aman
-            xlsx_bytes = None
-            if (not force_refresh) and self._pd_gsheet_xlsx_bytes and (time.time() - self._pd_gsheet_last_fetch < 300):
-                xlsx_bytes = self._pd_gsheet_xlsx_bytes
-            else:
-                try:
-                    xlsx_bytes = self._download_gsheet_xlsx(sheet_id)
-                    if xlsx_bytes:
-                        self._pd_gsheet_xlsx_bytes = xlsx_bytes
-                        self._pd_gsheet_last_fetch = time.time()
-                except Exception as e_xlsx:
-                    print(f"XLSX GSheet download error ({tab_name}):", e_xlsx)
-                    xlsx_bytes = None
-
-            if xlsx_bytes:
-                xl = pd.ExcelFile(io.BytesIO(xlsx_bytes), engine="openpyxl")
-                matched = next((s for s in xl.sheet_names if s.strip().upper() == tab_name.upper()), None)
-                if not matched:
-                    return False, f"Sheet '{tab_name}' tidak ditemukan! Sheet yang ada: {', '.join(xl.sheet_names)}"
-                df_raw = pd.read_excel(xl, sheet_name=matched, dtype=str)
-            else:
-                # 2. FALLBACK: Pakai gspread Service Account jika akses sheet Restricted
-                try:
-                    df_raw = self._fetch_gsheet_tab_gspread_fallback(sheet_id, tab_name)
-                except Exception as e_gs:
-                    print(f"gspread fallback error ({tab_name}):", e_gs)
-                    df_raw = None
-
-                if df_raw is None:
-                    return False, (
-                        f"Gagal mengakses tab '{tab_name}' di Google Spreadsheet! "
-                        "Pastikan Share Spreadsheet sudah dibuka menjadi 'Anyone with the link (Viewer)' "
-                        "atau sudah dibagikan ke email Service Account."
-                    )
+            xl = self._get_gsheet_workbook_xlsx(force_refresh=force_refresh)
+            df_raw = self._read_gsheet_tab_df(xl, tab_name)
 
             if df_raw.empty or df_raw.shape[1] < 10:
+                if xl is None:
+                    return False, (
+                        f"Gagal mengakses tab '{tab_name}' di Google Spreadsheet! "
+                        "Pastikan Share Spreadsheet sudah dibuka menjadi 'Anyone with the link (Viewer)'."
+                    )
                 return False, f"Data pada tab '{tab_name}' kosong atau kolom kurang dari 10 (A-J)."
 
-            wib_str = datetime.now(WIB).strftime("%d-%m-%Y %H:%M:%S") + " WIB"
+            # Baca tab PREV jika tersedia
+            df_prev_raw = self._read_gsheet_tab_df(xl, prev_tab_name)
+            df_prev_std = pd.DataFrame()
+            if not df_prev_raw.empty and df_prev_raw.shape[1] >= 10:
+                df_prev_std = self._standardize_to_manual_excel_format(df_prev_raw)
+
+            log_ts = self._get_snapshot_log_time(xl, log_code)
+            wib_str = (log_ts + " WIB") if log_ts else (datetime.now(WIB).strftime("%d-%m-%Y %H:%M:%S") + " WIB")
             self.pd_last_sync_time.set(wib_str)
             self.pd_data_source.set(f"Google Sheet ({tab_name})")
+            self.pd_prev_sheet_name.set(prev_tab_name if not df_prev_std.empty else "Belum ada PREV")
 
             df_standardized = self._standardize_to_manual_excel_format(df_raw)
             return self._process_dataframe_percentage_display(
                 df_standardized,
+                df_prev_std=df_prev_std,
                 source_label=f"{target_branch} ({tab_name})"
             )
         except Exception as e:
@@ -6890,243 +6747,297 @@ class AppState:
             traceback.print_exc()
             return False, f"Gagal memuat data Spreadsheet: {str(e)}"
 
-    def load_stock_from_supabase_for_percentage_display(self, branch_name=None, silent=False):
-        """Alias kompatibilitas -> diarahkan ke Google Spreadsheet."""
-        return self.load_stock_from_gsheet_for_percentage_display(
-            branch_name=branch_name, silent=silent, force_refresh=True
+    def _analyze_pd_dataframe(self, df: pd.DataFrame) -> dict:
+        """Kalkulasi inti Percentage Display & Refill Lower Body (dipakai untuk NEW & PREV)."""
+        df_clean = df.copy()
+
+        col_b = df_clean.columns[1]   # BIN
+        col_s = df_clean.columns[2]   # SKU
+        col_d = df_clean.columns[3]   # BRAND
+        col_e = df_clean.columns[4]   # ITEM NAME
+        col_f = df_clean.columns[5]   # VARIANT
+        col_g = df_clean.columns[6]   # SUB KATEGORI
+        col_j = df_clean.columns[9]   # QTY SYSTEM
+
+        df_clean['BIN_CLEAN']   = df_clean[col_b].fillna('').astype(str).str.strip().str.upper()
+        df_clean['SKU_CLEAN']   = df_clean[col_s].fillna('').astype(str).str.strip().str.upper().str.replace(r'\.0$', '', regex=True)
+        df_clean['BRAND_CLEAN'] = df_clean[col_d].fillna('UNKNOWN').astype(str).str.strip().str.upper()
+        df_clean['DESC_CLEAN']  = df_clean[col_e].fillna('-').astype(str).str.strip()
+        df_clean['SIZE_CLEAN']  = df_clean[col_f].fillna('-').astype(str).str.strip().str.upper()
+        df_clean['CAT_CLEAN']   = df_clean[col_g].fillna('').astype(str).str.strip().str.upper()
+        qty_str = df_clean[col_j].fillna('0').astype(str).str.strip().str.replace(',', '', regex=False)
+        df_clean['QTY_NUM']     = pd.to_numeric(qty_str, errors='coerce').fillna(0).astype(int)
+
+        invalid_subs = ['', 'NAN', 'NONE', '-', 'UNKNOWN', 'UNKNOWN SC', 'UKNOWN SC']
+        df_clean = df_clean[~df_clean['CAT_CLEAN'].isin(invalid_subs) & (df_clean['CAT_CLEAN'] != '')].copy()
+
+        df_clean['ARTICLE'] = df_clean['DESC_CLEAN'].str.upper()
+        df_clean['ARTICLE'] = np.where(
+            df_clean['ARTICLE'].isin(['', '-', 'NONE', 'NAN']),
+            df_clean['SKU_CLEAN'],
+            df_clean['ARTICLE']
         )
 
-    def _process_dataframe_percentage_display(self, df, source_label=""):
+        is_toko_disp = df_clean['BIN_CLEAN'].str.contains('TOKO|DISPLAY', na=False)
+        excl_display_src = "EVENT|REJECT|DEFECT|KARANTINA|PERBAIKAN|RESELLER|GARAGE|LIVE|GIFT|STAGGING|STAGING"
+        is_valid_source = (~is_toko_disp) & (~df_clean['BIN_CLEAN'].str.contains(excl_display_src, na=False))
+
+        df_excluded_bins = df_clean[df_clean['BIN_CLEAN'].str.contains(excl_display_src, na=False) & (df_clean['QTY_NUM'] > 0)]
+        total_sku_excluded = df_excluded_bins['SKU_CLEAN'].nunique() if not df_excluded_bins.empty else 0
+
+        df_clean['QTY_GUDANG_SRC'] = np.where(is_valid_source, df_clean['QTY_NUM'], 0)
+        df_clean['QTY_TOKO_TGT']   = np.where(is_toko_disp, df_clean['QTY_NUM'], 0)
+
+        art_agg = df_clean.groupby('ARTICLE', as_index=False).agg(
+            GUDANG_QTY=('QTY_GUDANG_SRC', 'sum'),
+            TOKO_QTY=('QTY_TOKO_TGT', 'sum')
+        )
+
+        art_on_display_set = set(art_agg[art_agg['TOKO_QTY'] > 0]['ARTICLE'])
+        need_display_articles = set(art_agg[(art_agg['GUDANG_QTY'] > 0) & (art_agg['TOKO_QTY'] <= 0)]['ARTICLE'])
+
+        raw_source = df_clean[
+            (df_clean['ARTICLE'].isin(need_display_articles)) &
+            is_valid_source &
+            (df_clean['QTY_NUM'] > 0)
+        ].copy()
+
+        def get_bin_priority_tier(bin_name):
+            b = str(bin_name).upper()
+            if 'OFF' in b or 'RSN' in b: return 1
+            elif 'LOG' in b: return 2
+            elif 'ONL' in b: return 3
+            return 4
+
+        def get_area_label(bin_name):
+            prio = get_bin_priority_tier(bin_name)
+            if prio == 1: return "AREA OFFLINE"
+            elif prio == 2: return "AREA LOGISTIK"
+            elif prio == 3: return "AREA ONLINE"
+            return "AREA LAINNYA"
+
+        if not raw_source.empty:
+            raw_source['PRIO'] = raw_source['BIN_CLEAN'].apply(get_bin_priority_tier)
+            raw_source = raw_source.sort_values(by=['PRIO', 'QTY_NUM'], ascending=[True, False])
+
+            detail_disp = raw_source.drop_duplicates(subset=['ARTICLE']).copy()
+            detail_disp['ASAL_AREA'] = detail_disp['BIN_CLEAN'].apply(get_area_label)
+
+            toko_sku_map = df_clean[is_toko_disp].groupby('SKU_CLEAN')['QTY_NUM'].sum().to_dict()
+            detail_disp['QTY_TOKO_VAL'] = detail_disp['SKU_CLEAN'].map(toko_sku_map).fillna(0).astype(int)
+
+            df_detail_view = pd.DataFrame({
+                "Article": detail_disp['ARTICLE'],
+                "SKU": detail_disp['SKU_CLEAN'],
+                "Deskripsi Barang": detail_disp['DESC_CLEAN'],
+                "Size Display": detail_disp['SIZE_CLEAN'],
+                "Qty di Toko": detail_disp['QTY_TOKO_VAL'],
+                "Asal Area": detail_disp['ASAL_AREA'],
+                "Bin Lokasi": detail_disp['BIN_CLEAN'],
+                "Qty In Bin": detail_disp['QTY_NUM'].astype(int)
+            })
+        else:
+            df_detail_view = pd.DataFrame(columns=[
+                "Article", "SKU", "Deskripsi Barang", "Size Display",
+                "Qty di Toko", "Asal Area", "Bin Lokasi", "Qty In Bin"
+            ])
+
+        on_disp_cnt = len(art_on_display_set)
+        need_disp_cnt = len(df_detail_view)
+        tot_art_cnt = on_disp_cnt + need_disp_cnt
+        perc_disp = (on_disp_cnt / tot_art_cnt * 100) if tot_art_cnt > 0 else 0.0
+        perc_need = (need_disp_cnt / tot_art_cnt * 100) if tot_art_cnt > 0 else 0.0
+
+        # Tab 2: Refill Lower Body
+        df_lb = df_clean[df_clean['CAT_CLEAN'] == "LOWER BODY"].copy()
+        lb_toko_map = {}
+
+        if not df_lb.empty:
+            excl_gudang_refill = "DEFECT|REJECT|KARANTINA|PERBAIKAN|EVENT|RESELLER"
+            is_toko_bin = df_lb['BIN_CLEAN'].str.contains('TOKO', na=False)
+            is_gudang_bin = (~is_toko_bin) & (~df_lb['BIN_CLEAN'].str.contains(excl_gudang_refill, na=False))
+
+            toko_agg = df_lb[is_toko_bin].groupby('SKU_CLEAN', as_index=False)['QTY_NUM'].sum()
+            toko_agg.columns = ['SKU_CLEAN', 'QTY_TOKO']
+            lb_toko_map = dict(zip(toko_agg['SKU_CLEAN'], toko_agg['QTY_TOKO']))
+
+            gudang_valid = df_lb[is_gudang_bin & (df_lb['QTY_NUM'] > 0)].copy()
+            gudang_agg = gudang_valid.groupby('SKU_CLEAN', as_index=False)['QTY_NUM'].sum()
+            gudang_agg.columns = ['SKU_CLEAN', 'QTY_GUDANG']
+
+            sku_master = df_lb.drop_duplicates(subset=['SKU_CLEAN'])[[
+                'SKU_CLEAN', 'BRAND_CLEAN', 'DESC_CLEAN', 'SIZE_CLEAN', 'CAT_CLEAN'
+            ]].copy()
+            sku_master.columns = ['SKU', 'BRAND', 'ITEM NAME', 'VARIANT', 'SUB KATEGORI']
+
+            merged_refill = sku_master.merge(toko_agg, left_on='SKU', right_on='SKU_CLEAN', how='left') \
+                                      .merge(gudang_agg, left_on='SKU', right_on='SKU_CLEAN', how='left')
+
+            merged_refill['QTY_TOKO'] = merged_refill['QTY_TOKO'].fillna(0).astype(int)
+            merged_refill['QTY_GUDANG'] = merged_refill['QTY_GUDANG'].fillna(0).astype(int)
+
+            merged_refill = merged_refill[(merged_refill['QTY_TOKO'] < 10) & (merged_refill['QTY_GUDANG'] > 0)].copy()
+            merged_refill['IS_ZERO'] = merged_refill['QTY_TOKO'] == 0
+            merged_refill = merged_refill.sort_values(by=['IS_ZERO', 'QTY_GUDANG'], ascending=[False, False])
+
+            refill_rows = []
+            for _, r in merged_refill.iterrows():
+                sku = r['SKU']
+                qty_toko = int(r['QTY_TOKO'])
+                stok_gudang = int(r['QTY_GUDANG'])
+                rem_needed = min(10 - qty_toko, stok_gudang)
+
+                bins_for_sku = gudang_valid[gudang_valid['SKU_CLEAN'] == sku].groupby('BIN_CLEAN', as_index=False)['QTY_NUM'].sum()
+                if not bins_for_sku.empty:
+                    bins_for_sku['PRIO'] = bins_for_sku['BIN_CLEAN'].apply(get_bin_priority_tier)
+                    bins_for_sku = bins_for_sku.sort_values(by=['PRIO', 'QTY_NUM'], ascending=[True, False])
+
+                    for _, b_row in bins_for_sku.iterrows():
+                        if rem_needed <= 0:
+                            break
+                        b_name = b_row['BIN_CLEAN']
+                        b_qty = int(b_row['QTY_NUM'])
+                        if b_qty <= 0:
+                            continue
+                        take = min(rem_needed, b_qty)
+                        refill_rows.append({
+                            "BIN": b_name,
+                            "SKU": sku,
+                            "BRAND": r['BRAND'],
+                            "ITEM NAME": r['ITEM NAME'],
+                            "VARIANT": r['VARIANT'],
+                            "SUB KATEGORI": r['SUB KATEGORI'],
+                            "QTY TOKO": qty_toko,
+                            "QTY REFILL": take,
+                            "STOK GUDANG": stok_gudang
+                        })
+                        rem_needed -= take
+
+            df_rt_view = pd.DataFrame(refill_rows) if refill_rows else pd.DataFrame(columns=[
+                "BIN", "SKU", "BRAND", "ITEM NAME", "VARIANT",
+                "SUB KATEGORI", "QTY TOKO", "QTY REFILL", "STOK GUDANG"
+            ])
+        else:
+            df_rt_view = pd.DataFrame(columns=[
+                "BIN", "SKU", "BRAND", "ITEM NAME", "VARIANT",
+                "SUB KATEGORI", "QTY TOKO", "QTY REFILL", "STOK GUDANG"
+            ])
+
+        rt_sku_cnt = df_rt_view['SKU'].nunique() if not df_rt_view.empty else 0
+        rt_prio_cnt = df_rt_view[df_rt_view['QTY TOKO'] == 0]['SKU'].nunique() if not df_rt_view.empty else 0
+        rt_qty_cnt = int(df_rt_view['QTY REFILL'].sum()) if not df_rt_view.empty else 0
+
+        return {
+            "tot_art": tot_art_cnt,
+            "on_disp": on_disp_cnt,
+            "perc_disp": perc_disp,
+            "need_disp": need_disp_cnt,
+            "perc_need": perc_need,
+            "excl_sku": total_sku_excluded,
+            "on_disp_set": art_on_display_set,
+            "need_disp_set": need_display_articles,
+            "df_detail_view": df_detail_view,
+            "rt_total_sku": rt_sku_cnt,
+            "rt_priority_sku": rt_prio_cnt,
+            "rt_total_qty_refill": rt_qty_cnt,
+            "df_rt_view": df_rt_view,
+            "lb_toko_map": lb_toko_map
+        }
+
+    def _process_dataframe_percentage_display(self, df, df_prev_std=None, source_label=""):
         try:
             if df.empty or df.shape[1] < 10:
                 return False, "Format data stok tidak valid."
 
-            df_clean = df.copy()
+            curr = self._analyze_pd_dataframe(df)
 
-            col_b = df_clean.columns[1]   # Index 1 = Col B: BIN
-            col_s = df_clean.columns[2]   # Index 2 = Col C: SKU
-            col_d = df_clean.columns[3]   # Index 3 = Col D: BRAND
-            col_e = df_clean.columns[4]   # Index 4 = Col E: ITEM NAME
-            col_f = df_clean.columns[5]   # Index 5 = Col F: VARIANT
-            col_g = df_clean.columns[6]   # Index 6 = Col G: SUB KATEGORI
-            col_j = df_clean.columns[9]   # Index 9 = Col J: QTY SYSTEM
+            self.pd_total_art.set(curr["tot_art"])
+            self.pd_on_display.set(curr["on_disp"])
+            self.pd_perc_display.set(curr["perc_disp"])
+            self.pd_need_display.set(curr["need_disp"])
+            self.pd_perc_need.set(curr["perc_need"])
+            self.pd_excluded_sku.set(curr["excl_sku"])
 
-            df_clean['BIN_CLEAN']   = df_clean[col_b].fillna('').astype(str).str.strip().str.upper()
-            df_clean['SKU_CLEAN']   = df_clean[col_s].fillna('').astype(str).str.strip().str.upper().str.replace(r'\.0$', '', regex=True)
-            df_clean['BRAND_CLEAN'] = df_clean[col_d].fillna('UNKNOWN').astype(str).str.strip().str.upper()
-            df_clean['DESC_CLEAN']  = df_clean[col_e].fillna('-').astype(str).str.strip()
-            df_clean['SIZE_CLEAN']  = df_clean[col_f].fillna('-').astype(str).str.strip().str.upper()
-            df_clean['CAT_CLEAN']   = df_clean[col_g].fillna('').astype(str).str.strip().str.upper()
-            qty_str = df_clean[col_j].fillna('0').astype(str).str.strip().str.replace(',', '', regex=False)
-            df_clean['QTY_NUM']     = pd.to_numeric(qty_str, errors='coerce').fillna(0).astype(int)
+            self._raw_df_pd_display = curr["df_detail_view"].copy()
+            self.df_pd_display_headers.set(curr["df_detail_view"].columns.tolist() if not curr["df_detail_view"].empty else [])
+            self.df_pd_display_rows.set(curr["df_detail_view"].fillna("").astype(str).values.tolist() if not curr["df_detail_view"].empty else [])
 
-            # Eksklusi kategori kosong / error
-            invalid_subs = ['', 'NAN', 'NONE', '-', 'UNKNOWN', 'UNKNOWN SC', 'UKNOWN SC']
-            df_clean = df_clean[~df_clean['CAT_CLEAN'].isin(invalid_subs) & (df_clean['CAT_CLEAN'] != '')].copy()
+            self.rt_total_sku.set(curr["rt_total_sku"])
+            self.rt_priority_sku.set(curr["rt_priority_sku"])
+            self.rt_total_qty_refill.set(curr["rt_total_qty_refill"])
 
-            # Artikel berbasis ITEM NAME
-            df_clean['ARTICLE'] = df_clean['DESC_CLEAN'].str.upper()
-            df_clean['ARTICLE'] = np.where(
-                df_clean['ARTICLE'].isin(['', '-', 'NONE', 'NAN']),
-                df_clean['SKU_CLEAN'],
-                df_clean['ARTICLE']
-            )
+            self._raw_df_rt_filtered = curr["df_rt_view"].copy()
+            self.df_rt_headers.set(curr["df_rt_view"].columns.tolist() if not curr["df_rt_view"].empty else [])
+            self.df_rt_rows.set(curr["df_rt_view"].fillna("").astype(str).values.tolist() if not curr["df_rt_view"].empty else [])
 
-            df = df_clean
+            # Kalkulasi Delta vs PREV
+            delta_records = []
+            if df_prev_std is not None and not df_prev_std.empty:
+                prev = self._analyze_pd_dataframe(df_prev_std)
+                self.pd_has_prev.set(True)
+                self.pd_delta_total_art.set(curr["tot_art"] - prev["tot_art"])
+                self.pd_delta_on_display.set(curr["on_disp"] - prev["on_disp"])
+                self.pd_delta_perc_display.set(round(curr["perc_disp"] - prev["perc_disp"], 1))
+                self.pd_delta_need_display.set(curr["need_disp"] - prev["need_disp"])
+                self.pd_delta_perc_need.set(round(curr["perc_need"] - prev["perc_need"], 1))
+                self.pd_delta_excluded_sku.set(curr["excl_sku"] - prev["excl_sku"])
 
-            # ==================================================================
-            # 1. TAB 1: PERCENTAGE DISPLAY (ARTICLE BASE)
-            # ==================================================================
-            is_toko_disp = df['BIN_CLEAN'].str.contains('TOKO|DISPLAY', na=False)
+                self.rt_delta_total_sku.set(curr["rt_total_sku"] - prev["rt_total_sku"])
+                self.rt_delta_priority_sku.set(curr["rt_priority_sku"] - prev["rt_priority_sku"])
+                self.rt_delta_total_qty_refill.set(curr["rt_total_qty_refill"] - prev["rt_total_qty_refill"])
 
-            # 🛑 PENGECUALIAN BIN: EVENT, REJECT, DEFECT, KARANTINA, PERBAIKAN, RESELLER, GARAGE, LIVE
-            excl_display_src = "EVENT|REJECT|DEFECT|KARANTINA|PERBAIKAN|RESELLER|GARAGE|LIVE|GIFT|STAGGING|STAGING"
-            is_valid_source = (~is_toko_disp) & (~df['BIN_CLEAN'].str.contains(excl_display_src, na=False))
+                # 1. Artikel yang baru masuk display (sebelumnya Need Display -> sekarang On Display)
+                resolved_disp = sorted(prev["need_disp_set"] & curr["on_disp_set"])
+                for art in resolved_disp:
+                    delta_records.append({
+                        "KATEGORI": "DISPLAY AVAILABILITY",
+                        "STATUS PERUBAHAN": "✅ SUDAH TERDISPLAY (SELESAI)",
+                        "ARTICLE / SKU": art,
+                        "KETERANGAN": "Sebelumnya kosong di toko (Need Display), sekarang sudah ada stok di TOKO."
+                    })
 
-            # HITUNG TOTAL SKU YANG ADA DI BIN DIKECUALIKAN
-            df_excluded_bins = df[df['BIN_CLEAN'].str.contains(excl_display_src, na=False) & (df['QTY_NUM'] > 0)]
-            total_sku_excluded = df_excluded_bins['SKU_CLEAN'].nunique() if not df_excluded_bins.empty else 0
-            self.pd_excluded_sku.set(total_sku_excluded)
+                # 2. Artikel yang baru kosong di display (sebelumnya On Display -> sekarang Need Display)
+                new_need = sorted(curr["need_disp_set"] - prev["need_disp_set"])
+                for art in new_need:
+                    delta_records.append({
+                        "KATEGORI": "DISPLAY AVAILABILITY",
+                        "STATUS PERUBAHAN": "🆕 BARU KOSONG (PERLU DISPLAY)",
+                        "ARTICLE / SKU": art,
+                        "KETERANGAN": "Stok display di toko habis, masih tersedia di gudang."
+                    })
 
-            df['QTY_GUDANG_SRC'] = np.where(is_valid_source, df['QTY_NUM'], 0)
-            df['QTY_TOKO_TGT']   = np.where(is_toko_disp, df['QTY_NUM'], 0)
-
-            art_agg = df.groupby('ARTICLE', as_index=False).agg(
-                GUDANG_QTY=('QTY_GUDANG_SRC', 'sum'),
-                TOKO_QTY=('QTY_TOKO_TGT', 'sum')
-            )
-
-            art_on_display_set = set(art_agg[art_agg['TOKO_QTY'] > 0]['ARTICLE'])
-            need_display_articles = set(art_agg[
-                (art_agg['GUDANG_QTY'] > 0) & (art_agg['TOKO_QTY'] <= 0)
-            ]['ARTICLE'])
-
-            raw_source = df[
-                (df['ARTICLE'].isin(need_display_articles)) & 
-                is_valid_source & 
-                (df['QTY_NUM'] > 0)
-            ].copy()
-
-            # 🌟 FUNGSI TIER PRIORITAS PENCARIAN BIN:
-            # 1. Mengandung kata 'OFF' (atau 'RSN')
-            # 2. Jika tidak ada -> mengandung kata 'LOG'
-            # 3. Jika tidak ada -> mengandung kata 'ONL'
-            # 4. Jika tidak ada -> BIN lainnya (selain di atas & selain yang dikecualikan)
-            def get_bin_priority_tier(bin_name):
-                b = str(bin_name).upper()
-                if 'OFF' in b or 'RSN' in b:
-                    return 1
-                elif 'LOG' in b:
-                    return 2
-                elif 'ONL' in b:
-                    return 3
-                else:
-                    return 4
-
-            def get_area_label(bin_name):
-                prio = get_bin_priority_tier(bin_name)
-                if prio == 1: return "AREA OFFLINE"
-                elif prio == 2: return "AREA LOGISTIK"
-                elif prio == 3: return "AREA ONLINE"
-                else: return "AREA LAINNYA"
-
-            if not raw_source.empty:
-                # Urutkan berdasarkan prioritas 1 -> 2 -> 3 -> 4, lalu QTY terbesar
-                raw_source['PRIO'] = raw_source['BIN_CLEAN'].apply(get_bin_priority_tier)
-                raw_source = raw_source.sort_values(by=['PRIO', 'QTY_NUM'], ascending=[True, False])
-                
-                detail_disp = raw_source.drop_duplicates(subset=['ARTICLE']).copy()
-                detail_disp['ASAL_AREA'] = detail_disp['BIN_CLEAN'].apply(get_area_label)
-
-                # Ambil QTY di Toko untuk artikel/SKU
-                toko_sku_map = df[is_toko_disp].groupby('SKU_CLEAN')['QTY_NUM'].sum().to_dict()
-                detail_disp['QTY_TOKO_VAL'] = detail_disp['SKU_CLEAN'].map(toko_sku_map).fillna(0).astype(int)
-
-                df_detail_view = pd.DataFrame({
-                    "Article": detail_disp['ARTICLE'],
-                    "SKU": detail_disp['SKU_CLEAN'],
-                    "Deskripsi Barang": detail_disp['DESC_CLEAN'],
-                    "Size Display": detail_disp['SIZE_CLEAN'],
-                    "Qty di Toko": detail_disp['QTY_TOKO_VAL'],
-                    "Asal Area": detail_disp['ASAL_AREA'],
-                    "Bin Lokasi": detail_disp['BIN_CLEAN'],
-                    "Qty In Bin": detail_disp['QTY_NUM'].astype(int)
-                })
+                # 3. Perubahan stok Toko untuk Lower Body
+                all_lb_skus = set(curr["lb_toko_map"].keys()) | set(prev["lb_toko_map"].keys())
+                for s_lb in sorted(all_lb_skus):
+                    q_prev = int(prev["lb_toko_map"].get(s_lb, 0))
+                    q_curr = int(curr["lb_toko_map"].get(s_lb, 0))
+                    diff_q = q_curr - q_prev
+                    if diff_q != 0 and (q_curr < 10 or q_prev < 10):
+                        st_lbl = "📈 REFILL TOKO MASUK" if diff_q > 0 else "📉 STOK TOKO TERJUAL / TURUN"
+                        delta_records.append({
+                            "KATEGORI": "REFILL LOWER BODY",
+                            "STATUS PERUBAHAN": st_lbl,
+                            "ARTICLE / SKU": s_lb,
+                            "KETERANGAN": f"Qty Toko: {q_prev} ➔ {q_curr} ({diff_q:+d} pcs)"
+                        })
             else:
-                df_detail_view = pd.DataFrame(columns=[
-                    "Article", "SKU", "Deskripsi Barang", "Size Display", 
-                    "Qty di Toko", "Asal Area", "Bin Lokasi", "Qty In Bin"
-                ])
+                self.pd_has_prev.set(False)
+                self.pd_delta_total_art.set(0)
+                self.pd_delta_on_display.set(0)
+                self.pd_delta_perc_display.set(0.0)
+                self.pd_delta_need_display.set(0)
+                self.pd_delta_perc_need.set(0.0)
+                self.pd_delta_excluded_sku.set(0)
+                self.rt_delta_total_sku.set(0)
+                self.rt_delta_priority_sku.set(0)
+                self.rt_delta_total_qty_refill.set(0)
 
-            on_disp_cnt = len(art_on_display_set)
-            need_disp_cnt = len(df_detail_view)
-            tot_art_cnt = on_disp_cnt + need_disp_cnt
-
-            perc_disp = (on_disp_cnt / tot_art_cnt * 100) if tot_art_cnt > 0 else 0.0
-            perc_need = (need_disp_cnt / tot_art_cnt * 100) if tot_art_cnt > 0 else 0.0
-
-            self.pd_total_art.set(tot_art_cnt)
-            self.pd_on_display.set(on_disp_cnt)
-            self.pd_perc_display.set(perc_disp)
-            self.pd_need_display.set(need_disp_cnt)
-            self.pd_perc_need.set(perc_need) 
-
-            self._raw_df_pd_display = df_detail_view.copy()
-            self.df_pd_display_headers.set(df_detail_view.columns.tolist() if not df_detail_view.empty else [])
-            self.df_pd_display_rows.set(df_detail_view.fillna("").astype(str).values.tolist() if not df_detail_view.empty else [])
-
-            # ==================================================================
-            # 2. TAB 2: REFILL TOKO (KHUSUS LOWER BODY, TARGET 10 PCS)
-            # ==================================================================
-            df_lb = df[df['CAT_CLEAN'] == "LOWER BODY"].copy()
-
-            if not df_lb.empty:
-                excl_gudang_refill = "DEFECT|REJECT|KARANTINA|PERBAIKAN|EVENT|RESELLER"
-                is_toko_bin = df_lb['BIN_CLEAN'].str.contains('TOKO', na=False)
-                is_gudang_bin = (~is_toko_bin) & (~df_lb['BIN_CLEAN'].str.contains(excl_gudang_refill, na=False))
-
-                toko_agg = df_lb[is_toko_bin].groupby('SKU_CLEAN', as_index=False)['QTY_NUM'].sum()
-                toko_agg.columns = ['SKU_CLEAN', 'QTY_TOKO']
-
-                gudang_valid = df_lb[is_gudang_bin & (df_lb['QTY_NUM'] > 0)].copy()
-                gudang_agg = gudang_valid.groupby('SKU_CLEAN', as_index=False)['QTY_NUM'].sum()
-                gudang_agg.columns = ['SKU_CLEAN', 'QTY_GUDANG']
-
-                sku_master = df_lb.drop_duplicates(subset=['SKU_CLEAN'])[[
-                    'SKU_CLEAN', 'BRAND_CLEAN', 'DESC_CLEAN', 'SIZE_CLEAN', 'CAT_CLEAN'
-                ]].copy()
-                sku_master.columns = ['SKU', 'BRAND', 'ITEM NAME', 'VARIANT', 'SUB KATEGORI']
-
-                merged_refill = sku_master.merge(toko_agg, left_on='SKU', right_on='SKU_CLEAN', how='left') \
-                                          .merge(gudang_agg, left_on='SKU', right_on='SKU_CLEAN', how='left')
-
-                merged_refill['QTY_TOKO'] = merged_refill['QTY_TOKO'].fillna(0).astype(int)
-                merged_refill['QTY_GUDANG'] = merged_refill['QTY_GUDANG'].fillna(0).astype(int)
-
-                # Filter hanya item dengan stok Toko < 10 dan Gudang > 0
-                merged_refill = merged_refill[(merged_refill['QTY_TOKO'] < 10) & (merged_refill['QTY_GUDANG'] > 0)].copy()
-
-                merged_refill['IS_ZERO'] = merged_refill['QTY_TOKO'] == 0
-                merged_refill = merged_refill.sort_values(by=['IS_ZERO', 'QTY_GUDANG'], ascending=[False, False])
-
-                refill_rows = []
-                for _, r in merged_refill.iterrows():
-                    sku = r['SKU']
-                    qty_toko = int(r['QTY_TOKO'])
-                    stok_gudang = int(r['QTY_GUDANG'])
-                    total_needed = min(10 - qty_toko, stok_gudang)
-                    rem_needed = total_needed
-
-                    # Dapatkan seluruh BIN gudang yang memiliki stok untuk SKU ini
-                    bins_for_sku = gudang_valid[gudang_valid['SKU_CLEAN'] == sku].groupby('BIN_CLEAN', as_index=False)['QTY_NUM'].sum()
-                    if not bins_for_sku.empty:
-                        # Terapkan urutan prioritas: OFF -> LOG -> ONL -> Lainnya
-                        bins_for_sku['PRIO'] = bins_for_sku['BIN_CLEAN'].apply(get_bin_priority_tier)
-                        bins_for_sku = bins_for_sku.sort_values(by=['PRIO', 'QTY_NUM'], ascending=[True, False])
-
-                        # Ambil progresif per BIN hingga kebutuhan terpenuhi
-                        for _, b_row in bins_for_sku.iterrows():
-                            if rem_needed <= 0:
-                                break
-                            b_name = b_row['BIN_CLEAN']
-                            b_qty = int(b_row['QTY_NUM'])
-                            if b_qty <= 0:
-                                continue
-
-                            take = min(rem_needed, b_qty)
-                            refill_rows.append({
-                                "BIN": b_name,            # Kolom BIN di paling kiri
-                                "SKU": sku,
-                                "BRAND": r['BRAND'],
-                                "ITEM NAME": r['ITEM NAME'],
-                                "VARIANT": r['VARIANT'],
-                                "SUB KATEGORI": r['SUB KATEGORI'],
-                                "QTY TOKO": qty_toko,
-                                "QTY REFILL": take,        # Jumlah yang diambil dari BIN ini saja
-                                "STOK GUDANG": stok_gudang
-                            })
-                            rem_needed -= take
-
-                if refill_rows:
-                    df_rt_view = pd.DataFrame(refill_rows)
-                else:
-                    df_rt_view = pd.DataFrame(columns=[
-                        "BIN", "SKU", "BRAND", "ITEM NAME", "VARIANT", 
-                        "SUB KATEGORI", "QTY TOKO", "QTY REFILL", "STOK GUDANG"
-                    ])
-            else:
-                df_rt_view = pd.DataFrame(columns=[
-                    "BIN", "SKU", "BRAND", "ITEM NAME", "VARIANT", 
-                    "SUB KATEGORI", "QTY TOKO", "QTY REFILL", "STOK GUDANG"
-                ])
-
-            self.rt_total_sku.set(df_rt_view['SKU'].nunique() if not df_rt_view.empty else 0)
-            self.rt_priority_sku.set(df_rt_view[df_rt_view['QTY TOKO'] == 0]['SKU'].nunique() if not df_rt_view.empty else 0)
-            self.rt_total_qty_refill.set(int(df_rt_view['QTY REFILL'].sum()) if not df_rt_view.empty else 0)
-
-            self._raw_df_rt_filtered = df_rt_view.copy()
-            self.df_rt_headers.set(df_rt_view.columns.tolist() if not df_rt_view.empty else [])
-            self.df_rt_rows.set(df_rt_view.fillna("").astype(str).values.tolist() if not df_rt_view.empty else [])
+            df_delta_view = pd.DataFrame(delta_records) if delta_records else pd.DataFrame(
+                columns=["KATEGORI", "STATUS PERUBAHAN", "ARTICLE / SKU", "KETERANGAN"]
+            )
+            self._raw_df_pd_delta = df_delta_view.copy()
+            self.df_pd_delta_headers.set(df_delta_view.columns.tolist())
+            self.df_pd_delta_rows.set(df_delta_view.fillna("").astype(str).values.tolist() if not df_delta_view.empty else [])
 
             self.pd_processed.set(True)
             return True, f"Data {source_label} berhasil dimuat! ({len(df):,} baris stok)"
