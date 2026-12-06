@@ -283,16 +283,16 @@ def server(input: Inputs, output: Outputs, session: Session):
         elif cur == "Physical Inventory List":
             guide_body = ui.div(
                 ui.tags.details(
-                    ui.tags.summary("📋 Mode 1: Putaway & Picking Audit (Auto Sync Spreadsheet Kemarin 23.00)"),
+                    ui.tags.summary("📋 Mode 1: Putaway & Picking Audit (BIN Level & SKU Level)"),
                     ui.div(
-                        ui.tags.strong("Sumber Data Otomatis (Jam 23.00 Kemarin):"),
+                        ui.tags.strong("Upload File & Aturan Logika:"),
                         ui.tags.ul(
-                            ui.tags.li(ui.strong("Spreadsheet 1 (Stock, Sales/Tracking, RTO/TF Out):"), " Menarik sheet 23.00, TRACKING 23.00, dan TF OUT 23.00."),
-                            ui.tags.li(ui.strong("Spreadsheet 2 (Mutasi):"), " Menarik sheet MUTASI 23.00 secara kronologis."),
-                            ui.tags.li(ui.strong("Kolom & Filter Brand + Sub Kategori:"), " Diambil dari Kolom D (Brand) & Kolom G (Sub Kategori) Data Stock."),
+                            ui.tags.li(ui.strong("1. File Sales / Tracking:"), " Status DONE masuk Picking, status INSTOCK masuk Putaway."),
+                            ui.tags.li(ui.strong("2. File RTO / TF Out:"), " Masuk Picking Audit."),
+                            ui.tags.li(ui.strong("3. File Mutasi:"), " Rantai mutasi kronologis masuk Putaway (BIN akhir yang mengandung STAGING, KARANTINA, PERBAIKAN, PUTAWAY, DEFECT, REJECT, GARAGE, RESELLER, GIFT, DEFAULT otomatis dikecualikan)."),
+                            ui.tags.li(ui.strong("4. File Data Stock:"), " Menyediakan Kolom D (Brand), Kolom G (Sub Kategori), dan Kolom J (SOH)."),
                             ui.tags.li(ui.strong("Proporsi Seleksi:"), " 80% SKU di BIN TOKO + 20% random dari BIN manapun; serta 60% Sub Kategori selain SHOES/SANDALS + 40% SHOES/SANDALS."),
-                            ui.tags.li(ui.strong("Eksklusi Putaway:"), " BIN akhir yang mengandung STAGING, KARANTINA, PERBAIKAN, PUTAWAY, DEFECT, REJECT, GARAGE, RESELLER, GIFT, DEFAULT otomatis dikecualikan."),
-                            ui.tags.li(ui.strong("Kolom REAL DITEMUKAN:"), " Ketik jumlah fisik ditemukan langsung pada kotak kuning; selisih dihitung otomatis & ikut terunduh di Excel.")
+                            ui.tags.li(ui.strong("Kolom REAL DITEMUKAN:"), " Ketik angka fisik ditemukan langsung di kotak kuning; selisih dihitung otomatis & ikut terunduh di Excel.")
                         ),
                         class_="accordion-content"
                     ), open=True
@@ -3815,7 +3815,7 @@ def server(input: Inputs, output: Outputs, session: Session):
             state.show_error_modal.set(True)
     @render.ui
     def pil_filter_container_ui():
-        if not state.pil_synced():
+        if not state.pil_audit_ready():
             return ui.div()
 
         brands = state.pil_list_brand()
@@ -3842,7 +3842,7 @@ def server(input: Inputs, output: Outputs, session: Session):
 
     @reactive.Effect
     def _on_pil_filter_change():
-        if state.pil_synced():
+        if state.pil_audit_ready():
             brands = list(input.pil_filter_brand()) if "pil_filter_brand" in input and input.pil_filter_brand() is not None else []
             subs = list(input.pil_filter_sub()) if "pil_filter_sub" in input and input.pil_filter_sub() is not None else []
             with reactive.isolate():
@@ -3865,49 +3865,87 @@ def server(input: Inputs, output: Outputs, session: Session):
                      style="color: #DD6B20; font-weight: bold; font-style: italic; background: #FFFFF0; border: 1px solid #F6E05E; padding: 1rem; border-radius: 8px; text-align: center;")
             )
 
-        with reactive.isolate():
-            cur_branch = state.pil_branch_selected()
-
-        branches = ["JEZ SURABAYA", "ONLINE HUB SURABAYA", "JEZ SIDOARJO", "JEZ SEMARANG"]
-
-        sync_header_card = ui.div(
-            ui.div(
-                ui.div(
-                    ui.h4(f"🔄 Tarik Data Otomatis Spreadsheet (Kemarin 23.00 WIB) — {lvl}", style="font-size: 15px; font-weight: 800; color: #1A202C; margin: 0 0 4px 0;"),
-                    ui.p("Gabungan JEZ SURABAYA + ONLINE HUB SURABAYA (Stock, Tracking & TF Out dari SP1 • Mutasi dari SP2).", style="color: #718096; font-size: 12px; margin: 0;"),
-                ),
-                ui.div(
-                    ui.span("🏢 JEZ SURABAYA + ONLINE HUB SBY", style="background: #EDF2F7; color: #1A202C; font-weight: 800; font-size: 12px; padding: 8px 14px; border-radius: 8px; border: 1.5px solid #CBD5E0;"),
-                    ui.tags.button(
-                        ui.tags.span(ui.tags.i(class_="fa-solid fa-file-excel", style="margin-right: 6px; font-size: 13px;"), "SYNC DATA SPREADSHEET"),
-                        onclick="window.showGlobalSpinner(); Shiny.setInputValue('btn_sync_pil_audit_gsheet', Math.random(), {priority: 'event'});",
-                        style="background: linear-gradient(135deg, #10B981 0%, #059669 100%); color: white; font-weight: 800; border: none; padding: 9px 18px; border-radius: 8px; cursor: pointer; font-size: 12.5px; box-shadow: 0 4px 12px rgba(16, 185, 129, 0.3);"
-                    ),
-                    style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;"
-                ),
-                style="display: flex; justify-content: space-between; align-items: center; width: 100%; flex-wrap: wrap; gap: 10px;"
-            ),
-            ui.output_ui("pil_sync_status_badge_ui"),
-            style="width: 100%; background: white; padding: 1.5rem; border-radius: 12px; border: 1px solid #E2E8F0; margin-bottom: 1.25rem;"
-        )
-
         if lvl == "BIN LEVEL":
-            return ui.div(sync_header_card, ui.output_ui("pil_filter_container_ui"), ui.output_ui("ppa_results_container"))
-        else:
-            return ui.div(sync_header_card, ui.output_ui("pil_filter_container_ui"), ui.output_ui("ppa_sku_results_container"))
+            return ui.div(
+                ui.div(
+                    ui.h4("📥 Upload Dokumen Audit - BIN LEVEL (Sales, RTO, Mutasi, & Data Stock)", style="font-size: 15px; font-weight: 800; color: #1A202C; margin-bottom: 0.75rem;"),
+                    ui.div(
+                        custom_uploader_box("uploader_ppa_sales", "1. File Sales / Tracking (Excel / CSV)"),
+                        custom_uploader_box("uploader_ppa_rto", "2. File RTO / TF Out (Excel / CSV)"),
+                        custom_uploader_box("uploader_ppa_mutasi", "3. File Mutasi (Excel / CSV)"),
+                        custom_uploader_box("uploader_ppa_stock", "4. File Data Stock (Brand, Sub Kat & SOH)"),
+                        style="display: flex; gap: 1rem; width: 100%; margin-bottom: 1.25rem; flex-wrap: wrap;"
+                    ),
+                    ui.output_ui("ppa_action_btn_ui"),
+                    style="width: 100%; background: white; padding: 1.5rem; border-radius: 12px; border: 1px solid #E2E8F0; margin-bottom: 1.5rem;"
+                ),
+                ui.output_ui("pil_filter_container_ui"),
+                ui.output_ui("ppa_results_container")
+            )
+
+        elif lvl == "SKU LEVEL":
+            return ui.div(
+                ui.div(
+                    ui.h4("📥 Upload Dokumen Audit - SKU LEVEL (Sales/Tracking, RTO, Mutasi, & Data Stock)", style="font-size: 15px; font-weight: 800; color: #1A202C; margin-bottom: 0.5rem;"),
+                    ui.p("Mendukung format export manual Jezpro maupun hasil download Spreadsheet (Tracking, TF Out, Mutasi). Upload Data Stock untuk kolom Brand, Sub Kategori, & SOH.",
+                         style="color: #718096; font-size: 12px; margin-bottom: 1rem;"),
+                    ui.div(
+                        custom_uploader_box("uploader_ppa_sku_sales", "1. File Sales / Stock Tracking (Excel / CSV)"),
+                        custom_uploader_box("uploader_ppa_sku_rto", "2. File RTO / TF Out (Excel / CSV)"),
+                        custom_uploader_box("uploader_ppa_sku_mutasi", "3. File Mutasi (Excel / CSV)"),
+                        custom_uploader_box("uploader_ppa_sku_stock", "4. File Data Stock (Brand, Sub Kat & SOH)"),
+                        style="display: flex; gap: 1rem; width: 100%; margin-bottom: 1.25rem; flex-wrap: wrap;"
+                    ),
+                    ui.output_ui("ppa_sku_action_btn_ui"),
+                    style="width: 100%; background: white; padding: 1.5rem; border-radius: 12px; border: 1px solid #E2E8F0; margin-bottom: 1.5rem;"
+                ),
+                ui.output_ui("pil_filter_container_ui"),
+                ui.output_ui("ppa_sku_results_container")
+            )
 
     @render.ui
-    def pil_sync_status_badge_ui():
-        if not state.pil_synced():
+    def ppa_sku_action_btn_ui():
+        f1 = input.uploader_ppa_sku_sales() if "uploader_ppa_sku_sales" in input else None
+        f2 = input.uploader_ppa_sku_rto() if "uploader_ppa_sku_rto" in input else None
+        f3 = input.uploader_ppa_sku_mutasi() if "uploader_ppa_sku_mutasi" in input else None
+
+        if (f1 and len(f1) > 0) or (f2 and len(f2) > 0) or (f3 and len(f3) > 0):
             return ui.div(
-                ui.span("ℹ️ Klik tombol 'SYNC DATA SPREADSHEET' untuk menarik data kemarin jam 23.00 WIB.", style="font-size: 12px; color: #718096; font-weight: 600;"),
-                style="margin-top: 10px; padding-top: 10px; border-top: 1px dashed #E2E8F0;"
+                ui.tags.button(
+                    ui.tags.span(ui.tags.i(class_="fa-solid fa-play", style="margin-right: 6px; font-size: 14px;"), "RUN AUDIT SKU LEVEL"),
+                    onclick="window.showGlobalSpinner(); Shiny.setInputValue('btn_process_ppa_audit_sku', Math.random(), {priority: 'event'});",
+                    class_="btn-red-gradient"
+                ),
+                style="display: flex; justify-content: flex-end; width: 100%; margin-top: 0.5rem;"
             )
         return ui.div(
-            ui.span(f"📅 Snapshot: {state.pil_sync_date_label()}", style="background: #EBF8FF; color: #2B6CB0; font-weight: 800; font-size: 11.5px; padding: 4px 10px; border-radius: 6px; margin-right: 8px;"),
-            ui.span(state.pil_sync_status_msg(), style="font-size: 12px; color: #2D3748; font-weight: 600;"),
-            style="margin-top: 10px; padding-top: 10px; border-top: 1px dashed #E2E8F0; display: flex; align-items: center; flex-wrap: wrap; gap: 6px;"
+            ui.tags.button(
+                ui.tags.i(class_="fa-solid fa-lock", style="margin-right: 6px; font-size: 14px;"),
+                "UPLOAD SETIDAKNYA 1 FILE AUDIT (SALES / RTO / MUTASI)", disabled=True, class_="btn-locked"
+            ),
+            style="display: flex; justify-content: flex-end; width: 100%; margin-top: 0.5rem;"
         )
+
+    @reactive.Effect
+    @reactive.event(input.btn_process_ppa_audit_sku)
+    def _proc_ppa_audit_sku():
+        f_sales = input.uploader_ppa_sku_sales() if "uploader_ppa_sku_sales" in input else None
+        f_rto = input.uploader_ppa_sku_rto() if "uploader_ppa_sku_rto" in input else None
+        f_mutasi = input.uploader_ppa_sku_mutasi() if "uploader_ppa_sku_mutasi" in input else None
+        f_stock = input.uploader_ppa_sku_stock() if "uploader_ppa_sku_stock" in input else None
+
+        succ, msg = state.process_ppa_audit_sku(f_sales, f_rto, f_mutasi, f_stock)
+        ui.insert_ui(ui.tags.script("""
+            if (window.hideGlobalSpinner) window.hideGlobalSpinner();
+            document.body.classList.remove('process-running');
+        """), selector="head", where="beforeEnd")
+
+        if succ:
+            state.show_success_modal.set(True)
+            ui.notification_show(f"✅ {msg}", type="message", duration=4)
+        else:
+            state.error_modal_message.set(msg)
+            state.show_error_modal.set(True)
 
     @render.ui
     def ppa_sku_results_container():
