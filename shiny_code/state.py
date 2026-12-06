@@ -2523,32 +2523,71 @@ class AppState:
         except Exception:
             return pd.DataFrame()
 
-    def _resolve_pil_snapshot_sheet(self, xl, sheet_id: str, branch_name: str, phase: str, target_ymd: str, fallback_tab_name: str, require_2300: bool = True) -> tuple[pd.DataFrame, str]:
-        """Cari nama sheet dari SNAPSHOT_LOG untuk (branch, phase, target_ymd, 23.00), fallback ke nama tab langsung."""
-        target_tab = fallback_tab_name
-        if xl is not None:
-            df_log = self._read_pil_tab_df(xl, sheet_id, "SNAPSHOT_LOG")
-            if not df_log.empty:
-                df_log.columns = [str(c).strip().lower() for c in df_log.columns]
-                if all(c in df_log.columns for c in ["branch", "phase", "snapshot_date", "sheet_name"]):
-                    b_ser = df_log["branch"].fillna("").astype(str).str.strip().str.upper()
-                    p_ser = df_log["phase"].fillna("").astype(str).str.strip().str.upper()
-                    d_ser = df_log["snapshot_date"].fillna("").astype(str).str.strip().str.slice(0, 10)
-                    mask = (b_ser == branch_name.upper()) & (p_ser == phase.upper()) & (d_ser == target_ymd)
-                    if require_2300 and "schedule_time" in df_log.columns:
-                        st_ser = df_log["schedule_time"].fillna("").astype(str).str.strip()
-                        mask = mask & st_ser.str.contains("23", na=False)
-                    matched_rows = df_log[mask]
-                    if not matched_rows.empty:
-                        cand_name = str(matched_rows["sheet_name"].iloc[0]).strip()
-                        if cand_name:
-                            target_tab = cand_name
-        df_res = self._read_pil_tab_df(xl, sheet_id, target_tab)
-        if df_res.empty and target_tab != fallback_tab_name:
-            df_res = self._read_pil_tab_df(xl, sheet_id, fallback_tab_name)
-            if not df_res.empty:
-                target_tab = fallback_tab_name
-        return df_res, target_tab
+    def _resolve_pil_snapshot_sheet(self, df_log: pd.DataFrame, xl, sheet_id: str, branch_name: str, phase: str, target_ymd: str, tab_2300_name: str) -> tuple[pd.DataFrame, str]:
+        """
+        STRICT: Hanya cari data KEMARIN (target_ymd) jam 23.00.
+        Jika tidak ada / kosong -> return DataFrame kosong (SKIP).
+        """
+        import re
+
+        target_tab = tab_2300_name
+        found_in_log = False
+
+        if df_log is not None and not df_log.empty:
+            df_l = df_log.copy()
+            df_l.columns = [str(c).strip().lower() for c in df_l.columns]
+            if all(c in df_l.columns for c in ["branch", "phase", "snapshot_date", "sheet_name"]):
+                b_ser = df_l["branch"].fillna("").astype(str).str.strip().str.upper()
+                p_ser = df_l["phase"].fillna("").astype(str).str.strip().str.upper()
+
+                def extract_ymd_safe(snap_val, sh_name_val):
+                    sh_s = str(sh_name_val or "").strip()
+                    m_sh = re.match(r"^(\d{2})-(\d{2})-(\d{4})\b", sh_s)
+                    if m_sh:
+                        return f"{m_sh.group(3)}-{m_sh.group(2)}-{m_sh.group(1)}"
+                    s = str(snap_val or "").strip()
+                    m_iso = re.match(r"^(\d{4})-(\d{2})-(\d{2})", s)
+                    if m_iso:
+                        return f"{m_iso.group(1)}-{m_iso.group(2)}-{m_iso.group(3)}"
+                    dt = pd.to_datetime(s, errors="coerce")
+                    return dt.strftime("%Y-%m-%d") if pd.notna(dt) else ""
+
+                d_ser = [extract_ymd_safe(sv, shv) for sv, shv in zip(df_l["snapshot_date"], df_l["sheet_name"])]
+                st_ser = df_l["schedule_time"].fillna("").astype(str).str.strip() if "schedule_time" in df_l.columns else pd.Series("23.00", index=df_l.index)
+
+                mask = (b_ser == branch_name.upper()) & (p_ser == phase.upper()) & (pd.Series(d_ser, index=df_l.index) == target_ymd) & st_ser.str.contains("23", na=False)
+                matched_rows = df_l[mask]
+                if not matched_rows.empty:
+                    cand_name = str(matched_rows["sheet_name"].iloc[0]).strip()
+                    if cand_name:
+                        target_tab = cand_name
+                        found_in_log = True
+
+        # Tarik sheet-nya; kalau tidak ada langsung skip (return DataFrame kosong)
+        if xl is None:
+            df_csv = self._fetch_pil_tab_csv_safe(sheet_id, target_tab, is_log_tab=False)
+            if df_csv is not None:
+                if df_csv.empty and found_in_log and target_tab != tab_2300_name:
+                    df_fb = self._fetch_pil_tab_csv_safe(sheet_id, tab_2300_name, is_log_tab=False)
+                    if df_fb is not None and not df_fb.empty:
+                        return df_fb, tab_2300_name
+                return df_csv, target_tab
+            try:
+                df_gs = self._fetch_gsheet_tab_gspread_fallback(sheet_id, target_tab)
+                if df_gs is not None:
+                    return df_gs, target_tab
+            except Exception:
+                pass
+            return pd.DataFrame(), target_tab
+
+        matched_xl = next((s for s in xl.sheet_names if s.strip().upper() == target_tab.strip().upper()), None)
+        if not matched_xl and target_tab != tab_2300_name:
+            matched_xl = next((s for s in xl.sheet_names if s.strip().upper() == tab_2300_name.strip().upper()), None)
+            if matched_xl:
+                target_tab = tab_2300_name
+        if matched_xl:
+            return pd.read_excel(xl, sheet_name=matched_xl, dtype=str), matched_xl
+        return pd.DataFrame(), target_tab
 
     def _sample_with_proportions(self, df_pool: pd.DataFrame, seed: int, priority_keys: set = None, key_col: str = "PAIR_KEY") -> pd.DataFrame:
         """
@@ -2648,63 +2687,29 @@ class AppState:
         res = pd.concat([p for p in parts if not p.empty], ignore_index=True) if any(not p.empty for p in parts) else df_pool.iloc[:0].copy()
         return res
 
-    def sync_pil_audit_from_gsheet(self, branch_name: str = None, force_refresh: bool = True):
+    def sync_pil_audit_from_gsheet(self, force_refresh: bool = True):
         """
-        Tarik otomatis data KEMARIN jam 23.00 WIB dari 2 Google Spreadsheet:
-        - SP1 (1CTV1...): Stock (23.00), Sales/Tracking (TRACKING 23.00), RTO (TF OUT 23.00)
-        - SP2 (196pK...): Mutasi (MUTASI 23.00)
+        STRICT: Hanya tarik data KEMARIN jam 23.00 WIB untuk gabungan:
+        - JEZ SURABAYA + ONLINE HUB SURABAYA
+        Jika salah satu sheet tidak ada -> otomatis SKIP tanpa error.
         """
         try:
-            BRANCH_DISPLAY_MAP = {
-                "JEZ SURABAYA": "Surabaya",
-                "ONLINE HUB SURABAYA": "Online Hub Surabaya",
-                "JEZ SIDOARJO": "Sidoarjo",
-                "JEZ SEMARANG": "Semarang",
-            }
-            target_branch = (branch_name or self.pil_branch_selected() or "JEZ SURABAYA").strip().upper()
-            if target_branch not in BRANCH_DISPLAY_MAP:
-                target_branch = "JEZ SURABAYA"
-            self.pil_branch_selected.set(target_branch)
-            display_name = BRANCH_DISPLAY_MAP[target_branch]
+            PIL_BRANCHES = [
+                ("JEZ SURABAYA", "Surabaya"),
+                ("ONLINE HUB SURABAYA", "Online Hub Surabaya"),
+            ]
 
             yesterday = datetime.now(WIB).date() - timedelta(days=1)
             target_ymd = yesterday.strftime("%Y-%m-%d")
-            target_dmy_dash = yesterday.strftime("%d-%m-%Y")
+            yest_dmy = yesterday.strftime("%d-%m-%Y")
 
-            xl1 = self._get_pil_workbook(self.pil_sp1_id, 1, force_refresh=force_refresh)
-            xl2 = self._get_pil_workbook(self.pil_sp2_id, 2, force_refresh=force_refresh)
+            df_log1, xl1 = self._fetch_pil_log_df(self.pil_sp1_id, 1, force_refresh=force_refresh)
+            df_log2, xl2 = self._fetch_pil_log_df(self.pil_sp2_id, 2, force_refresh=force_refresh)
 
-            if xl1 is None and xl2 is None:
+            if (df_log1.empty and xl1 is None) and (df_log2.empty and xl2 is None):
                 return False, (
-                    "Gagal mengakses Google Spreadsheet! "
-                    "Pastikan akses Share kedua Spreadsheet sudah 'Anyone with the link (Viewer)'."
-                )
-
-            df_stock_raw, sh_stock = self._resolve_pil_snapshot_sheet(
-                xl1, self.pil_sp1_id, target_branch, "AFTER", target_ymd,
-                f"{target_dmy_dash} {display_name} 23.00", require_2300=True
-            )
-            df_before_raw, _ = self._resolve_pil_snapshot_sheet(
-                xl1, self.pil_sp1_id, target_branch, "BEFORE", target_ymd,
-                f"{target_dmy_dash} {display_name} 06.00", require_2300=False
-            )
-            df_sales_raw, sh_sales = self._resolve_pil_snapshot_sheet(
-                xl1, self.pil_sp1_id, target_branch, "TRACKING", target_ymd,
-                f"{target_dmy_dash} {display_name} TRACKING 23.00", require_2300=True
-            )
-            df_rto_raw, sh_rto = self._resolve_pil_snapshot_sheet(
-                xl1, self.pil_sp1_id, target_branch, "TF_OUT", target_ymd,
-                f"{target_dmy_dash} {display_name} TF OUT 23.00", require_2300=True
-            )
-            df_mutasi_raw, sh_mutasi = self._resolve_pil_snapshot_sheet(
-                xl2, self.pil_sp2_id, target_branch, "MUTASI", target_ymd,
-                f"{target_dmy_dash} {display_name} MUTASI 23.00", require_2300=True
-            )
-
-            if df_sales_raw.empty and df_rto_raw.empty and df_mutasi_raw.empty:
-                return False, (
-                    f"Data kemarin ({target_dmy_dash} jam 23.00) untuk cabang {target_branch} "
-                    f"belum ditemukan di Spreadsheet!"
+                    "Gagal mengakses kedua Google Spreadsheet! "
+                    "Pastikan akses Share Spreadsheet sudah diset ke 'Anyone with the link (Viewer)'."
                 )
 
             def clean_sku_val(val) -> str:
@@ -2739,16 +2744,14 @@ class AppState:
                     return df_in.iloc[:, default_idx]
                 return pd.Series("", index=df_in.index)
 
-            # ------------------------------------------------------------------
-            # 1. METADATA & SOH DARI DATA STOCK (23.00) + FALLBACK METADATA (06.00)
-            # ------------------------------------------------------------------
             brand_map = {}
             sub_map = {}
             item_name_map = {}
             preferred_sku_map = {}
             soh_exact_map = {}
             soh_norm_map = {}
-            bin_stock_rows = []  # (BIN, SKU_NORM, BRAND, SUB_KATEGORI, QTY)
+            soh_bin_fallback = {}
+            bin_stock_rows = []
 
             def register_meta(sku_raw: str, brand_v: str = "", sub_v: str = "", item_v: str = ""):
                 s_c = clean_sku_val(sku_raw)
@@ -2768,7 +2771,7 @@ class AppState:
                 if nm_c and nm_c not in ("-", "NAN", "NONE") and s_n not in item_name_map:
                     item_name_map[s_n] = nm_c
 
-            def parse_stock_sheet(df_in: pd.DataFrame, record_soh: bool):
+            def parse_stock_sheet(df_in: pd.DataFrame, branch_label: str):
                 if df_in is None or df_in.empty or df_in.shape[1] < 10:
                     return
                 b_ser = get_col_flex(df_in, ["BIN", "BIN_CODE", "LOKASI"], 1).apply(clean_bin_val)
@@ -2785,170 +2788,191 @@ class AppState:
                         continue
                     full_nm = f"{nm_v} - {vr_v}" if (nm_v and vr_v and vr_v not in ("-", "NAN", "NONE")) else (nm_v or "-")
                     register_meta(s_v, br_v, sb_v, full_nm)
-                    if record_soh and b_v:
+                    if b_v:
                         s_n = norm_sku_key(s_v)
-                        soh_exact_map[(b_v, s_v)] = soh_exact_map.get((b_v, s_v), 0) + int(q_v)
-                        soh_norm_map[(b_v, s_n)] = soh_norm_map.get((b_v, s_n), 0) + int(q_v)
-                        bin_stock_rows.append((b_v, s_n, brand_map.get(s_n, br_v or "-"), sub_map.get(s_n, sb_v or "-"), int(q_v)))
+                        soh_exact_map[(branch_label, b_v, s_v)] = soh_exact_map.get((branch_label, b_v, s_v), 0) + int(q_v)
+                        soh_norm_map[(branch_label, b_v, s_n)] = soh_norm_map.get((branch_label, b_v, s_n), 0) + int(q_v)
+                        soh_bin_fallback[(b_v, s_n)] = soh_bin_fallback.get((b_v, s_n), 0) + int(q_v)
+                        bin_stock_rows.append((branch_label, b_v, s_n, brand_map.get(s_n, br_v or "-"), sub_map.get(s_n, sb_v or "-"), int(q_v)))
 
-            parse_stock_sheet(df_stock_raw, record_soh=True)
-            parse_stock_sheet(df_before_raw, record_soh=False)
-
-            # ------------------------------------------------------------------
-            # 2. PARSE SALES / TRACKING (TRACKING 23.00)
-            #    Header: NO, TANGGAL, SKU, ARTIKEL, INVOICE, CUST, QTY, LOKASI, STATUS, ASAL INSTOCK
-            # ------------------------------------------------------------------
             picking_records = []
             putaway_records = []
+            loaded_summary = []
 
-            if not df_sales_raw.empty and df_sales_raw.shape[1] >= 9:
-                s_sku = get_col_flex(df_sales_raw, ["SKU"], 2).apply(clean_sku_val)
-                s_art = get_col_flex(df_sales_raw, ["ARTIKEL", "ITEM NAME"], 3).fillna("-").astype(str).str.strip()
-                s_qty = pd.to_numeric(get_col_flex(df_sales_raw, ["QTY"], 6).fillna("0").astype(str).str.replace(",", "", regex=False), errors="coerce").fillna(0).astype(int)
-                s_bin = get_col_flex(df_sales_raw, ["LOKASI", "BIN"], 7).apply(clean_bin_val)
-                s_status = get_col_flex(df_sales_raw, ["STATUS"], 8).fillna("").astype(str).str.strip().str.upper()
-                s_asal_in = get_col_flex(df_sales_raw, ["ASAL INSTOCK"], 9).fillna("-").astype(str).str.strip().str.upper()
+            for target_branch, display_name in PIL_BRANCHES:
+                df_stock_raw, _ = self._resolve_pil_snapshot_sheet(
+                    df_log1, xl1, self.pil_sp1_id, target_branch, "AFTER", target_ymd,
+                    f"{yest_dmy} {display_name} 23.00"
+                )
+                df_sales_raw, _ = self._resolve_pil_snapshot_sheet(
+                    df_log1, xl1, self.pil_sp1_id, target_branch, "TRACKING", target_ymd,
+                    f"{yest_dmy} {display_name} TRACKING 23.00"
+                )
+                df_rto_raw, _ = self._resolve_pil_snapshot_sheet(
+                    df_log1, xl1, self.pil_sp1_id, target_branch, "TF_OUT", target_ymd,
+                    f"{yest_dmy} {display_name} TF OUT 23.00"
+                )
+                df_mutasi_raw, _ = self._resolve_pil_snapshot_sheet(
+                    df_log2, xl2, self.pil_sp2_id, target_branch, "MUTASI", target_ymd,
+                    f"{yest_dmy} {display_name} MUTASI 23.00"
+                )
 
-                for sku_v, art_v, qty_v, bin_v, st_v, asal_v in zip(s_sku, s_art, s_qty, s_bin, s_status, s_asal_in):
-                    if not sku_v or sku_v == "SKU" or not bin_v or qty_v <= 0:
-                        continue
-                    register_meta(sku_v, "", "", art_v)
-                    if "INSTOCK" in st_v or "IN STOCK" in st_v:
-                        asal_lbl = asal_v if asal_v not in ("", "-", "NAN", "NONE") else "INSTOCK ENTRY"
-                        putaway_records.append({
-                            "BIN": bin_v,
-                            "SKU": sku_v,
-                            "QTY": int(qty_v),
-                            "BIN AWAL": asal_lbl,
-                            "TOTAL PERJALANAN": 1,
-                            "ALUR MUTASI": f"{asal_lbl} ➔ {bin_v} (Qty: {int(qty_v)})"
-                        })
-                    elif "DONE" in st_v or "SELESAI" in st_v:
-                        picking_records.append({
-                            "BIN": bin_v,
-                            "SKU": sku_v,
-                            "QTY": int(qty_v),
-                            "SOURCE": "SALES (DONE)"
-                        })
+                # Stock 23.00 (jika tidak ada -> otomatis skip)
+                if not df_stock_raw.empty:
+                    parse_stock_sheet(df_stock_raw, target_branch)
 
-            # ------------------------------------------------------------------
-            # 3. PARSE RTO / TRANSFER OUT (TF OUT 23.00)
-            #    Header: NO TF, STORE AWAL, STORE TUJUAN, SKU, ARTIKEL, BIN, QTY TF, QTY IN BIN, ASAL, TUJUAN, STATUS
-            # ------------------------------------------------------------------
-            if not df_rto_raw.empty and df_rto_raw.shape[1] >= 7:
-                r_sku = get_col_flex(df_rto_raw, ["SKU"], 3).apply(clean_sku_val)
-                r_art = get_col_flex(df_rto_raw, ["ARTIKEL", "ITEM NAME"], 4).fillna("-").astype(str).str.strip()
-                r_bin = get_col_flex(df_rto_raw, ["BIN"], 5).apply(clean_bin_val)
-                r_qty = pd.to_numeric(get_col_flex(df_rto_raw, ["QTY TF", "QTY"], 6).fillna("0").astype(str).str.replace(",", "", regex=False), errors="coerce").fillna(0).astype(int)
-                r_stat = get_col_flex(df_rto_raw, ["STATUS"], 10).fillna("").astype(str).str.strip().str.upper()
+                # Sales / Tracking 23.00 (jika tidak ada -> otomatis skip)
+                if not df_sales_raw.empty and df_sales_raw.shape[1] >= 9:
+                    s_sku = get_col_flex(df_sales_raw, ["SKU"], 2).apply(clean_sku_val)
+                    s_art = get_col_flex(df_sales_raw, ["ARTIKEL", "ITEM NAME"], 3).fillna("-").astype(str).str.strip()
+                    s_qty = pd.to_numeric(get_col_flex(df_sales_raw, ["QTY"], 6).fillna("0").astype(str).str.replace(",", "", regex=False), errors="coerce").fillna(0).astype(int)
+                    s_bin = get_col_flex(df_sales_raw, ["LOKASI", "BIN"], 7).apply(clean_bin_val)
+                    s_status = get_col_flex(df_sales_raw, ["STATUS"], 8).fillna("").astype(str).str.strip().str.upper()
+                    s_asal_in = get_col_flex(df_sales_raw, ["ASAL INSTOCK"], 9).fillna("-").astype(str).str.strip().str.upper()
 
-                for sku_v, art_v, bin_v, qty_v, st_v in zip(r_sku, r_art, r_bin, r_qty, r_stat):
-                    if not sku_v or sku_v == "SKU" or not bin_v or qty_v <= 0:
-                        continue
-                    if "CANCEL" in st_v or "BATAL" in st_v:
-                        continue
-                    register_meta(sku_v, "", "", art_v)
-                    picking_records.append({
-                        "BIN": bin_v,
-                        "SKU": sku_v,
-                        "QTY": int(qty_v),
-                        "SOURCE": "RTO (TF OUT)"
-                    })
-
-            # ------------------------------------------------------------------
-            # 4. PARSE MUTASI (MUTASI 23.00 - SPREADSHEET 2)
-            #    Header: NO, USER, ARTIKEL, SKU, STORE, BIN AWAL, QBIN AWAL, QTY MTS, NQBIN AWAL, BIN TUJUAN, CATATAN, TANGGAL
-            # ------------------------------------------------------------------
-            if not df_mutasi_raw.empty and df_mutasi_raw.shape[1] >= 12:
-                m_art = get_col_flex(df_mutasi_raw, ["ARTIKEL"], 2).fillna("-").astype(str).str.strip()
-                m_sku = get_col_flex(df_mutasi_raw, ["SKU"], 3).apply(clean_sku_val)
-                m_bin_awal = get_col_flex(df_mutasi_raw, ["BIN AWAL"], 5).apply(clean_bin_val)
-                m_qty = pd.to_numeric(get_col_flex(df_mutasi_raw, ["QTY MTS", "QTY"], 7).fillna("0").astype(str).str.replace(",", "", regex=False), errors="coerce").fillna(0).astype(int)
-                m_bin_tujuan = get_col_flex(df_mutasi_raw, ["BIN TUJUAN"], 9).apply(clean_bin_val)
-                m_waktu_raw = get_col_flex(df_mutasi_raw, ["TANGGAL", "WAKTU"], 11)
-                m_waktu = pd.to_datetime(m_waktu_raw, dayfirst=True, errors="coerce")
-                mask_nat = m_waktu.isna()
-                if mask_nat.any():
-                    m_waktu.loc[mask_nat] = pd.to_datetime(m_waktu_raw[mask_nat], errors="coerce")
-
-                df_mut = pd.DataFrame({
-                    "WAKTU": m_waktu,
-                    "SKU": m_sku,
-                    "ARTIKEL": m_art,
-                    "BIN AWAL": m_bin_awal,
-                    "QTY": m_qty,
-                    "BIN TUJUAN": m_bin_tujuan
-                })
-                df_mut = df_mut[(df_mut["SKU"] != "") & (df_mut["SKU"] != "SKU") & (df_mut["BIN TUJUAN"] != "")].copy()
-                df_mut["SKU_NORM"] = df_mut["SKU"].apply(norm_sku_key)
-
-                for s_v, a_v in zip(df_mut["SKU"], df_mut["ARTIKEL"]):
-                    register_meta(s_v, "", "", a_v)
-
-                for sku_n, grp in df_mut.groupby("SKU_NORM", sort=False):
-                    grp_s = grp.sort_values(by="WAKTU", ascending=True, kind="mergesort")
-                    active_chains = []
-                    for _, row in grp_s.iterrows():
-                        b_awal = row["BIN AWAL"]
-                        b_tuj = row["BIN TUJUAN"]
-                        mv_qty = int(row["QTY"]) if int(row["QTY"]) > 0 else 1
-                        matched = False
-                        if b_awal:
-                            for ch in active_chains:
-                                if ch["current_bin"] == b_awal:
-                                    if ch["qty"] <= mv_qty:
-                                        ch["current_bin"] = b_tuj
-                                        ch["history"].append(b_tuj)
-                                        ch["qty"] = mv_qty
-                                    else:
-                                        ch["qty"] -= mv_qty
-                                        active_chains.append({
-                                            "sku": preferred_sku_map.get(sku_n, row["SKU"]),
-                                            "current_bin": b_tuj,
-                                            "history": ch["history"] + [b_tuj],
-                                            "qty": mv_qty
-                                        })
-                                    matched = True
-                                    break
-                        if not matched:
-                            hist = [b_awal, b_tuj] if b_awal else [b_tuj]
-                            active_chains.append({
-                                "sku": preferred_sku_map.get(sku_n, row["SKU"]),
-                                "current_bin": b_tuj,
-                                "history": hist,
-                                "qty": mv_qty
+                    for sku_v, art_v, qty_v, bin_v, st_v, asal_v in zip(s_sku, s_art, s_qty, s_bin, s_status, s_asal_in):
+                        if not sku_v or sku_v == "SKU" or not bin_v or qty_v <= 0:
+                            continue
+                        register_meta(sku_v, "", "", art_v)
+                        if "INSTOCK" in st_v or "IN STOCK" in st_v:
+                            asal_lbl = asal_v if asal_v not in ("", "-", "NAN", "NONE") else "INSTOCK ENTRY"
+                            putaway_records.append({
+                                "CABANG": target_branch,
+                                "BIN": bin_v,
+                                "SKU": sku_v,
+                                "QTY": int(qty_v),
+                                "BIN AWAL": asal_lbl,
+                                "TOTAL PERJALANAN": 1,
+                                "ALUR MUTASI": f"{asal_lbl} ➔ {bin_v} (Qty: {int(qty_v)})"
                             })
-                    for ch in active_chains:
-                        putaway_records.append({
-                            "BIN": ch["current_bin"],
-                            "SKU": ch["sku"],
-                            "QTY": int(ch["qty"]),
-                            "BIN AWAL": ch["history"][0],
-                            "TOTAL PERJALANAN": max(1, len(ch["history"]) - 1),
-                            "ALUR MUTASI": " ➔ ".join(ch["history"])
+                        elif "DONE" in st_v or "SELESAI" in st_v:
+                            picking_records.append({
+                                "CABANG": target_branch,
+                                "BIN": bin_v,
+                                "SKU": sku_v,
+                                "QTY": int(qty_v),
+                                "SOURCE": "SALES (DONE)"
+                            })
+
+                # RTO / TF Out 23.00 (jika tidak ada -> otomatis skip)
+                if not df_rto_raw.empty and df_rto_raw.shape[1] >= 7:
+                    r_sku = get_col_flex(df_rto_raw, ["SKU"], 3).apply(clean_sku_val)
+                    r_art = get_col_flex(df_rto_raw, ["ARTIKEL", "ITEM NAME"], 4).fillna("-").astype(str).str.strip()
+                    r_bin = get_col_flex(df_rto_raw, ["BIN"], 5).apply(clean_bin_val)
+                    r_qty = pd.to_numeric(get_col_flex(df_rto_raw, ["QTY TF", "QTY"], 6).fillna("0").astype(str).str.replace(",", "", regex=False), errors="coerce").fillna(0).astype(int)
+                    r_stat = get_col_flex(df_rto_raw, ["STATUS"], 10).fillna("").astype(str).str.strip().str.upper()
+
+                    for sku_v, art_v, bin_v, qty_v, st_v in zip(r_sku, r_art, r_bin, r_qty, r_stat):
+                        if not sku_v or sku_v == "SKU" or not bin_v or qty_v <= 0:
+                            continue
+                        if "CANCEL" in st_v or "BATAL" in st_v:
+                            continue
+                        register_meta(sku_v, "", "", art_v)
+                        picking_records.append({
+                            "CABANG": target_branch,
+                            "BIN": bin_v,
+                            "SKU": sku_v,
+                            "QTY": int(qty_v),
+                            "SOURCE": "RTO (TF OUT)"
                         })
 
-            # ------------------------------------------------------------------
-            # 5. LENGKAPI KOLOM BRAND, SUB KATEGORI, ITEM NAME, & SOH
-            # ------------------------------------------------------------------
-            def lookup_soh(bin_val: str, sku_val: str) -> int:
+                # Mutasi 23.00 (jika tidak ada -> otomatis skip)
+                if not df_mutasi_raw.empty and df_mutasi_raw.shape[1] >= 12:
+                    m_art = get_col_flex(df_mutasi_raw, ["ARTIKEL"], 2).fillna("-").astype(str).str.strip()
+                    m_sku = get_col_flex(df_mutasi_raw, ["SKU"], 3).apply(clean_sku_val)
+                    m_bin_awal = get_col_flex(df_mutasi_raw, ["BIN AWAL"], 5).apply(clean_bin_val)
+                    m_qty = pd.to_numeric(get_col_flex(df_mutasi_raw, ["QTY MTS", "QTY"], 7).fillna("0").astype(str).str.replace(",", "", regex=False), errors="coerce").fillna(0).astype(int)
+                    m_bin_tujuan = get_col_flex(df_mutasi_raw, ["BIN TUJUAN"], 9).apply(clean_bin_val)
+                    m_waktu_raw = get_col_flex(df_mutasi_raw, ["TANGGAL", "WAKTU"], 11)
+                    m_waktu = pd.to_datetime(m_waktu_raw, dayfirst=True, errors="coerce")
+                    mask_nat = m_waktu.isna()
+                    if mask_nat.any():
+                        m_waktu.loc[mask_nat] = pd.to_datetime(m_waktu_raw[mask_nat], errors="coerce")
+
+                    df_mut = pd.DataFrame({
+                        "WAKTU": m_waktu,
+                        "SKU": m_sku,
+                        "ARTIKEL": m_art,
+                        "BIN AWAL": m_bin_awal,
+                        "QTY": m_qty,
+                        "BIN TUJUAN": m_bin_tujuan
+                    })
+                    df_mut = df_mut[(df_mut["SKU"] != "") & (df_mut["SKU"] != "SKU") & (df_mut["BIN TUJUAN"] != "")].copy()
+                    df_mut["SKU_NORM"] = df_mut["SKU"].apply(norm_sku_key)
+
+                    for s_v, a_v in zip(df_mut["SKU"], df_mut["ARTIKEL"]):
+                        register_meta(s_v, "", "", a_v)
+
+                    for sku_n, grp in df_mut.groupby("SKU_NORM", sort=False):
+                        grp_s = grp.sort_values(by="WAKTU", ascending=True, kind="mergesort")
+                        active_chains = []
+                        for _, row in grp_s.iterrows():
+                            b_awal = row["BIN AWAL"]
+                            b_tuj = row["BIN TUJUAN"]
+                            mv_qty = int(row["QTY"]) if int(row["QTY"]) > 0 else 1
+                            matched = False
+                            if b_awal:
+                                for ch in active_chains:
+                                    if ch["current_bin"] == b_awal:
+                                        if ch["qty"] <= mv_qty:
+                                            ch["current_bin"] = b_tuj
+                                            ch["history"].append(b_tuj)
+                                            ch["qty"] = mv_qty
+                                        else:
+                                            ch["qty"] -= mv_qty
+                                            active_chains.append({
+                                                "sku": preferred_sku_map.get(sku_n, row["SKU"]),
+                                                "current_bin": b_tuj,
+                                                "history": ch["history"] + [b_tuj],
+                                                "qty": mv_qty
+                                            })
+                                        matched = True
+                                        break
+                            if not matched:
+                                hist = [b_awal, b_tuj] if b_awal else [b_tuj]
+                                active_chains.append({
+                                    "sku": preferred_sku_map.get(sku_n, row["SKU"]),
+                                    "current_bin": b_tuj,
+                                    "history": hist,
+                                    "qty": mv_qty
+                                })
+                        for ch in active_chains:
+                            putaway_records.append({
+                                "CABANG": target_branch,
+                                "BIN": ch["current_bin"],
+                                "SKU": ch["sku"],
+                                "QTY": int(ch["qty"]),
+                                "BIN AWAL": ch["history"][0],
+                                "TOTAL PERJALANAN": max(1, len(ch["history"]) - 1),
+                                "ALUR MUTASI": " ➔ ".join(ch["history"])
+                            })
+
+                st_stk = "✅" if not df_stock_raw.empty else "⏭️Skip"
+                st_trk = "✅" if not df_sales_raw.empty else "⏭️Skip"
+                st_rto = "✅" if not df_rto_raw.empty else "⏭️Skip"
+                st_mut = "✅" if not df_mutasi_raw.empty else "⏭️Skip"
+                loaded_summary.append(f"{display_name}: Stock({st_stk}) Track({st_trk}) TFOut({st_rto}) Mutasi({st_mut})")
+
+            def lookup_soh(branch_val: str, bin_val: str, sku_val: str) -> int:
                 b_c = clean_bin_val(bin_val)
                 s_c = clean_sku_val(sku_val)
                 s_n = norm_sku_key(s_c)
-                if (b_c, s_c) in soh_exact_map:
-                    return int(soh_exact_map[(b_c, s_c)])
-                return int(soh_norm_map.get((b_c, s_n), 0))
+                if (branch_val, b_c, s_c) in soh_exact_map:
+                    return int(soh_exact_map[(branch_val, b_c, s_c)])
+                if (branch_val, b_c, s_n) in soh_norm_map:
+                    return int(soh_norm_map[(branch_val, b_c, s_n)])
+                return int(soh_bin_fallback.get((b_c, s_n), 0))
 
-            df_pick = pd.DataFrame(picking_records) if picking_records else pd.DataFrame(columns=["BIN", "SKU", "QTY", "SOURCE"])
+            df_pick = pd.DataFrame(picking_records) if picking_records else pd.DataFrame(columns=["CABANG", "BIN", "SKU", "QTY", "SOURCE"])
             if not df_pick.empty:
-                df_pick = df_pick.groupby(["BIN", "SKU", "SOURCE"], as_index=False)["QTY"].sum()
+                df_pick = df_pick.groupby(["CABANG", "BIN", "SKU", "SOURCE"], as_index=False)["QTY"].sum()
                 df_pick["SKU_NORM"] = df_pick["SKU"].apply(norm_sku_key)
                 df_pick["SKU"] = df_pick["SKU_NORM"].map(preferred_sku_map).fillna(df_pick["SKU"])
                 df_pick["BRAND"] = df_pick["SKU_NORM"].map(brand_map).fillna("-")
                 df_pick["SUB KATEGORI"] = df_pick["SKU_NORM"].map(sub_map).fillna("-")
                 df_pick["ITEM NAME"] = df_pick["SKU_NORM"].map(item_name_map).fillna("-")
-                df_pick["SOH (STOCK ON HAND)"] = [lookup_soh(b, s) for b, s in zip(df_pick["BIN"], df_pick["SKU"])]
-                df_pick["PAIR_KEY"] = df_pick["BIN"] + "|" + df_pick["SKU_NORM"]
+                df_pick["SOH (STOCK ON HAND)"] = [lookup_soh(c, b, s) for c, b, s in zip(df_pick["CABANG"], df_pick["BIN"], df_pick["SKU"])]
+                df_pick["PAIR_KEY"] = df_pick["CABANG"] + "|" + df_pick["BIN"] + "|" + df_pick["SKU_NORM"]
             else:
                 df_pick["SKU_NORM"] = []
                 df_pick["BRAND"] = []
@@ -2957,9 +2981,8 @@ class AppState:
                 df_pick["SOH (STOCK ON HAND)"] = []
                 df_pick["PAIR_KEY"] = []
 
-            df_put = pd.DataFrame(putaway_records) if putaway_records else pd.DataFrame(columns=["BIN", "SKU", "QTY", "BIN AWAL", "TOTAL PERJALANAN", "ALUR MUTASI"])
+            df_put = pd.DataFrame(putaway_records) if putaway_records else pd.DataFrame(columns=["CABANG", "BIN", "SKU", "QTY", "BIN AWAL", "TOTAL PERJALANAN", "ALUR MUTASI"])
             if not df_put.empty:
-                # Exclusion Putaway: buang jika BIN akhir mengandung kata default/non-lokasi
                 excl_put_regex = r"DEFAULT|STAGING|STAGGING|KARANTINA|PERBAIKAN|PUTAWAY|DEFECT|REJECT|GARAGE|RESELLER|GIFT"
                 df_put = df_put[~df_put["BIN"].str.contains(excl_put_regex, case=False, na=False, regex=True)].copy()
 
@@ -2970,8 +2993,8 @@ class AppState:
                 df_put["BRAND"] = df_put["SKU_NORM"].map(brand_map).fillna("-")
                 df_put["SUB KATEGORI"] = df_put["SKU_NORM"].map(sub_map).fillna("-")
                 df_put["ITEM NAME"] = df_put["SKU_NORM"].map(item_name_map).fillna("-")
-                df_put["SOH (STOCK ON HAND)"] = [lookup_soh(b, s) for b, s in zip(df_put["BIN"], df_put["SKU"])]
-                df_put["PAIR_KEY"] = df_put["BIN"] + "|" + df_put["SKU_NORM"]
+                df_put["SOH (STOCK ON HAND)"] = [lookup_soh(c, b, s) for c, b, s in zip(df_put["CABANG"], df_put["BIN"], df_put["SKU"])]
+                df_put["PAIR_KEY"] = df_put["CABANG"] + "|" + df_put["BIN"] + "|" + df_put["SKU_NORM"]
             else:
                 df_put["SKU_NORM"] = []
                 df_put["BRAND"] = []
@@ -2980,7 +3003,6 @@ class AppState:
                 df_put["SOH (STOCK ON HAND)"] = []
                 df_put["PAIR_KEY"] = []
 
-            # Kumpulkan daftar unik Brand & Sub Kategori untuk filter UI
             all_brands = sorted({
                 b for b in (list(df_pick["BRAND"].unique()) + list(df_put["BRAND"].unique()))
                 if b and b not in ("-", "NAN", "NONE")
@@ -3003,31 +3025,16 @@ class AppState:
             self.pil_selected_brands.set([])
             self.pil_selected_subs.set([])
 
-            loaded_parts = []
-            if not df_stock_raw.empty: loaded_parts.append(f"Stock: {sh_stock}")
-            if not df_sales_raw.empty: loaded_parts.append(f"Sales: {sh_sales}")
-            if not df_rto_raw.empty: loaded_parts.append(f"RTO: {sh_rto}")
-            if not df_mutasi_raw.empty: loaded_parts.append(f"Mutasi: {sh_mutasi}")
-            else: loaded_parts.append("Mutasi: (Kosong/Tidak tersedia)")
-
-            self.pil_sync_date_label.set(f"{target_dmy_dash} 23.00 WIB ({target_branch})")
-            self.pil_sync_status_msg.set(" • ".join(loaded_parts))
+            self.pil_sync_date_label.set(f"{yest_dmy} 23.00 WIB (JEZ SURABAYA + ONLINE HUB SURABAYA)")
+            self.pil_sync_status_msg.set(" | ".join(loaded_summary))
 
             self._recompute_pil_audit_views()
             self.pil_synced.set(True)
-            return True, f"Sync Berhasil! Data kemarin ({target_dmy_dash} 23.00) untuk {target_branch} siap diaudit."
+            return True, f"Sync Berhasil ({yest_dmy} 23.00)! Sheet yang belum ada otomatis di-skip."
         except Exception as e:
             import traceback
             traceback.print_exc()
             return False, f"Gagal menarik data Spreadsheet: {str(e)}"
-
-    def apply_pil_audit_filters(self, selected_brands, selected_subs):
-        clean_b = [str(x).strip().upper() for x in (selected_brands or []) if str(x).strip()]
-        clean_s = [str(x).strip().upper() for x in (selected_subs or []) if str(x).strip()]
-        self.pil_selected_brands.set(clean_b)
-        self.pil_selected_subs.set(clean_s)
-        if self._pil_cache:
-            self._recompute_pil_audit_views()
 
     def _recompute_pil_audit_views(self):
         cache = self._pil_cache
@@ -3042,7 +3049,6 @@ class AppState:
             sel_brands = self.pil_selected_brands()
             sel_subs = self.pil_selected_subs()
 
-        # 1. Terapkan Filter Brand & Sub Kategori
         if sel_brands:
             if not df_pick.empty:
                 df_pick = df_pick[df_pick["BRAND"].isin(sel_brands)].copy()
@@ -3054,29 +3060,25 @@ class AppState:
             if not df_put.empty:
                 df_put = df_put[df_put["SUB KATEGORI"].isin(sel_subs)].copy()
 
-        # 2. Bangun Unique (BIN, SKU) Pool untuk Picking & Putaway + Tandai TOKO & SHOES/SANDALS
         def build_unique_sku_pool(df_src):
             if df_src.empty:
-                return pd.DataFrame(columns=["BIN", "SKU", "BRAND", "SUB KATEGORI", "ITEM NAME", "SOH (STOCK ON HAND)", "PAIR_KEY", "IS_TOKO", "IS_FW"])
+                return pd.DataFrame(columns=["CABANG", "BIN", "SKU", "BRAND", "SUB KATEGORI", "ITEM NAME", "SOH (STOCK ON HAND)", "PAIR_KEY", "IS_TOKO", "IS_FW"])
             u = df_src.drop_duplicates(subset=["PAIR_KEY"]).copy()
             u["IS_TOKO"] = u["BIN"].str.contains("TOKO", na=False)
             u["IS_FW"] = u["SUB KATEGORI"].isin(["SHOES", "SANDALS"])
-            return u[["BIN", "SKU", "BRAND", "SUB KATEGORI", "ITEM NAME", "SOH (STOCK ON HAND)", "PAIR_KEY", "IS_TOKO", "IS_FW"]].reset_index(drop=True)
+            return u[["CABANG", "BIN", "SKU", "BRAND", "SUB KATEGORI", "ITEM NAME", "SOH (STOCK ON HAND)", "PAIR_KEY", "IS_TOKO", "IS_FW"]].reset_index(drop=True)
 
         u_pick_full = build_unique_sku_pool(df_pick)
         u_put_full = build_unique_sku_pool(df_put)
 
-        # Cari irisannya dulu agar diprioritaskan saat sampling proporsi
         full_match_keys = set(u_pick_full["PAIR_KEY"]).intersection(set(u_put_full["PAIR_KEY"]))
         u_match_full = u_pick_full[u_pick_full["PAIR_KEY"].isin(full_match_keys)].copy() if full_match_keys else u_pick_full.iloc[:0].copy()
         u_match_sel_target = self._sample_with_proportions(u_match_full, self._pil_sync_seed + 1)
         prio_keys = set(u_match_sel_target["PAIR_KEY"]) if not u_match_sel_target.empty else set()
 
-        # 3. Terapkan Proporsi 80/20 & 60/40 pada Picking dan Putaway
         u_pick_sel = self._sample_with_proportions(u_pick_full, self._pil_sync_seed + 2, priority_keys=prio_keys)
         u_put_sel = self._sample_with_proportions(u_put_full, self._pil_sync_seed + 3, priority_keys=prio_keys)
 
-        # Final Match SKU = irisan konsisten dari Picking terpilih & Putaway terpilih
         sel_match_keys = set(u_pick_sel["PAIR_KEY"]).intersection(set(u_put_sel["PAIR_KEY"]))
         u_final_sel = u_pick_sel[u_pick_sel["PAIR_KEY"].isin(sel_match_keys)].copy() if sel_match_keys else u_pick_sel.iloc[:0].copy()
 
@@ -3093,7 +3095,6 @@ class AppState:
         self.pil_sku_prop_info.set(f"{prop_summary_str('Picking', u_pick_sel)}  |  {prop_summary_str('Putaway', u_put_sel)}")
         self.pil_bin_prop_info.set(f"Basis SKU Terpilih — {prop_summary_str('Picking', u_pick_sel)}  |  {prop_summary_str('Putaway', u_put_sel)}")
 
-        # Filter Detail Picking & Putaway agar selaras dengan item terpilih
         sel_pick_keys = set(u_pick_sel["PAIR_KEY"]) if not u_pick_sel.empty else set()
         sel_put_keys = set(u_put_sel["PAIR_KEY"]) if not u_put_sel.empty else set()
 
@@ -3101,13 +3102,13 @@ class AppState:
         df_put_det = df_put[df_put["PAIR_KEY"].isin(sel_put_keys)].copy() if not df_put.empty else df_put
 
         def attach_real_found_sku(df_in: pd.DataFrame) -> pd.DataFrame:
-            cols = ["BIN", "SKU", "BRAND", "SUB KATEGORI", "ITEM NAME", "SOH (STOCK ON HAND)", "REAL DITEMUKAN", "SELISIH"]
+            cols = ["CABANG", "BIN", "SKU", "BRAND", "SUB KATEGORI", "ITEM NAME", "SOH (STOCK ON HAND)", "REAL DITEMUKAN", "SELISIH"]
             if df_in.empty:
                 return pd.DataFrame(columns=cols)
-            out = df_in[["BIN", "SKU", "BRAND", "SUB KATEGORI", "ITEM NAME", "SOH (STOCK ON HAND)"]].sort_values(by=["BIN", "SKU"]).reset_index(drop=True)
+            out = df_in[["CABANG", "BIN", "SKU", "BRAND", "SUB KATEGORI", "ITEM NAME", "SOH (STOCK ON HAND)"]].sort_values(by=["CABANG", "BIN", "SKU"]).reset_index(drop=True)
             reals, diffs = [], []
             for _, r in out.iterrows():
-                rk = f"{r['BIN']}|{r['SKU']}"
+                rk = f"{r['CABANG']}|{r['BIN']}|{r['SKU']}"
                 rv = self._pil_real_found_map.get(("SKU", rk), "")
                 if rv != "":
                     reals.append(str(rv))
@@ -3123,13 +3124,12 @@ class AppState:
         df_sku_uput = attach_real_found_sku(u_put_sel)
         df_sku_final = attach_real_found_sku(u_final_sel)
 
-        pick_det_cols = ["BIN", "SKU", "BRAND", "SUB KATEGORI", "ITEM NAME", "QTY", "SOH (STOCK ON HAND)", "SOURCE"]
-        df_sku_pick_det = df_pick_det[pick_det_cols].sort_values(by=["BIN", "SKU"]).reset_index(drop=True) if not df_pick_det.empty else pd.DataFrame(columns=pick_det_cols)
+        pick_det_cols = ["CABANG", "BIN", "SKU", "BRAND", "SUB KATEGORI", "ITEM NAME", "QTY", "SOH (STOCK ON HAND)", "SOURCE"]
+        df_sku_pick_det = df_pick_det[pick_det_cols].sort_values(by=["CABANG", "BIN", "SKU"]).reset_index(drop=True) if not df_pick_det.empty else pd.DataFrame(columns=pick_det_cols)
 
-        put_det_cols = ["BIN", "SKU", "BRAND", "SUB KATEGORI", "ITEM NAME", "QTY", "SOH (STOCK ON HAND)", "BIN AWAL", "TOTAL PERJALANAN", "ALUR MUTASI"]
-        df_sku_put_det = df_put_det[put_det_cols].sort_values(by=["BIN", "SKU"]).reset_index(drop=True) if not df_put_det.empty else pd.DataFrame(columns=put_det_cols)
+        put_det_cols = ["CABANG", "BIN", "SKU", "BRAND", "SUB KATEGORI", "ITEM NAME", "QTY", "SOH (STOCK ON HAND)", "BIN AWAL", "TOTAL PERJALANAN", "ALUR MUTASI"]
+        df_sku_put_det = df_put_det[put_det_cols].sort_values(by=["CABANG", "BIN", "SKU"]).reset_index(drop=True) if not df_put_det.empty else pd.DataFrame(columns=put_det_cols)
 
-        # Set SKU LEVEL State
         self.ppa_sku_total_picking_qty.set(int(df_sku_pick_det["QTY"].sum()) if not df_sku_pick_det.empty else 0)
         self.ppa_sku_unique_picking_cnt.set(len(df_sku_upick))
         self.ppa_sku_unique_putaway_cnt.set(len(df_sku_uput))
@@ -3154,27 +3154,26 @@ class AppState:
         self.df_ppa_sku_final_rows.set(df_sku_final.fillna("").astype(str).values.tolist() if not df_sku_final.empty else [])
         self.ppa_sku_processed.set(True)
 
-        # ------------------------------------------------------------------
-        # 4. BANGUN BIN LEVEL DARI ITEM TERPILIH + SOH TOTAL BIN
-        # ------------------------------------------------------------------
+        # BIN LEVEL (DARI GABUNGAN SURABAYA + ONLINE HUB SURABAYA)
         bin_soh_map = {}
-        for b_v, _, br_v, sb_v, q_v in bin_stock_rows:
+        for cab_v, b_v, _, br_v, sb_v, q_v in bin_stock_rows:
             if sel_brands and br_v not in sel_brands:
                 continue
             if sel_subs and sb_v not in sel_subs:
                 continue
-            bin_soh_map[b_v] = bin_soh_map.get(b_v, 0) + q_v
+            bin_soh_map[(cab_v, b_v)] = bin_soh_map.get((cab_v, b_v), 0) + q_v
 
         def agg_bin_table(df_u_sku: pd.DataFrame) -> pd.DataFrame:
-            cols = ["BIN", "BRAND", "SUB KATEGORI", "SOH (TOTAL BIN)", "REAL DITEMUKAN", "SELISIH"]
+            cols = ["CABANG", "BIN", "BRAND", "SUB KATEGORI", "SOH (TOTAL BIN)", "REAL DITEMUKAN", "SELISIH"]
             if df_u_sku.empty:
                 return pd.DataFrame(columns=cols)
             rows_b = []
-            for bn, grp in df_u_sku.groupby("BIN", sort=True):
+            for (cab, bn), grp in df_u_sku.groupby(["CABANG", "BIN"], sort=True):
                 brands_str = ", ".join(sorted({x for x in grp["BRAND"] if x and x != "-"})) or "-"
                 subs_str = ", ".join(sorted({x for x in grp["SUB KATEGORI"] if x and x != "-"})) or "-"
-                soh_bin = int(bin_soh_map.get(bn, grp["SOH (STOCK ON HAND)"].sum()))
-                rv = self._pil_real_found_map.get(("BIN", bn), "")
+                soh_bin = int(bin_soh_map.get((cab, bn), grp["SOH (STOCK ON HAND)"].sum()))
+                rk = f"{cab}|{bn}"
+                rv = self._pil_real_found_map.get(("BIN", rk), "")
                 if rv != "":
                     real_s = str(rv)
                     diff_s = str(safe_int(rv, 0) - soh_bin)
@@ -3182,6 +3181,7 @@ class AppState:
                     real_s = ""
                     diff_s = "-"
                 rows_b.append({
+                    "CABANG": cab,
                     "BIN": bn,
                     "BRAND": brands_str,
                     "SUB KATEGORI": subs_str,
@@ -3193,14 +3193,22 @@ class AppState:
 
         df_bin_upick = agg_bin_table(u_pick_sel)
         df_bin_uput = agg_bin_table(u_put_sel)
-        match_bins = sorted(list(set(df_bin_upick["BIN"]).intersection(set(df_bin_uput["BIN"])))) if (not df_bin_upick.empty and not df_bin_uput.empty) else []
-        df_bin_final = df_bin_upick[df_bin_upick["BIN"].isin(match_bins)].copy().reset_index(drop=True) if match_bins else pd.DataFrame(columns=["BIN", "BRAND", "SUB KATEGORI", "SOH (TOTAL BIN)", "REAL DITEMUKAN", "SELISIH"])
 
-        bin_pick_det_cols = ["SKU", "BRAND", "SUB KATEGORI", "ITEM NAME", "BIN", "QTY", "SOURCE"]
-        df_bin_pick_det = df_pick_det[bin_pick_det_cols].sort_values(by=["BIN", "SKU"]).reset_index(drop=True) if not df_pick_det.empty else pd.DataFrame(columns=bin_pick_det_cols)
+        set_pick_cb = set(zip(df_bin_upick["CABANG"], df_bin_upick["BIN"])) if not df_bin_upick.empty else set()
+        set_put_cb = set(zip(df_bin_uput["CABANG"], df_bin_uput["BIN"])) if not df_bin_uput.empty else set()
+        match_cb = set_pick_cb.intersection(set_put_cb)
 
-        bin_put_det_cols = ["SKU", "BRAND", "SUB KATEGORI", "ITEM NAME", "BIN AWAL", "BIN", "TOTAL PERJALANAN", "ALUR MUTASI"]
-        df_bin_put_det = df_put_det[bin_put_det_cols].rename(columns={"BIN": "LAST BIN MUTASI"}).sort_values(by=["LAST BIN MUTASI", "SKU"]).reset_index(drop=True) if not df_put_det.empty else pd.DataFrame(columns=["SKU", "BRAND", "SUB KATEGORI", "ITEM NAME", "BIN AWAL", "LAST BIN MUTASI", "TOTAL PERJALANAN", "ALUR MUTASI"])
+        if match_cb:
+            mask_mb = [(c, b) in match_cb for c, b in zip(df_bin_upick["CABANG"], df_bin_upick["BIN"])]
+            df_bin_final = df_bin_upick.loc[mask_mb].reset_index(drop=True)
+        else:
+            df_bin_final = pd.DataFrame(columns=["CABANG", "BIN", "BRAND", "SUB KATEGORI", "SOH (TOTAL BIN)", "REAL DITEMUKAN", "SELISIH"])
+
+        bin_pick_det_cols = ["CABANG", "SKU", "BRAND", "SUB KATEGORI", "ITEM NAME", "BIN", "QTY", "SOURCE"]
+        df_bin_pick_det = df_pick_det[bin_pick_det_cols].sort_values(by=["CABANG", "BIN", "SKU"]).reset_index(drop=True) if not df_pick_det.empty else pd.DataFrame(columns=bin_pick_det_cols)
+
+        bin_put_det_cols = ["CABANG", "SKU", "BRAND", "SUB KATEGORI", "ITEM NAME", "BIN AWAL", "BIN", "TOTAL PERJALANAN", "ALUR MUTASI"]
+        df_bin_put_det = df_put_det[bin_put_det_cols].rename(columns={"BIN": "LAST BIN MUTASI"}).sort_values(by=["CABANG", "LAST BIN MUTASI", "SKU"]).reset_index(drop=True) if not df_put_det.empty else pd.DataFrame(columns=["CABANG", "SKU", "BRAND", "SUB KATEGORI", "ITEM NAME", "BIN AWAL", "LAST BIN MUTASI", "TOTAL PERJALANAN", "ALUR MUTASI"])
 
         self.ppa_total_picking_qty.set(int(df_bin_pick_det["QTY"].sum()) if not df_bin_pick_det.empty else 0)
         self.ppa_unique_picking_bin.set(len(df_bin_upick))
@@ -3227,7 +3235,6 @@ class AppState:
         self.ppa_processed.set(True)
 
     def update_pil_real_found(self, level_name: str, row_key: str, real_val_str: str):
-        """Simpan input REAL DITEMUKAN dari browser langsung ke _raw_df untuk Excel export (tanpa re-render tabel)."""
         lvl = str(level_name).strip().upper()
         val_clean = str(real_val_str or "").strip()
 
@@ -3239,11 +3246,11 @@ class AppState:
         if lvl == "SKU":
             dfs = [self._raw_df_ppa_sku_upicking, self._raw_df_ppa_sku_uputaway, self._raw_df_ppa_sku_final]
             soh_col = "SOH (STOCK ON HAND)"
-            make_key = lambda r: f"{r['BIN']}|{r['SKU']}"
+            make_key = lambda r: f"{r['CABANG']}|{r['BIN']}|{r['SKU']}"
         else:
             dfs = [self._raw_df_ppa_upicking, self._raw_df_ppa_uputaway, self._raw_df_ppa_final]
             soh_col = "SOH (TOTAL BIN)"
-            make_key = lambda r: f"{r['BIN']}"
+            make_key = lambda r: f"{r['CABANG']}|{r['BIN']}"
 
         for df_t in dfs:
             if df_t is None or df_t.empty or "REAL DITEMUKAN" not in df_t.columns:

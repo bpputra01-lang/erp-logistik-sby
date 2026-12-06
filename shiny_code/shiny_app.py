@@ -3805,8 +3805,7 @@ def server(input: Inputs, output: Outputs, session: Session):
     @reactive.Effect
     @reactive.event(input.btn_sync_pil_audit_gsheet)
     def _on_sync_pil_audit_gsheet():
-        br = state.pil_branch_selected()
-        succ, msg = state.sync_pil_audit_from_gsheet(br, force_refresh=True)
+        succ, msg = state.sync_pil_audit_from_gsheet(force_refresh=True)
         ui.insert_ui(ui.tags.script("if (window.hideGlobalSpinner) window.hideGlobalSpinner();"), selector="head", where="beforeEnd")
         if succ:
             state.show_success_modal.set(True)
@@ -3814,7 +3813,6 @@ def server(input: Inputs, output: Outputs, session: Session):
         else:
             state.error_modal_message.set(msg)
             state.show_error_modal.set(True)
-
     @render.ui
     def pil_filter_container_ui():
         if not state.pil_synced():
@@ -3876,15 +3874,10 @@ def server(input: Inputs, output: Outputs, session: Session):
             ui.div(
                 ui.div(
                     ui.h4(f"🔄 Tarik Data Otomatis Spreadsheet (Kemarin 23.00 WIB) — {lvl}", style="font-size: 15px; font-weight: 800; color: #1A202C; margin: 0 0 4px 0;"),
-                    ui.p("Stock, Sales (Tracking), & RTO (TF Out) dari Spreadsheet 1 • Mutasi dari Spreadsheet 2 (otomatis data kemarin jam 23.00 WIB).", style="color: #718096; font-size: 12px; margin: 0;"),
+                    ui.p("Gabungan JEZ SURABAYA + ONLINE HUB SURABAYA (Stock, Tracking & TF Out dari SP1 • Mutasi dari SP2).", style="color: #718096; font-size: 12px; margin: 0;"),
                 ),
                 ui.div(
-                    ui.tags.select(
-                        *[ui.tags.option(b, value=b, selected=(b == cur_branch)) for b in branches],
-                        id="pil_branch_select",
-                        onchange="Shiny.setInputValue('change_pil_branch', this.value, {priority: 'event'})",
-                        style="padding: 8px 12px; border-radius: 8px; border: 1.5px solid #CBD5E0; font-weight: 800; font-size: 12.5px; background: white; cursor: pointer; min-width: 210px;"
-                    ),
+                    ui.span("🏢 JEZ SURABAYA + ONLINE HUB SBY", style="background: #EDF2F7; color: #1A202C; font-weight: 800; font-size: 12px; padding: 8px 14px; border-radius: 8px; border: 1.5px solid #CBD5E0;"),
                     ui.tags.button(
                         ui.tags.span(ui.tags.i(class_="fa-solid fa-file-excel", style="margin-right: 6px; font-size: 13px;"), "SYNC DATA SPREADSHEET"),
                         onclick="window.showGlobalSpinner(); Shiny.setInputValue('btn_sync_pil_audit_gsheet', Math.random(), {priority: 'event'});",
