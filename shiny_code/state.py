@@ -787,6 +787,22 @@ class AppState:
         self.pil_sku_prop_info = reactive.Value("")
         self.pil_bin_prop_info = reactive.Value("")
         self.ppa_final_matching_soh = reactive.Value(0)
+        # --- METRIK PERBANDINGAN NORMAL VS PROPORSI VS DIBUANG ---
+        self.pil_sku_norm_pick = reactive.Value(0)
+        self.pil_sku_norm_put = reactive.Value(0)
+        self.pil_sku_norm_match = reactive.Value(0)
+        self.pil_sku_drop_pick = reactive.Value(0)
+        self.pil_sku_drop_put = reactive.Value(0)
+        self.pil_sku_drop_match = reactive.Value(0)
+
+        self.pil_bin_norm_pick = reactive.Value(0)
+        self.pil_bin_norm_put = reactive.Value(0)
+        self.pil_bin_norm_match = reactive.Value(0)
+        self.pil_bin_drop_pick = reactive.Value(0)
+        self.pil_bin_drop_put = reactive.Value(0)
+        self.pil_bin_drop_match = reactive.Value(0)
+
+        self.pil_put_excl_cnt = reactive.Value(0)
 
         self._pil_sync_seed = 42
         self._pil_cache = {}
@@ -3042,10 +3058,13 @@ class AppState:
                 df_pick["PAIR_KEY"] = []
 
             df_put = pd.DataFrame(putaway_records) if putaway_records else pd.DataFrame(columns=["BIN", "SKU", "QTY", "BIN AWAL", "TOTAL PERJALANAN", "ALUR MUTASI"])
+            put_excl_count = 0
             if not df_put.empty:
-                # Eksklusi Putaway yang BIN akhirnya BIN default / buffer
                 excl_put_regex = r"DEFAULT|STAGING|STAGGING|KARANTINA|PERBAIKAN|PUTAWAY|DEFECT|REJECT|GARAGE|RESELLER|GIFT"
-                df_put = df_put[~df_put["BIN"].str.contains(excl_put_regex, case=False, na=False, regex=True)].copy()
+                mask_excl_put = df_put["BIN"].str.contains(excl_put_regex, case=False, na=False, regex=True)
+                put_excl_count = int(mask_excl_put.sum())
+                df_put = df_put[~mask_excl_put].copy()
+            self.pil_put_excl_cnt.set(put_excl_count)
 
             if not df_put.empty:
                 df_put = df_put.drop_duplicates().reset_index(drop=True)
@@ -3135,14 +3154,28 @@ class AppState:
             u["IS_FW"] = u["SUB KATEGORI"].isin(["SHOES", "SANDALS"])
             return u[["BIN", "SKU", "BRAND", "SUB KATEGORI", "ITEM NAME", "SOH (STOCK ON HAND)", "PAIR_KEY", "IS_TOKO", "IS_FW"]].reset_index(drop=True)
 
+        # ======================================================================
+        # TAHAP 1: RUNNING NORMAL (TANPA PROPORSI)
+        # ======================================================================
         u_pick_full = build_unique_sku_pool(df_pick)
         u_put_full = build_unique_sku_pool(df_put)
-
         full_match_keys = set(u_pick_full["PAIR_KEY"]).intersection(set(u_put_full["PAIR_KEY"]))
-        prio_keys = full_match_keys
 
-        u_pick_sel = self._sample_with_proportions(u_pick_full, self._pil_sync_seed + 2, priority_keys=prio_keys)
-        u_put_sel = self._sample_with_proportions(u_put_full, self._pil_sync_seed + 3, priority_keys=prio_keys)
+        sku_norm_pick = len(u_pick_full)
+        sku_norm_put = len(u_put_full)
+        sku_norm_match = len(full_match_keys)
+
+        bin_pick_set_norm = set(u_pick_full["BIN"].unique()) if not u_pick_full.empty else set()
+        bin_put_set_norm = set(u_put_full["BIN"].unique()) if not u_put_full.empty else set()
+        bin_norm_pick = len(bin_pick_set_norm)
+        bin_norm_put = len(bin_put_set_norm)
+        bin_norm_match = len(bin_pick_set_norm.intersection(bin_put_set_norm))
+
+        # ======================================================================
+        # TAHAP 2: TERAPKAN PROPORSI (80/20 TOKO & 60/40 SUB KATEGORI)
+        # ======================================================================
+        u_pick_sel = self._sample_with_proportions(u_pick_full, self._pil_sync_seed + 2, priority_keys=full_match_keys)
+        u_put_sel = self._sample_with_proportions(u_put_full, self._pil_sync_seed + 3, priority_keys=full_match_keys)
 
         sel_match_keys = set(u_pick_sel["PAIR_KEY"]).intersection(set(u_put_sel["PAIR_KEY"]))
         u_final_sel = u_pick_sel[u_pick_sel["PAIR_KEY"].isin(sel_match_keys)].copy() if sel_match_keys else u_pick_sel.iloc[:0].copy()
@@ -3157,8 +3190,9 @@ class AppState:
             p_nonfw = 100.0 - p_fw
             return f"{label} ({tot:,}): {p_toko:.0f}% TOKO / {p_other:.0f}% Random • {p_nonfw:.0f}% Non-Shoes/Sandals / {p_fw:.0f}% Shoes/Sandals"
 
-        self.pil_sku_prop_info.set(f"{prop_summary_str('Picking', u_pick_sel)}  |  {prop_summary_str('Putaway', u_put_sel)}")
-        self.pil_bin_prop_info.set(f"Basis SKU Terpilih — {prop_summary_str('Picking', u_pick_sel)}  |  {prop_summary_str('Putaway', u_put_sel)}")
+        excl_info = f"  |  BIN Default Putaway Dikecualikan: {self.pil_put_excl_cnt():,} baris" if self.pil_put_excl_cnt() > 0 else ""
+        self.pil_sku_prop_info.set(f"{prop_summary_str('Picking', u_pick_sel)}  |  {prop_summary_str('Putaway', u_put_sel)}{excl_info}")
+        self.pil_bin_prop_info.set(f"Basis SKU Terpilih — {prop_summary_str('Picking', u_pick_sel)}  |  {prop_summary_str('Putaway', u_put_sel)}{excl_info}")
 
         sel_pick_keys = set(u_pick_sel["PAIR_KEY"]) if not u_pick_sel.empty else set()
         sel_put_keys = set(u_put_sel["PAIR_KEY"]) if not u_put_sel.empty else set()
@@ -3195,10 +3229,22 @@ class AppState:
         put_det_cols = ["BIN", "SKU", "BRAND", "SUB KATEGORI", "ITEM NAME", "QTY", "SOH (STOCK ON HAND)", "BIN AWAL", "TOTAL PERJALANAN", "ALUR MUTASI"]
         df_sku_put_det = df_put_det[put_det_cols].sort_values(by=["BIN", "SKU"]).reset_index(drop=True) if not df_put_det.empty else pd.DataFrame(columns=put_det_cols)
 
+        # Update Metrik Normal vs Proporsi vs Dibuang (SKU LEVEL)
+        sku_prop_pick = len(df_sku_upick)
+        sku_prop_put = len(df_sku_uput)
+        sku_prop_match = len(df_sku_final)
+
+        self.pil_sku_norm_pick.set(sku_norm_pick)
+        self.pil_sku_norm_put.set(sku_norm_put)
+        self.pil_sku_norm_match.set(sku_norm_match)
+        self.pil_sku_drop_pick.set(max(0, sku_norm_pick - sku_prop_pick))
+        self.pil_sku_drop_put.set(max(0, sku_norm_put - sku_prop_put))
+        self.pil_sku_drop_match.set(max(0, sku_norm_match - sku_prop_match))
+
         self.ppa_sku_total_picking_qty.set(int(df_sku_pick_det["QTY"].sum()) if not df_sku_pick_det.empty else 0)
-        self.ppa_sku_unique_picking_cnt.set(len(df_sku_upick))
-        self.ppa_sku_unique_putaway_cnt.set(len(df_sku_uput))
-        self.ppa_sku_final_matching_cnt.set(len(df_sku_final))
+        self.ppa_sku_unique_picking_cnt.set(sku_prop_pick)
+        self.ppa_sku_unique_putaway_cnt.set(sku_prop_put)
+        self.ppa_sku_final_matching_cnt.set(sku_prop_match)
         self.ppa_sku_final_matching_soh.set(int(df_sku_final["SOH (STOCK ON HAND)"].sum()) if not df_sku_final.empty else 0)
 
         self._raw_df_ppa_sku_picking = df_sku_pick_det
@@ -3265,10 +3311,22 @@ class AppState:
         bin_put_det_cols = ["SKU", "BRAND", "SUB KATEGORI", "ITEM NAME", "BIN AWAL", "BIN", "TOTAL PERJALANAN", "ALUR MUTASI"]
         df_bin_put_det = df_put_det[bin_put_det_cols].rename(columns={"BIN": "LAST BIN MUTASI"}).sort_values(by=["LAST BIN MUTASI", "SKU"]).reset_index(drop=True) if not df_put_det.empty else pd.DataFrame(columns=["SKU", "BRAND", "SUB KATEGORI", "ITEM NAME", "BIN AWAL", "LAST BIN MUTASI", "TOTAL PERJALANAN", "ALUR MUTASI"])
 
+        # Update Metrik Normal vs Proporsi vs Dibuang (BIN LEVEL)
+        bin_prop_pick = len(df_bin_upick)
+        bin_prop_put = len(df_bin_uput)
+        bin_prop_match = len(df_bin_final)
+
+        self.pil_bin_norm_pick.set(bin_norm_pick)
+        self.pil_bin_norm_put.set(bin_norm_put)
+        self.pil_bin_norm_match.set(bin_norm_match)
+        self.pil_bin_drop_pick.set(max(0, bin_norm_pick - bin_prop_pick))
+        self.pil_bin_drop_put.set(max(0, bin_norm_put - bin_prop_put))
+        self.pil_bin_drop_match.set(max(0, bin_norm_match - bin_prop_match))
+
         self.ppa_total_picking_qty.set(int(df_bin_pick_det["QTY"].sum()) if not df_bin_pick_det.empty else 0)
-        self.ppa_unique_picking_bin.set(len(df_bin_upick))
-        self.ppa_unique_putaway_bin.set(len(df_bin_uput))
-        self.ppa_final_matching_bin.set(len(df_bin_final))
+        self.ppa_unique_picking_bin.set(bin_prop_pick)
+        self.ppa_unique_putaway_bin.set(bin_prop_put)
+        self.ppa_final_matching_bin.set(bin_prop_match)
         self.ppa_final_matching_soh.set(int(df_bin_final["SOH (TOTAL BIN)"].sum()) if not df_bin_final.empty else 0)
 
         self._raw_df_ppa_picking = df_bin_pick_det

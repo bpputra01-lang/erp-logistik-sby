@@ -1454,15 +1454,39 @@ def server(input: Inputs, output: Outputs, session: Session):
                 style="background: #FFF5F5; color: #E53E3E; font-weight: bold; padding: 1.25rem; border-radius: 8px; text-align: center;"
             )
 
+        bn_pk, bn_pt, bn_mt = state.pil_bin_norm_pick(), state.pil_bin_norm_put(), state.pil_bin_norm_match()
+        bp_pk, bp_pt, bp_mt = state.ppa_unique_picking_bin(), state.ppa_unique_putaway_bin(), state.ppa_final_matching_bin()
+        bd_pk, bd_pt, bd_mt = state.pil_bin_drop_pick(), state.pil_bin_drop_put(), state.pil_bin_drop_match()
+
+        def _cmp_card(title, main_val, sub_val, color, icon_cls):
+            return ui.div(
+                ui.div(
+                    ui.span(title, style="color: #A0AEC0; font-size: 11px; font-weight: 800; letter-spacing: 0.4px;"),
+                    ui.tags.i(class_=icon_cls, style=f"color: {color}; font-size: 15px;"),
+                    style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;"
+                ),
+                ui.div(main_val, style=f"color: {color}; font-size: 22px; font-weight: 900; line-height: 1.1; margin-bottom: 4px;"),
+                ui.div(sub_val, style="color: #CBD5E0; font-size: 11.5px; font-weight: 600;"),
+                style=f"background: #1A1A1A; padding: 1rem 1.2rem; border-radius: 8px; border-left: 4px solid {color}; width: 100%;"
+            )
+
+        comparison_cards = ui.div(
+            _cmp_card("📊 TOTAL NORMAL (TANPA PROPORSI)", f"{bn_pk + bn_pt:,} BIN", f"Pick: {bn_pk:,} • Put: {bn_pt:,} • Final Match: {bn_mt:,}", "#38BDF8", "fa-solid fa-layer-group"),
+            _cmp_card("✅ MASUK LIST (SETELAH PROPORSI)", f"{bp_pk + bp_pt:,} BIN", f"Pick: {bp_pk:,} • Put: {bp_pt:,} • Final Match: {bp_mt:,}", "#10B981", "fa-solid fa-filter-circle-dollar"),
+            _cmp_card("🗑️ DIBUANG OLEH PROPORSI", f"{bd_pk + bd_pt:,} BIN", f"Pick: -{bd_pk:,} • Put: -{bd_pt:,} • Match: -{bd_mt:,}", "#E53E3E", "fa-solid fa-trash-can"),
+            style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 1rem; width: 100%; margin-bottom: 1rem;"
+        )
+
         return ui.div(
             ui.hr(style="margin: 1.5rem 0; border-color: #CBD5E0;"),
             ui.h4("📋 RINGKASAN DETAIL AUDIT (BIN LEVEL)", style="font-size: 16px; color: #010B13; font-weight: 800; margin-bottom: 0.5rem;"),
             ui.p(state.pil_bin_prop_info(), style="font-size: 12px; font-weight: 700; color: #2B6CB0; background: #EBF8FF; padding: 8px 12px; border-radius: 6px; margin-bottom: 1rem;"),
+            comparison_cards,
             ui.div(
                 dark_metric_box("🔢 Total QTY Picking", f"{state.ppa_total_picking_qty():,} PCS", "#C5A059"),
-                dark_metric_box("🎯 Unique BIN Picking", f"{state.ppa_unique_picking_bin():,} BIN", "#3182CE"),
-                dark_metric_box("🎯 Unique BIN Putaway", f"{state.ppa_unique_putaway_bin():,} BIN", "#10B981"),
-                dark_metric_box("✅ Final Match BIN Audit", f"{state.ppa_final_matching_bin():,} BIN", "#E50914"),
+                dark_metric_box("🎯 Unique BIN Picking", f"{bp_pk:,} BIN", "#3182CE"),
+                dark_metric_box("🎯 Unique BIN Putaway", f"{bp_pt:,} BIN", "#10B981"),
+                dark_metric_box("✅ Final Match BIN Audit", f"{bp_mt:,} BIN", "#E50914"),
                 dark_metric_box("🏭 Total SOH (Final Match)", f"{state.ppa_final_matching_soh():,} PCS", "#38BDF8"),
                 style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1rem; width: 100%; margin-bottom: 1.25rem;"
             ),
@@ -1483,7 +1507,6 @@ def server(input: Inputs, output: Outputs, session: Session):
             ),
             style="width: 100%; background: white; padding: 1.5rem; border-radius: 12px; border: 1px solid #E2E8F0;"
         )
-
     @render.download(
         filename=lambda: f"REPORT_PUTAWAY_PICKING_BIN_LEVEL_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx"
     )
@@ -3965,15 +3988,39 @@ def server(input: Inputs, output: Outputs, session: Session):
                 style="background: #FFF5F5; color: #E53E3E; font-weight: bold; padding: 1.25rem; border-radius: 8px; text-align: center;"
             )
 
+        sn_pk, sn_pt, sn_mt = state.pil_sku_norm_pick(), state.pil_sku_norm_put(), state.pil_sku_norm_match()
+        sp_pk, sp_pt, sp_mt = state.ppa_sku_unique_picking_cnt(), state.ppa_sku_unique_putaway_cnt(), state.ppa_sku_final_matching_cnt()
+        sd_pk, sd_pt, sd_mt = state.pil_sku_drop_pick(), state.pil_sku_drop_put(), state.pil_sku_drop_match()
+
+        def _cmp_card(title, main_val, sub_val, color, icon_cls):
+            return ui.div(
+                ui.div(
+                    ui.span(title, style="color: #A0AEC0; font-size: 11px; font-weight: 800; letter-spacing: 0.4px;"),
+                    ui.tags.i(class_=icon_cls, style=f"color: {color}; font-size: 15px;"),
+                    style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;"
+                ),
+                ui.div(main_val, style=f"color: {color}; font-size: 22px; font-weight: 900; line-height: 1.1; margin-bottom: 4px;"),
+                ui.div(sub_val, style="color: #CBD5E0; font-size: 11.5px; font-weight: 600;"),
+                style=f"background: #1A1A1A; padding: 1rem 1.2rem; border-radius: 8px; border-left: 4px solid {color}; width: 100%;"
+            )
+
+        comparison_cards = ui.div(
+            _cmp_card("📊 TOTAL NORMAL (TANPA PROPORSI)", f"{sn_pk + sn_pt:,} ITEM", f"Pick: {sn_pk:,} • Put: {sn_pt:,} • Final Match: {sn_mt:,}", "#38BDF8", "fa-solid fa-layer-group"),
+            _cmp_card("✅ MASUK LIST (SETELAH PROPORSI)", f"{sp_pk + sp_pt:,} ITEM", f"Pick: {sp_pk:,} • Put: {sp_pt:,} • Final Match: {sp_mt:,}", "#10B981", "fa-solid fa-filter-circle-dollar"),
+            _cmp_card("🗑️ DIBUANG OLEH PROPORSI", f"{sd_pk + sd_pt:,} ITEM", f"Pick: -{sd_pk:,} • Put: -{sd_pt:,} • Match: -{sd_mt:,}", "#E53E3E", "fa-solid fa-trash-can"),
+            style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 1rem; width: 100%; margin-bottom: 1rem;"
+        )
+
         return ui.div(
             ui.hr(style="margin: 1.5rem 0; border-color: #CBD5E0;"),
             ui.h4("📋 RINGKASAN DETAIL AUDIT (SKU & BIN LEVEL)", style="font-size: 16px; color: #010B13; font-weight: 800; margin-bottom: 0.5rem;"),
             ui.p(state.pil_sku_prop_info(), style="font-size: 12px; font-weight: 700; color: #2B6CB0; background: #EBF8FF; padding: 8px 12px; border-radius: 6px; margin-bottom: 1rem;"),
+            comparison_cards,
             ui.div(
                 dark_metric_box("🔢 Total QTY Picking", f"{state.ppa_sku_total_picking_qty():,} PCS", "#C5A059"),
-                dark_metric_box("🎯 Unique BIN & SKU Picking", f"{state.ppa_sku_unique_picking_cnt():,} ITEM", "#3182CE"),
-                dark_metric_box("📦 Unique BIN & SKU Putaway", f"{state.ppa_sku_unique_putaway_cnt():,} ITEM", "#10B981"),
-                dark_metric_box("✅ Final Match (BIN & SKU)", f"{state.ppa_sku_final_matching_cnt():,} ITEM", "#E50914"),
+                dark_metric_box("🎯 Unique BIN & SKU Picking", f"{sp_pk:,} ITEM", "#3182CE"),
+                dark_metric_box("📦 Unique BIN & SKU Putaway", f"{sp_pt:,} ITEM", "#10B981"),
+                dark_metric_box("✅ Final Match (BIN & SKU)", f"{sp_mt:,} ITEM", "#E50914"),
                 dark_metric_box("🏭 Total SOH (Final Match)", f"{state.ppa_sku_final_matching_soh():,} PCS", "#38BDF8"),
                 style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1rem; width: 100%; margin-bottom: 1.25rem;"
             ),
