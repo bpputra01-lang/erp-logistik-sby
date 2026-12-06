@@ -2603,7 +2603,6 @@ def warehouse_activity_monitor_view(state: AppState):
         ui.div(
             ui.div(
                 ui.h4("Warehouse Activity Monitor", style="font-size: 16px; font-weight: 800; color: #1A202C; margin: 0 0 4px 0;"),
-                ui.p(f"Last Sync: {state.ll01_last_sync()} • Filter global mengontrol ringkasan tree dan seluruh tab.", style="color: #718096; font-size: 12px; margin: 0;")
             ),
             ui.tags.button(
                 ui.tags.i(class_="fa-solid fa-arrows-rotate", style="margin-right: 6px;"), "REFRESH DATA CLOUD",

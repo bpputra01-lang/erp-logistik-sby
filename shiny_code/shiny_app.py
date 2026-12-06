@@ -3395,10 +3395,6 @@ def server(input: Inputs, output: Outputs, session: Session):
     def bs_header_status_ui():
         return ui.div(
             ui.h4("Balancing Stock & Dynamic Distribution", style="font-size: 16px; font-weight: 800; color: #1A202C; margin: 0 0 4px 0;"),
-            ui.span(
-                f"Sumber: {state.bs_data_source()} • Last Sync: {state.bs_last_sync_time()}",
-                style="color: #2B6CB0; font-weight: 700; font-size: 12px; display: block; margin-bottom: 2px;"
-            ),
             ui.p(
                 "Data ditarik dari Google Spreadsheet ('STOCK SURABAYA', 'STOCK ONLINE HUB SBY', 'PREV', 'SALES SURABAYA', & 'SALES ONLINE HUB SBY').",
                 style="color: #718096; font-size: 12px; margin: 0;"
@@ -4125,7 +4121,7 @@ def server(input: Inputs, output: Outputs, session: Session):
         return ui.div(
             ui.h4("Percentage Display & Refill Toko", style="font-size: 16px; font-weight: 800; color: #1A202C; margin: 0 0 4px 0;"),
             ui.span(
-                f"Cabang Terpilih: {state.pd_selected_branch()} • Sumber: {state.pd_data_source()} • Last Sync: {state.pd_last_sync_time()}",
+                f"Cabang Terpilih: {state.pd_selected_branch()} • Sumber: {state.pd_data_source()}",
                 style="color: #2B6CB0; font-weight: 700; font-size: 12px; display: block; margin-bottom: 2px;"
             ),
             ui.span(
@@ -4170,7 +4166,7 @@ def server(input: Inputs, output: Outputs, session: Session):
         return ui.div(
             ui.h4("Percentage Display & Refill Toko", style="font-size: 16px; font-weight: 800; color: #1A202C; margin: 0 0 4px 0;"),
             ui.span(
-                f"Cabang Terpilih: {state.pd_selected_branch()} • Sumber: {state.pd_data_source()} • Last Sync: {state.pd_last_sync_time()}{prev_info}",
+                f"Cabang Terpilih: {state.pd_selected_branch()} • Sumber: {state.pd_data_source()}",
                 style="color: #2B6CB0; font-weight: 700; font-size: 12px; display: block; margin-bottom: 2px;"
             ),
             ui.span(
@@ -8431,7 +8427,6 @@ def server(input: Inputs, output: Outputs, session: Session):
 
         proportion_bar = ui.div(
             ui.div(
-                ui.span(f"Proporsi Kepatuhan Isi Koli (Last Sync: {state.rk_last_sync()}{prev_lbl})", style="font-size: 12.5px; font-weight: 800; color: #1A202C;"),
                 ui.span(f"Genap: {pct_genap:.1f}%  |  Perlu Reloc: {pct_reloc:.1f}%", style="font-size: 12px; font-weight: 800; color: #4A5568;"),
                 style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; flex-wrap: wrap; gap: 6px;"
             ),
