@@ -2629,11 +2629,6 @@ class AppState:
     # PUTAWAY & PICKING AUDIT (MANUAL UPLOADER + FILTER + PROPORSI + REAL)
     # ==========================================================================
     def _sample_with_proportions(self, df_pool: pd.DataFrame, seed: int, priority_keys: set = None, key_col: str = "PAIR_KEY") -> pd.DataFrame:
-        """
-        Kombinasi 2 proporsi sekaligus:
-        1. 80% SKU di BIN mengandung TOKO + 20% random dari BIN manapun
-        2. 60% Sub Category selain SHOES & SANDALS + 40% Sub Category SHOES & SANDALS
-        """
         if df_pool is None or df_pool.empty:
             return df_pool
 
@@ -2665,7 +2660,9 @@ class AppState:
         has_nonfw = (n1 + n3) > 0
         has_fw = (n2 + n4) > 0
 
+        # 1. Coba solver eksak (80/20 TOKO & 60/40 Sub Kategori)
         best_alloc = None
+        best_n = 0
         for n_cand in range(total_avail, 0, -1):
             t_nonfw = int(round(0.60 * n_cand)) if (has_nonfw and has_fw) else (n_cand if has_nonfw else 0)
             t_fw = n_cand - t_nonfw
@@ -2692,27 +2689,35 @@ class AppState:
 
             if 0 <= x1 <= n1 and 0 <= x2 <= n2 and 0 <= x3 <= n3 and 0 <= x4 <= n4:
                 best_alloc = (x1, x2, x3, x4)
+                best_n = n_cand
                 break
 
-        if best_alloc is None:
+        # 2. Cegah list menciut ekstrem kalau salah satu Sub Kategori (mis. Shoes/Sandals) sedikit
+        toko_avail = n1 + n2
+        other_avail = n3 + n4
+        if has_toko and has_other:
+            natural_n = min(total_avail, int(toko_avail / 0.80))
+        else:
+            natural_n = total_avail
+
+        if best_alloc is None or (natural_n >= 15 and best_n < int(0.50 * natural_n)):
             if has_toko and has_other:
-                max_n_toko = min(total_avail, int((n1 + n2) / 0.80))
-                t_toko = min(n1 + n2, max(1, int(round(0.80 * max_n_toko))))
-                t_other = min(n3 + n4, max_n_toko - t_toko)
+                t_toko = min(toko_avail, max(1, int(round(0.80 * natural_n))))
+                t_other = min(other_avail, natural_n - t_toko)
             elif has_toko:
-                t_toko, t_other = n1 + n2, 0
+                t_toko, t_other = toko_avail, 0
             else:
-                t_toko, t_other = 0, n3 + n4
+                t_toko, t_other = 0, other_avail
 
-            x1 = min(n1, int(round(0.60 * t_toko)))
-            x2 = min(n2, t_toko - x1)
+            x2 = min(n2, max(1 if n2 > 0 else 0, int(round(0.40 * t_toko))))
+            x1 = min(n1, t_toko - x2)
             if x1 + x2 < t_toko:
-                x1 += min(n1 - x1, t_toko - (x1 + x2))
+                x2 += min(n2 - x2, t_toko - (x1 + x2))
 
-            x3 = min(n3, int(round(0.60 * t_other)))
-            x4 = min(n4, t_other - x3)
+            x4 = min(n4, max(1 if n4 > 0 else 0, int(round(0.40 * t_other))))
+            x3 = min(n3, t_other - x4)
             if x3 + x4 < t_other:
-                x3 += min(n3 - x3, t_other - (x3 + x4))
+                x4 += min(n4 - x4, t_other - (x3 + x4))
 
             best_alloc = (x1, x2, x3, x4)
 
@@ -3134,9 +3139,7 @@ class AppState:
         u_put_full = build_unique_sku_pool(df_put)
 
         full_match_keys = set(u_pick_full["PAIR_KEY"]).intersection(set(u_put_full["PAIR_KEY"]))
-        u_match_full = u_pick_full[u_pick_full["PAIR_KEY"].isin(full_match_keys)].copy() if full_match_keys else u_pick_full.iloc[:0].copy()
-        u_match_sel_target = self._sample_with_proportions(u_match_full, self._pil_sync_seed + 1)
-        prio_keys = set(u_match_sel_target["PAIR_KEY"]) if not u_match_sel_target.empty else set()
+        prio_keys = full_match_keys
 
         u_pick_sel = self._sample_with_proportions(u_pick_full, self._pil_sync_seed + 2, priority_keys=prio_keys)
         u_put_sel = self._sample_with_proportions(u_put_full, self._pil_sync_seed + 3, priority_keys=prio_keys)
