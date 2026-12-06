@@ -616,6 +616,188 @@ def render_clean_table(headers: list, rows: list, table_id: str = None):
         style="width: 100%; margin-bottom: 0.5rem;"
     )
 
+def render_pil_editable_table(headers: list, rows: list, table_id: str, level_name: str, key_cols: list, soh_col_name: str):
+    if not rows or len(rows) == 0:
+        return ui.div(
+            ui.div("Tidak ada data untuk ditampilkan.", style="color: #718096; padding: 1.5rem; font-style: italic; text-align: center;"),
+            style="background: white; border-radius: 8px; border: 1px solid #E2E8F0; width: 100%;"
+        )
+
+    th_cells = [ui.tags.th(str(h)) for h in headers]
+
+    real_idx = headers.index("REAL DITEMUKAN") if "REAL DITEMUKAN" in headers else -1
+    sel_idx = headers.index("SELISIH") if "SELISIH" in headers else -1
+    soh_idx = headers.index(soh_col_name) if soh_col_name in headers else -1
+    key_indices = [headers.index(k) for k in key_cols if k in headers]
+
+    row_keys = []
+    for r in rows:
+        row_keys.append("|".join(str(r[ki]) for ki in key_indices))
+
+    json_data = json.dumps(rows)
+    json_keys = json.dumps(row_keys)
+
+    return ui.div(
+        ui.div(
+            ui.div(
+                ui.span("Tampilkan", style="font-size: 13px; font-weight: 700; color: #4A5568;"),
+                ui.tags.select(
+                    ui.tags.option("10", value="10", selected=True),
+                    ui.tags.option("25", value="25"),
+                    ui.tags.option("50", value="50"),
+                    ui.tags.option("100", value="100"),
+                    ui.tags.option("Semua", value="-1"),
+                    onchange=f"window.changePilPageSize('{table_id}', this.value)",
+                    style="padding: 4px 10px; border-radius: 6px; border: 1.5px solid #CBD5E0; font-weight: 700; font-size: 12px; outline: none; background: white; cursor: pointer;"
+                ),
+                ui.span("baris per halaman", style="font-size: 13px; font-weight: 700; color: #4A5568;"),
+                style="display: flex; align-items: center; gap: 8px;"
+            ),
+            ui.span("💡 Isi angka pada kotak kuning kolom REAL DITEMUKAN (otomatis tersimpan ke Excel)", style="font-size: 12px; font-weight: 700; color: #059669;"),
+            style="display: flex; justify-content: space-between; align-items: center; width: 100%; margin-bottom: 0.6rem; flex-wrap: wrap; gap: 8px;"
+        ),
+        ui.div(
+            ui.tags.table(
+                ui.tags.thead(ui.tags.tr(*th_cells)),
+                ui.tags.tbody(id=f"{table_id}_tbody"),
+                id=table_id,
+                class_="custom-clean-table"
+            ),
+            style="overflow-x: auto; width: 100%; background: white; border-radius: 8px; border: 1px solid #E2E8F0;"
+        ),
+        ui.div(
+            ui.div(id=f"{table_id}_info", style="font-size: 12px; font-weight: 600; color: #718096;"),
+            ui.div(
+                ui.tags.button("❮ Prev", id=f"{table_id}_prev_btn", onclick=f"window.navPilTablePage('{table_id}', -1)", class_="btn-page-nav"),
+                ui.span("Hal 1 / 1", id=f"{table_id}_page_num", style="font-weight: 800; font-size: 12px; color: #1A202C; padding: 0 6px;"),
+                ui.tags.button("Next ❯", id=f"{table_id}_next_btn", onclick=f"window.navPilTablePage('{table_id}', 1)", class_="btn-page-nav"),
+                style="display: flex; align-items: center; gap: 6px;"
+            ),
+            style="display: flex; justify-content: space-between; align-items: center; width: 100%; margin-top: 0.75rem; padding: 0 4px;"
+        ),
+        ui.tags.script(f"""
+            (function() {{
+                window.pilTables = window.pilTables || {{}};
+                window.pilDebounce = window.pilDebounce || {{}};
+
+                function escHtml(s) {{
+                    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+                }}
+
+                window.renderPilTablePage = function(tid) {{
+                    let st = window.pilTables[tid];
+                    if (!st) return;
+                    let tbody = document.getElementById(tid + "_tbody");
+                    if (!tbody) return;
+
+                    let total = st.data.length;
+                    let size = st.pageSize === -1 ? Math.max(1, total) : st.pageSize;
+                    let maxPages = Math.max(1, Math.ceil(total / size));
+                    if (st.currentPage > maxPages) st.currentPage = maxPages;
+                    if (st.currentPage < 1) st.currentPage = 1;
+
+                    let start = (st.currentPage - 1) * size;
+                    let end = Math.min(start + size, total);
+                    let html = "";
+
+                    for (let i = start; i < end; i++) {{
+                        let row = st.data[i];
+                        html += "<tr>";
+                        for (let j = 0; j < row.length; j++) {{
+                            let val = row[j] !== null && row[j] !== undefined ? String(row[j]).trim() : "";
+                            if (j === st.realIdx) {{
+                                html += `<td style="text-align:center; background:#FFFDF0;"><input type="number" min="0" value="${{escHtml(val)}}" placeholder="0" oninput="window.onPilRealInput('${{tid}}', ${{i}}, this.value)" style="width:88px; text-align:right; font-weight:800; font-size:13px; padding:4px 8px; border-radius:6px; border:1.5px solid #CBD5E0; background:#FEFCBF; outline:none;"></td>`;
+                            }} else if (j === st.selIdx) {{
+                                let col = "#718096";
+                                if (val !== "" && val !== "-") {{
+                                    col = (parseInt(val, 10) === 0) ? "#10B981" : "#E53E3E";
+                                }}
+                                html += `<td id="${{tid}}_sel_${{i}}" style="text-align:right; font-weight:800; color:${{col}};">${{escHtml(val || "-")}}</td>`;
+                            }} else {{
+                                html += `<td>${{escHtml(val)}}</td>`;
+                            }}
+                        }}
+                        html += "</tr>";
+                    }}
+                    tbody.innerHTML = html;
+
+                    let info = document.getElementById(tid + "_info");
+                    let pnum = document.getElementById(tid + "_page_num");
+                    let prev = document.getElementById(tid + "_prev_btn");
+                    let next = document.getElementById(tid + "_next_btn");
+                    if (info) info.innerText = "Menampilkan " + (total > 0 ? start + 1 : 0) + " - " + end + " dari " + total.toLocaleString() + " baris";
+                    if (pnum) pnum.innerText = "Hal " + st.currentPage + " / " + maxPages;
+                    if (prev) prev.disabled = (st.currentPage <= 1);
+                    if (next) next.disabled = (st.currentPage >= maxPages);
+                }};
+
+                window.onPilRealInput = function(tid, rowIdx, rawVal) {{
+                    let st = window.pilTables[tid];
+                    if (!st) return;
+                    let valStr = String(rawVal || "").trim();
+                    st.data[rowIdx][st.realIdx] = valStr;
+
+                    let sohVal = parseInt(st.data[rowIdx][st.sohIdx], 10) || 0;
+                    let selStr = "-";
+                    let selCol = "#718096";
+                    if (valStr !== "") {{
+                        let diff = (parseInt(valStr, 10) || 0) - sohVal;
+                        selStr = String(diff);
+                        selCol = (diff === 0) ? "#10B981" : "#E53E3E";
+                    }}
+                    st.data[rowIdx][st.selIdx] = selStr;
+
+                    let selCell = document.getElementById(tid + "_sel_" + rowIdx);
+                    if (selCell) {{
+                        selCell.innerText = selStr;
+                        selCell.style.color = selCol;
+                    }}
+
+                    let rKey = st.keys[rowIdx];
+                    let debKey = tid + "_" + rowIdx;
+                    clearTimeout(window.pilDebounce[debKey]);
+                    window.pilDebounce[debKey] = setTimeout(function() {{
+                        if (window.Shiny && window.Shiny.setInputValue) {{
+                            Shiny.setInputValue('pil_real_found_update', {{
+                                level: st.level,
+                                row_key: rKey,
+                                real_val: valStr
+                            }}, {{priority: 'event'}});
+                        }}
+                    }}, 300);
+                }};
+
+                window.changePilPageSize = function(tid, sz) {{
+                    if (window.pilTables[tid]) {{
+                        window.pilTables[tid].pageSize = parseInt(sz, 10);
+                        window.pilTables[tid].currentPage = 1;
+                        window.renderPilTablePage(tid);
+                    }}
+                }};
+
+                window.navPilTablePage = function(tid, d) {{
+                    if (window.pilTables[tid]) {{
+                        window.pilTables[tid].currentPage += d;
+                        window.renderPilTablePage(tid);
+                    }}
+                }};
+
+                window.pilTables['{table_id}'] = {{
+                    data: {json_data},
+                    keys: {json_keys},
+                    level: {json.dumps(level_name)},
+                    realIdx: {real_idx},
+                    selIdx: {sel_idx},
+                    sohIdx: {soh_idx},
+                    pageSize: 10,
+                    currentPage: 1
+                }};
+                window.renderPilTablePage('{table_id}');
+            }})();
+        """),
+        style="width: 100%; margin-bottom: 0.5rem;"
+    )
+
 def success_modal(show: bool):
     if not show: return ui.div()
     return ui.div(

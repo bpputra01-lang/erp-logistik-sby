@@ -283,28 +283,16 @@ def server(input: Inputs, output: Outputs, session: Session):
         elif cur == "Physical Inventory List":
             guide_body = ui.div(
                 ui.tags.details(
-                    ui.tags.summary("📋 Mode 1A: Putaway & Picking Audit (BIN LEVEL - Konsep Lama)"),
+                    ui.tags.summary("📋 Mode 1: Putaway & Picking Audit (Auto Sync Spreadsheet Kemarin 23.00)"),
                     ui.div(
-                        ui.tags.strong("Format Dokumen Audit (Level BIN):"),
+                        ui.tags.strong("Sumber Data Otomatis (Jam 23.00 Kemarin):"),
                         ui.tags.ul(
-                            ui.tags.li(ui.strong("1. File Sales:"), " Kolom B=SKU, G=BIN, J=STATUS (DONE & INSTOCK), L=QTY."),
-                            ui.tags.li(ui.strong("2. File RTO:"), " Kolom D=SKU, H=QTY, I=BIN."),
-                            ui.tags.li(ui.strong("3. File Mutasi:"), " Kolom A=Waktu, D=SKU, I=Bin Awal, M=Bin Tujuan."),
-                            ui.tags.li(ui.strong("4. Final Match BIN:"), " Menghasilkan irisan BIN yang mengalami Picking dan Putaway secara bersamaan.")
-                        ),
-                        class_="accordion-content"
-                    ), open=True
-                ),
-                ui.tags.details(
-                    ui.tags.summary("📋 Mode 1B: Putaway & Picking Audit (SKU LEVEL - BIN & SKU + SOH)"),
-                    ui.div(
-                        ui.tags.strong("Format Dokumen Audit (Level BIN & SKU):"),
-                        ui.tags.ul(
-                            ui.tags.li(ui.strong("1. File Sales / Stock Tracking:"), " Kolom B=SKU, D-E-F=Item Name, G=BIN, J=STATUS (DONE/INSTOCK), L=QTY."),
-                            ui.tags.li(ui.strong("2. File RTO:"), " Kolom D=SKU, E-F-G=Item Name, H=QTY, I=BIN."),
-                            ui.tags.li(ui.strong("3. File Mutasi:"), " Kolom A=Waktu, D=SKU, F-G-H=Item Name, I=Bin Awal, K=QTY, M=Bin Tujuan."),
-                            ui.tags.li(ui.strong("4. File Data Stock (SOH):"), " Kolom B=BIN, C=SKU, J=Qty System (SOH)."),
-                            ui.tags.li(ui.strong("5. Output Kolom:"), " BIN | SKU | ITEM NAME | SOH (STOCK ON HAND) untuk Unique Picking, Unique Putaway, dan Final Match.")
+                            ui.tags.li(ui.strong("Spreadsheet 1 (Stock, Sales/Tracking, RTO/TF Out):"), " Menarik sheet 23.00, TRACKING 23.00, dan TF OUT 23.00."),
+                            ui.tags.li(ui.strong("Spreadsheet 2 (Mutasi):"), " Menarik sheet MUTASI 23.00 secara kronologis."),
+                            ui.tags.li(ui.strong("Kolom & Filter Brand + Sub Kategori:"), " Diambil dari Kolom D (Brand) & Kolom G (Sub Kategori) Data Stock."),
+                            ui.tags.li(ui.strong("Proporsi Seleksi:"), " 80% SKU di BIN TOKO + 20% random dari BIN manapun; serta 60% Sub Kategori selain SHOES/SANDALS + 40% SHOES/SANDALS."),
+                            ui.tags.li(ui.strong("Eksklusi Putaway:"), " BIN akhir yang mengandung STAGING, KARANTINA, PERBAIKAN, PUTAWAY, DEFECT, REJECT, GARAGE, RESELLER, GIFT, DEFAULT otomatis dikecualikan."),
+                            ui.tags.li(ui.strong("Kolom REAL DITEMUKAN:"), " Ketik jumlah fisik ditemukan langsung pada kotak kuning; selisih dihitung otomatis & ikut terunduh di Excel.")
                         ),
                         class_="accordion-content"
                     ), open=True
@@ -316,7 +304,7 @@ def server(input: Inputs, output: Outputs, session: Session):
                         ui.tags.ul(
                             ui.tags.li("Upload file ", ui.strong("Multiple Adjustment"), " dari Jezpro."),
                             ui.tags.li("File minimal 10 kolom: Kolom B (BIN), Kolom C (SKU), Kolom G (Sub Kategori), Kolom H (Harga Jual), dan Kolom J (Qty System)."),
-                            ui.tags.li("Gunakan filter interaktif untuk memilah target BIN berdasarkan Sub Kategori, Brand, atau Tiering Kategori Harga (Luxury, Top, Mid, Entry, Mass Market).")
+                            ui.tags.li("Gunakan filter interaktif untuk memilah target BIN berdasarkan Sub Kategori, Brand, atau Tiering Kategori Harga.")
                         ),
                         class_="accordion-content"
                     ), open=True
@@ -1453,80 +1441,61 @@ def server(input: Inputs, output: Outputs, session: Session):
         if not state.ppa_processed():
             return ui.div()
 
-        # Tab 5 matching alert
+        from views import render_pil_editable_table
+
         if state.ppa_final_matching_bin() > 0:
-            final_content = render_clean_table(state.df_ppa_final_headers(), state.df_ppa_final_rows())
+            final_content = render_pil_editable_table(
+                state.df_ppa_final_headers(), state.df_ppa_final_rows(),
+                "tbl_ppa_bin_final", "BIN", ["BIN"], "SOH (TOTAL BIN)"
+            )
         else:
-            final_content = ui.div("⚠️ Tidak ada BIN yang sama/cocok antara hasil Picking Audit dan Putaway Audit.", style="background: #FFF5F5; color: #E53E3E; font-weight: bold; padding: 1.25rem; border-radius: 8px; text-align: center;")
+            final_content = ui.div(
+                "⚠️ Tidak ada BIN yang sama/cocok antara hasil Picking Audit dan Putaway Audit.",
+                style="background: #FFF5F5; color: #E53E3E; font-weight: bold; padding: 1.25rem; border-radius: 8px; text-align: center;"
+            )
 
         return ui.div(
             ui.hr(style="margin: 1.5rem 0; border-color: #CBD5E0;"),
-            ui.h4("📋 RINGKASAN DETAIL AUDIT", style="font-size: 16px; color: #010B13; font-weight: 800; margin-bottom: 1rem;"),
-            
-            # --- 4 KOTAK METRIK DARK THEME ---
+            ui.h4("📋 RINGKASAN DETAIL AUDIT (BIN LEVEL)", style="font-size: 16px; color: #010B13; font-weight: 800; margin-bottom: 0.5rem;"),
+            ui.p(state.pil_bin_prop_info(), style="font-size: 12px; font-weight: 700; color: #2B6CB0; background: #EBF8FF; padding: 8px 12px; border-radius: 6px; margin-bottom: 1rem;"),
             ui.div(
-                dark_metric_box("🔢 Total QTY Picking (Sales/RTO)", f"{state.ppa_total_picking_qty():,}", "#C5A059"),
+                dark_metric_box("🔢 Total QTY Picking", f"{state.ppa_total_picking_qty():,} PCS", "#C5A059"),
                 dark_metric_box("🎯 Unique BIN Picking", f"{state.ppa_unique_picking_bin():,} BIN", "#3182CE"),
-                dark_metric_box("🎯 Unique Last BIN Mutasi", f"{state.ppa_unique_putaway_bin():,} BIN", "#10B981"),
+                dark_metric_box("🎯 Unique BIN Putaway", f"{state.ppa_unique_putaway_bin():,} BIN", "#10B981"),
                 dark_metric_box("✅ Final Match BIN Audit", f"{state.ppa_final_matching_bin():,} BIN", "#E50914"),
-                style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; width: 100%; margin-bottom: 1.25rem;"
+                dark_metric_box("🏭 Total SOH (Final Match)", f"{state.ppa_final_matching_soh():,} PCS", "#38BDF8"),
+                style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1rem; width: 100%; margin-bottom: 1.25rem;"
             ),
-
-            # --- DOWNLOAD REPORT LENGKAP MULTI-SHEET ---
             ui.div(
                 ui.download_button(
                     "btn_dl_ppa_all",
-                    ui.tags.span(ui.tags.i(class_="fa-solid fa-download", style="margin-right: 6px; font-size: 14px;"), "DOWNLOAD ALL AUDIT REPORT (.xlsx)"),
+                    ui.tags.span(ui.tags.i(class_="fa-solid fa-download", style="margin-right: 6px; font-size: 14px;"), "DOWNLOAD ALL BIN LEVEL AUDIT REPORT (.xlsx)"),
                     style="background-color: #10B981; color: white; font-weight: bold; border-radius: 6px; border: none; padding: 8px 16px; cursor: pointer;"
                 ),
                 style="display: flex; justify-content: flex-end; width: 100%; margin-bottom: 0.75rem;"
             ),
-
-            # --- 5 TAB DETAIL HASIL ---
             ui.navset_card_tab(
-                ui.nav_panel("📋 DETAIL PICKING AUDIT", ui.div(render_clean_table(state.df_ppa_picking_headers(), state.df_ppa_picking_rows()), style="padding: 0.75rem 0;")),
-                ui.nav_panel("🎯 UNIQUE BIN PICKING", ui.div(render_clean_table(state.df_ppa_upicking_headers(), state.df_ppa_upicking_rows()), style="padding: 0.75rem 0;")),
-                ui.nav_panel("📋 DETAIL PUTAWAY AUDIT", ui.div(render_clean_table(state.df_ppa_putaway_headers(), state.df_ppa_putaway_rows()), style="padding: 0.75rem 0;")),
-                ui.nav_panel("🎯 UNIQUE LAST BIN PUTAWAY", ui.div(render_clean_table(state.df_ppa_uputaway_headers(), state.df_ppa_uputaway_rows()), style="padding: 0.75rem 0;")),
+                ui.nav_panel("📋 DETAIL PICKING AUDIT", ui.div(render_clean_table(state.df_ppa_picking_headers(), state.df_ppa_picking_rows(), "tbl_ppa_bin_pick_det"), style="padding: 0.75rem 0;")),
+                ui.nav_panel("🎯 UNIQUE BIN PICKING", ui.div(render_pil_editable_table(state.df_ppa_upicking_headers(), state.df_ppa_upicking_rows(), "tbl_ppa_bin_upick", "BIN", ["BIN"], "SOH (TOTAL BIN)"), style="padding: 0.75rem 0;")),
+                ui.nav_panel("📋 DETAIL PUTAWAY AUDIT", ui.div(render_clean_table(state.df_ppa_putaway_headers(), state.df_ppa_putaway_rows(), "tbl_ppa_bin_put_det"), style="padding: 0.75rem 0;")),
+                ui.nav_panel("🎯 UNIQUE LAST BIN PUTAWAY", ui.div(render_pil_editable_table(state.df_ppa_uputaway_headers(), state.df_ppa_uputaway_rows(), "tbl_ppa_bin_uput", "BIN", ["BIN"], "SOH (TOTAL BIN)"), style="padding: 0.75rem 0;")),
                 ui.nav_panel("✅ FINAL LIST (MATCH BIN)", ui.div(final_content, style="padding: 0.75rem 0;"))
             ),
             style="width: 100%; background: white; padding: 1.5rem; border-radius: 12px; border: 1px solid #E2E8F0;"
         )
 
-    # Eksekusi Proses Audit
-    @reactive.Effect
-    @reactive.event(input.btn_process_ppa_audit)
-    def _proc_ppa_audit():
-        f_sales = input.uploader_ppa_sales()
-        f_rto = input.uploader_ppa_rto()
-        f_mutasi = input.uploader_ppa_mutasi()
-
-        succ, msg = state.process_ppa_audit(f_sales, f_rto, f_mutasi)
-        
-        # 🌟 Pastikan spinner langsung hilang saat pop-up error muncul
-        ui.insert_ui(ui.tags.script("""
-            if (window.hideGlobalSpinner) window.hideGlobalSpinner();
-            document.body.classList.remove('process-running');
-        """), selector="head", where="beforeEnd")
-
-        if succ:
-            state.show_success_modal.set(True)
-        else:
-            state.error_modal_message.set(msg)
-            state.show_error_modal.set(True)
-            
-    # Handler Download Excel Multi-Sheet
-    @render.download(filename="REPORT_PUTAWAY_PICKING_AUDIT.xlsx")
+    @render.download(
+        filename=lambda: f"REPORT_PUTAWAY_PICKING_BIN_LEVEL_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx"
+    )
     def btn_dl_ppa_all():
-        buf = io.BytesIO()
-        with pd.ExcelWriter(buf, engine='openpyxl') as writer:
-            state._raw_df_ppa_final.to_excel(writer, sheet_name='FINAL_MATCH_BIN', index=False)
-            state._raw_df_ppa_picking.to_excel(writer, sheet_name='PICKING_DETAIL', index=False)
-            state._raw_df_ppa_upicking.to_excel(writer, sheet_name='UNIQUE_BIN_PICKING', index=False)
-            state._raw_df_ppa_putaway.to_excel(writer, sheet_name='PUTAWAY_DETAIL', index=False)
-            state._raw_df_ppa_uputaway.to_excel(writer, sheet_name='UNIQUE_LAST_BIN', index=False)
-        buf.seek(0)
-        yield buf.getvalue()
+        sheets_list = [
+            ("FINAL_MATCH_BIN", getattr(state, "_raw_df_ppa_final", pd.DataFrame())),
+            ("PICKING_DETAIL", getattr(state, "_raw_df_ppa_picking", pd.DataFrame())),
+            ("UNIQUE_BIN_PICKING", getattr(state, "_raw_df_ppa_upicking", pd.DataFrame())),
+            ("PUTAWAY_DETAIL", getattr(state, "_raw_df_ppa_putaway", pd.DataFrame())),
+            ("UNIQUE_LAST_BIN", getattr(state, "_raw_df_ppa_uputaway", pd.DataFrame())),
+        ]
+        yield build_full_report_bytes(sheets_list)
 
 # ==========================================================================
     # CYCLE COUNT ANALYZER CONTROLLER (KARTU MANDIRI ANTI-LONCAT)
@@ -3820,6 +3789,74 @@ def server(input: Inputs, output: Outputs, session: Session):
                 ui.output_ui("cycle_count_results_container")
             )
 
+    @reactive.Effect
+    @reactive.event(input.change_pil_branch)
+    def _on_change_pil_branch():
+        br = input.change_pil_branch()
+        if br and br != state.pil_branch_selected():
+            state.pil_branch_selected.set(br)
+            if state.pil_synced():
+                succ, msg = state.sync_pil_audit_from_gsheet(br, force_refresh=False)
+                if succ:
+                    ui.notification_show(f"✅ {msg}", type="message", duration=3)
+                else:
+                    ui.notification_show(f"⚠️ {msg}", type="warning", duration=5)
+
+    @reactive.Effect
+    @reactive.event(input.btn_sync_pil_audit_gsheet)
+    def _on_sync_pil_audit_gsheet():
+        br = state.pil_branch_selected()
+        succ, msg = state.sync_pil_audit_from_gsheet(br, force_refresh=True)
+        ui.insert_ui(ui.tags.script("if (window.hideGlobalSpinner) window.hideGlobalSpinner();"), selector="head", where="beforeEnd")
+        if succ:
+            state.show_success_modal.set(True)
+            ui.notification_show(f"✅ {msg}", type="message", duration=4)
+        else:
+            state.error_modal_message.set(msg)
+            state.show_error_modal.set(True)
+
+    @render.ui
+    def pil_filter_container_ui():
+        if not state.pil_synced():
+            return ui.div()
+
+        brands = state.pil_list_brand()
+        subs = state.pil_list_sub()
+        with reactive.isolate():
+            cur_brands = state.pil_selected_brands()
+            cur_subs = state.pil_selected_subs()
+
+        return ui.div(
+            ui.h4("🔍 Filter Brand & Sub Kategori (Dari Data Stock Kolom D & G)", style="font-size: 14.5px; font-weight: 800; color: #1A202C; margin-bottom: 0.75rem;"),
+            ui.div(
+                ui.div(
+                    ui.input_selectize("pil_filter_brand", "🏷️ Filter Brand:", choices=brands, selected=cur_brands, multiple=True, options={"placeholder": "Semua Brand...", "plugins": ["remove_button"]}, width="100%"),
+                    style="flex: 1; min-width: 240px;"
+                ),
+                ui.div(
+                    ui.input_selectize("pil_filter_sub", "🗂️ Filter Sub Kategori:", choices=subs, selected=cur_subs, multiple=True, options={"placeholder": "Semua Sub Kategori...", "plugins": ["remove_button"]}, width="100%"),
+                    style="flex: 1; min-width: 240px;"
+                ),
+                style="display: flex; gap: 1rem; flex-wrap: wrap; width: 100%;"
+            ),
+            style="background: white; padding: 1.25rem; border-radius: 12px; border: 1px solid #E2E8F0; margin-bottom: 1.25rem;"
+        )
+
+    @reactive.Effect
+    def _on_pil_filter_change():
+        if state.pil_synced():
+            brands = list(input.pil_filter_brand()) if "pil_filter_brand" in input and input.pil_filter_brand() is not None else []
+            subs = list(input.pil_filter_sub()) if "pil_filter_sub" in input and input.pil_filter_sub() is not None else []
+            with reactive.isolate():
+                if brands != state.pil_selected_brands() or subs != state.pil_selected_subs():
+                    state.apply_pil_audit_filters(brands, subs)
+
+    @reactive.Effect
+    @reactive.event(input.pil_real_found_update)
+    def _on_pil_real_found_update():
+        d = input.pil_real_found_update() or {}
+        state.update_pil_real_found(d.get("level", "SKU"), d.get("row_key", ""), d.get("real_val", ""))
+
     @render.ui
     def pil_ppa_level_body_ui():
         lvl = state.pil_ppa_level()
@@ -3830,95 +3867,67 @@ def server(input: Inputs, output: Outputs, session: Session):
                      style="color: #DD6B20; font-weight: bold; font-style: italic; background: #FFFFF0; border: 1px solid #F6E05E; padding: 1rem; border-radius: 8px; text-align: center;")
             )
 
-        # KONSEP LAMA (TIDAK DIUBAH)
-        if lvl == "BIN LEVEL":
-            return ui.div(
+        with reactive.isolate():
+            cur_branch = state.pil_branch_selected()
+
+        branches = ["JEZ SURABAYA", "ONLINE HUB SURABAYA", "JEZ SIDOARJO", "JEZ SEMARANG"]
+
+        sync_header_card = ui.div(
+            ui.div(
                 ui.div(
-                    ui.h4("📥 Upload Dokumen Audit - BIN LEVEL (Sales, RTO, & Mutasi)", style="font-size: 15px; font-weight: 800; color: #1A202C; margin-bottom: 0.75rem;"),
-                    ui.div(
-                        custom_uploader_box("uploader_ppa_sales", "1. File Sales (Excel / CSV)"),
-                        custom_uploader_box("uploader_ppa_rto", "2. File RTO (Excel / CSV)"),
-                        custom_uploader_box("uploader_ppa_mutasi", "3. File Mutasi (Excel / CSV)"),
-                        style="display: flex; gap: 1rem; width: 100%; margin-bottom: 1.25rem; flex-wrap: wrap;"
-                    ),
-                    ui.output_ui("ppa_action_btn_ui"),
-                    style="width: 100%; background: white; padding: 1.5rem; border-radius: 12px; border: 1px solid #E2E8F0; margin-bottom: 1.5rem;"
+                    ui.h4(f"🔄 Tarik Data Otomatis Spreadsheet (Kemarin 23.00 WIB) — {lvl}", style="font-size: 15px; font-weight: 800; color: #1A202C; margin: 0 0 4px 0;"),
+                    ui.p("Stock, Sales (Tracking), & RTO (TF Out) dari Spreadsheet 1 • Mutasi dari Spreadsheet 2 (otomatis data kemarin jam 23.00 WIB).", style="color: #718096; font-size: 12px; margin: 0;"),
                 ),
-                ui.output_ui("ppa_results_container")
-            )
-
-        # KONSEP BARU: SKU LEVEL (DITAMBAH UPLOADER DATA STOCK)
-        elif lvl == "SKU LEVEL":
-            return ui.div(
                 ui.div(
-                    ui.h4("📥 Upload Dokumen Audit - SKU LEVEL (Sales/Tracking, RTO, Mutasi, & Data Stock)", style="font-size: 15px; font-weight: 800; color: #1A202C; margin-bottom: 0.5rem;"),
-                    ui.p("Kolom acuan: Sales (SKU=B, Item=D/E/F, BIN=G, Status=J, Qty=L) • RTO (SKU=D, Item=E/F/G, Qty=H, BIN=I) • Mutasi (SKU=D, Item=F/G/H, Qty=K, BIN=M) • Data Stock (BIN=B, SKU=C, SOH=J).",
-                         style="color: #718096; font-size: 12px; margin-bottom: 1rem;"),
-                    ui.div(
-                        custom_uploader_box("uploader_ppa_sku_sales", "1. File Sales / Stock Tracking (Excel / CSV)"),
-                        custom_uploader_box("uploader_ppa_sku_rto", "2. File RTO (Excel / CSV)"),
-                        custom_uploader_box("uploader_ppa_sku_mutasi", "3. File Mutasi (Excel / CSV)"),
-                        custom_uploader_box("uploader_ppa_sku_stock", "4. File Data Stock (Untuk SOH - Excel / CSV)"),
-                        style="display: flex; gap: 1rem; width: 100%; margin-bottom: 1.25rem; flex-wrap: wrap;"
+                    ui.tags.select(
+                        *[ui.tags.option(b, value=b, selected=(b == cur_branch)) for b in branches],
+                        id="pil_branch_select",
+                        onchange="Shiny.setInputValue('change_pil_branch', this.value, {priority: 'event'})",
+                        style="padding: 8px 12px; border-radius: 8px; border: 1.5px solid #CBD5E0; font-weight: 800; font-size: 12.5px; background: white; cursor: pointer; min-width: 210px;"
                     ),
-                    ui.output_ui("ppa_sku_action_btn_ui"),
-                    style="width: 100%; background: white; padding: 1.5rem; border-radius: 12px; border: 1px solid #E2E8F0; margin-bottom: 1.5rem;"
+                    ui.tags.button(
+                        ui.tags.span(ui.tags.i(class_="fa-solid fa-file-excel", style="margin-right: 6px; font-size: 13px;"), "SYNC DATA SPREADSHEET"),
+                        onclick="window.showGlobalSpinner(); Shiny.setInputValue('btn_sync_pil_audit_gsheet', Math.random(), {priority: 'event'});",
+                        style="background: linear-gradient(135deg, #10B981 0%, #059669 100%); color: white; font-weight: 800; border: none; padding: 9px 18px; border-radius: 8px; cursor: pointer; font-size: 12.5px; box-shadow: 0 4px 12px rgba(16, 185, 129, 0.3);"
+                    ),
+                    style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;"
                 ),
-                ui.output_ui("ppa_sku_results_container")
-            )
-
-    @render.ui
-    def ppa_sku_action_btn_ui():
-        f1 = input.uploader_ppa_sku_sales() if "uploader_ppa_sku_sales" in input else None
-        f2 = input.uploader_ppa_sku_rto() if "uploader_ppa_sku_rto" in input else None
-        f3 = input.uploader_ppa_sku_mutasi() if "uploader_ppa_sku_mutasi" in input else None
-
-        if (f1 and len(f1) > 0) or (f2 and len(f2) > 0) or (f3 and len(f3) > 0):
-            return ui.div(
-                ui.tags.button(
-                    ui.tags.span(ui.tags.i(class_="fa-solid fa-play", style="margin-right: 6px; font-size: 14px;"), "RUN AUDIT SKU LEVEL"),
-                    onclick="window.showGlobalSpinner(); Shiny.setInputValue('btn_process_ppa_audit_sku', Math.random(), {priority: 'event'});",
-                    class_="btn-red-gradient"
-                ),
-                style="display: flex; justify-content: flex-end; width: 100%; margin-top: 0.5rem;"
-            )
-        return ui.div(
-            ui.tags.button(
-                ui.tags.i(class_="fa-solid fa-lock", style="margin-right: 6px; font-size: 14px;"),
-                "UPLOAD SETIDAKNYA 1 FILE AUDIT (SALES / RTO / MUTASI)", disabled=True, class_="btn-locked"
+                style="display: flex; justify-content: space-between; align-items: center; width: 100%; flex-wrap: wrap; gap: 10px;"
             ),
-            style="display: flex; justify-content: flex-end; width: 100%; margin-top: 0.5rem;"
+            ui.output_ui("pil_sync_status_badge_ui"),
+            style="width: 100%; background: white; padding: 1.5rem; border-radius: 12px; border: 1px solid #E2E8F0; margin-bottom: 1.25rem;"
         )
 
-    @reactive.Effect
-    @reactive.event(input.btn_process_ppa_audit_sku)
-    def _proc_ppa_audit_sku():
-        f_sales = input.uploader_ppa_sku_sales() if "uploader_ppa_sku_sales" in input else None
-        f_rto = input.uploader_ppa_sku_rto() if "uploader_ppa_sku_rto" in input else None
-        f_mutasi = input.uploader_ppa_sku_mutasi() if "uploader_ppa_sku_mutasi" in input else None
-        f_stock = input.uploader_ppa_sku_stock() if "uploader_ppa_sku_stock" in input else None
-
-        succ, msg = state.process_ppa_audit_sku(f_sales, f_rto, f_mutasi, f_stock)
-
-        ui.insert_ui(ui.tags.script("""
-            if (window.hideGlobalSpinner) window.hideGlobalSpinner();
-            document.body.classList.remove('process-running');
-        """), selector="head", where="beforeEnd")
-
-        if succ:
-            state.show_success_modal.set(True)
-            ui.notification_show(f"✅ {msg}", type="message", duration=4)
+        if lvl == "BIN LEVEL":
+            return ui.div(sync_header_card, ui.output_ui("pil_filter_container_ui"), ui.output_ui("ppa_results_container"))
         else:
-            state.error_modal_message.set(msg)
-            state.show_error_modal.set(True)
+            return ui.div(sync_header_card, ui.output_ui("pil_filter_container_ui"), ui.output_ui("ppa_sku_results_container"))
+
+    @render.ui
+    def pil_sync_status_badge_ui():
+        if not state.pil_synced():
+            return ui.div(
+                ui.span("ℹ️ Klik tombol 'SYNC DATA SPREADSHEET' untuk menarik data kemarin jam 23.00 WIB.", style="font-size: 12px; color: #718096; font-weight: 600;"),
+                style="margin-top: 10px; padding-top: 10px; border-top: 1px dashed #E2E8F0;"
+            )
+        return ui.div(
+            ui.span(f"📅 Snapshot: {state.pil_sync_date_label()}", style="background: #EBF8FF; color: #2B6CB0; font-weight: 800; font-size: 11.5px; padding: 4px 10px; border-radius: 6px; margin-right: 8px;"),
+            ui.span(state.pil_sync_status_msg(), style="font-size: 12px; color: #2D3748; font-weight: 600;"),
+            style="margin-top: 10px; padding-top: 10px; border-top: 1px dashed #E2E8F0; display: flex; align-items: center; flex-wrap: wrap; gap: 6px;"
+        )
 
     @render.ui
     def ppa_sku_results_container():
         if not state.ppa_sku_processed():
             return ui.div()
 
+        from views import render_pil_editable_table
+
         if state.ppa_sku_final_matching_cnt() > 0:
-            final_content = render_clean_table(state.df_ppa_sku_final_headers(), state.df_ppa_sku_final_rows(), "tbl_ppa_sku_final")
+            final_content = render_pil_editable_table(
+                state.df_ppa_sku_final_headers(), state.df_ppa_sku_final_rows(),
+                "tbl_ppa_sku_final", "SKU", ["BIN", "SKU"], "SOH (STOCK ON HAND)"
+            )
         else:
             final_content = ui.div(
                 "⚠️ Tidak ada kombinasi BIN & SKU yang sama/cocok antara hasil Picking Audit dan Putaway Audit.",
@@ -3927,17 +3936,16 @@ def server(input: Inputs, output: Outputs, session: Session):
 
         return ui.div(
             ui.hr(style="margin: 1.5rem 0; border-color: #CBD5E0;"),
-            ui.h4("📋 RINGKASAN DETAIL AUDIT (SKU & BIN LEVEL)", style="font-size: 16px; color: #010B13; font-weight: 800; margin-bottom: 1rem;"),
-
+            ui.h4("📋 RINGKASAN DETAIL AUDIT (SKU & BIN LEVEL)", style="font-size: 16px; color: #010B13; font-weight: 800; margin-bottom: 0.5rem;"),
+            ui.p(state.pil_sku_prop_info(), style="font-size: 12px; font-weight: 700; color: #2B6CB0; background: #EBF8FF; padding: 8px 12px; border-radius: 6px; margin-bottom: 1rem;"),
             ui.div(
-                dark_metric_box("🔢 Total QTY Picking (Sales/RTO)", f"{state.ppa_sku_total_picking_qty():,} PCS", "#C5A059"),
+                dark_metric_box("🔢 Total QTY Picking", f"{state.ppa_sku_total_picking_qty():,} PCS", "#C5A059"),
                 dark_metric_box("🎯 Unique BIN & SKU Picking", f"{state.ppa_sku_unique_picking_cnt():,} ITEM", "#3182CE"),
                 dark_metric_box("📦 Unique BIN & SKU Putaway", f"{state.ppa_sku_unique_putaway_cnt():,} ITEM", "#10B981"),
                 dark_metric_box("✅ Final Match (BIN & SKU)", f"{state.ppa_sku_final_matching_cnt():,} ITEM", "#E50914"),
                 dark_metric_box("🏭 Total SOH (Final Match)", f"{state.ppa_sku_final_matching_soh():,} PCS", "#38BDF8"),
                 style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1rem; width: 100%; margin-bottom: 1.25rem;"
             ),
-
             ui.div(
                 ui.download_button(
                     "btn_dl_ppa_sku_all",
@@ -3946,12 +3954,11 @@ def server(input: Inputs, output: Outputs, session: Session):
                 ),
                 style="display: flex; justify-content: flex-end; width: 100%; margin-bottom: 0.75rem;"
             ),
-
             ui.navset_card_tab(
                 ui.nav_panel("📋 DETAIL PICKING AUDIT", ui.div(render_clean_table(state.df_ppa_sku_picking_headers(), state.df_ppa_sku_picking_rows(), "tbl_ppa_sku_picking"), style="padding: 0.75rem 0;")),
-                ui.nav_panel("🎯 UNIQUE BIN & SKU PICKING", ui.div(render_clean_table(state.df_ppa_sku_upicking_headers(), state.df_ppa_sku_upicking_rows(), "tbl_ppa_sku_upicking"), style="padding: 0.75rem 0;")),
+                ui.nav_panel("🎯 UNIQUE BIN & SKU PICKING", ui.div(render_pil_editable_table(state.df_ppa_sku_upicking_headers(), state.df_ppa_sku_upicking_rows(), "tbl_ppa_sku_upicking", "SKU", ["BIN", "SKU"], "SOH (STOCK ON HAND)"), style="padding: 0.75rem 0;")),
                 ui.nav_panel("📋 DETAIL PUTAWAY AUDIT", ui.div(render_clean_table(state.df_ppa_sku_putaway_headers(), state.df_ppa_sku_putaway_rows(), "tbl_ppa_sku_putaway"), style="padding: 0.75rem 0;")),
-                ui.nav_panel("🎯 UNIQUE BIN & SKU PUTAWAY", ui.div(render_clean_table(state.df_ppa_sku_uputaway_headers(), state.df_ppa_sku_uputaway_rows(), "tbl_ppa_sku_uputaway"), style="padding: 0.75rem 0;")),
+                ui.nav_panel("🎯 UNIQUE BIN & SKU PUTAWAY", ui.div(render_pil_editable_table(state.df_ppa_sku_uputaway_headers(), state.df_ppa_sku_uputaway_rows(), "tbl_ppa_sku_uputaway", "SKU", ["BIN", "SKU"], "SOH (STOCK ON HAND)"), style="padding: 0.75rem 0;")),
                 ui.nav_panel("✅ FINAL LIST (MATCH BIN & SKU)", ui.div(final_content, style="padding: 0.75rem 0;"))
             ),
             style="width: 100%; background: white; padding: 1.5rem; border-radius: 12px; border: 1px solid #E2E8F0;"
