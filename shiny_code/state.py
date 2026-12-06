@@ -8539,6 +8539,9 @@ class AppState:
             return False, f"Gagal simpan ke database: {str(e)}"
 
 
+
+    
+
 # ==========================================================================
     # HELPER BACA GOOGLE SPREADSHEET WAREHOUSE ACTIVITY MONITOR
     # ==========================================================================
@@ -8715,6 +8718,158 @@ class AppState:
             print("Gagal load LL01 Spreadsheet:", e)
             return False, f"Terjadi kesalahan: {str(e)}"
 
+    # Helper Filter Tanggal & Note Universal
+    def _match_date_and_note(self, dt_str, note_str, tgl_start, tgl_end, note_query):
+        # 1. Filter Tanggal
+        if tgl_start or tgl_end:
+            try:
+                clean_dt = str(dt_str)[:10].replace('/', '-')
+                # Normalisasi format DD-MM-YYYY ke YYYY-MM-DD
+                parts = clean_dt.split('-')
+                if len(parts) == 3 and len(parts[0]) == 2:
+                    clean_dt = f"{parts[2]}-{parts[1]}-{parts[0]}"
+                
+                if tgl_start and clean_dt < tgl_start:
+                    return False
+                if tgl_end and clean_dt > tgl_end:
+                    return False
+            except Exception:
+                pass
+
+        # 2. Filter Note / Keterangan
+        if note_query and note_query.strip():
+            q = note_query.strip().upper()
+            if q not in str(note_str).upper():
+                return False
+
+        return True
+
+    # Helper Pencocokan Filter Global (Store, Tanggal, & Note)
+    def _match_global_filter(self, row_date, row_store_text, row_note_text):
+        store_f = self.ll01_global_store()
+        t_start = self.ll01_global_tgl_start()
+        t_end = self.ll01_global_tgl_end()
+        note_q = self.ll01_global_note()
+
+        # 1. Filter Store / Cabang
+        if store_f != "SEMUA":
+            sf_clean = store_f.replace("JEZ ", "").strip().upper()
+            rs_clean = str(row_store_text).strip().upper()
+            if sf_clean not in rs_clean and rs_clean not in sf_clean:
+                return False
+
+        # 2. Filter Tanggal
+        if t_start or t_end:
+            try:
+                clean_dt = str(row_date)[:10].replace('/', '-')
+                parts = clean_dt.split('-')
+                if len(parts) == 3 and len(parts[0]) == 2:
+                    clean_dt = f"{parts[2]}-{parts[1]}-{parts[0]}"
+                if t_start and clean_dt < t_start: return False
+                if t_end and clean_dt > t_end: return False
+            except Exception:
+                pass
+
+        # 3. Filter Note / Query Pencarian
+        if note_q and note_q.strip():
+            if note_q.strip().upper() not in str(row_note_text).strip().upper():
+                return False
+
+        return True
+
+    def get_filtered_ll01(self) -> list[dict]:
+        data = self.ll01_data_list()
+        if not data: return []
+        filtered = []
+        for x in data:
+            store_txt = f"{x.get('store_name', '')} {x.get('branch', '')}"
+            note_content = f"{x.get('article_name', '')} {x.get('waiting_status', '')} {x.get('pic_name', '')}"
+            if self._match_global_filter(x.get("scanned_at", ""), store_txt, note_content):
+                filtered.append(x)
+        return filtered
+
+    def get_filtered_tf_headers(self) -> list[dict]:
+        data = self.ll01_tf_headers()
+        if not data: return []
+        filtered = []
+        for x in data:
+            route_text = f"{x.get('start_store', '')} {x.get('end_store', '')}"
+            note_content = f"{x.get('stf_notes', '')} {x.get('stf_code', '')} {x.get('u_name', '')} {route_text}"
+            if self._match_global_filter(x.get("stf_created", ""), route_text, note_content):
+                filtered.append(x)
+        return filtered
+
+    def get_filtered_ma_data(self) -> list[dict]:
+        data = [x for x in self.ll01_ma_headers() if x.get("status_category") == "MENGGANTUNG"]
+        filtered = []
+        for x in data:
+            # Gabungkan SELURUH kolom/nilai dalam 1 baris record menjadi teks universal
+            row_text = " ".join([str(v) for v in x.values() if v is not None])
+            if self._match_global_filter(x.get("created_at", ""), row_text, row_text):
+                filtered.append(x)
+        return filtered
+
+    def get_filtered_single_adj_data(self) -> list[dict]:
+        data = self.ll01_single_adj_list()
+        filtered = []
+        for x in data:
+            if "DONE" in str(x.get("status", "")).upper() or "CANCEL" in str(x.get("status", "")).upper():
+                continue
+            vals = list(x.values()) if isinstance(x, dict) else []
+            v_col3 = str(vals[3]) if len(vals) > 3 else ""
+            v_col2 = str(vals[2]) if len(vals) > 2 else ""
+            store_txt = f"{x.get('store_name', '')} {x.get('branch', '')} {x.get('store', '')} {v_col3} {v_col2}"
+            note_content = f"{x.get('note', '')} {x.get('article_name', '')} {x.get('ba_code', '')} {x.get('creator', '')}"
+            if self._match_global_filter(x.get("updated_at", ""), store_txt, note_content):
+                filtered.append(x)
+        return filtered
+
+    def get_filtered_ll01_special_stock(self) -> list[dict]:
+        """Filter khusus Tab 4 (Outstanding Items) - MURNI CABANG & SEARCH (TANPA FILTER TANGGAL)"""
+        data = self.ll01_special_stock_list()
+        if not data:
+            return []
+
+        store_f = self.ll01_global_store()
+        note_q = self.ll01_global_note()
+
+        filtered = []
+        for x in data:
+            row_text = " ".join([str(v) for v in x.values() if v is not None]).upper()
+
+            # 1. Filter Store / Cabang Saja
+            if store_f != "SEMUA":
+                sf_clean = store_f.replace("JEZ ", "").strip().upper()
+                branch_clean = str(x.get("branch", "")).strip().upper()
+                if sf_clean not in branch_clean and sf_clean not in row_text:
+                    continue
+
+            # 2. Filter Kata Kunci Pencarian (Search) Jika Diisi
+            if note_q and note_q.strip():
+                if note_q.strip().upper() not in row_text:
+                    continue
+
+            # ✅ LOLOS: Tidak ada pemeriksaan tanggal sama sekali
+            filtered.append(x)
+
+        return filtered
+
+    # Metrik Ringkasan LL01
+    def ll01_metric_total_antrean(self) -> int:
+        return sum([safe_int(x.get("qty", 1)) for x in self.get_filtered_ll01()])
+
+    def ll01_metric_masuk_rak(self) -> int:
+        data = [x for x in self.get_filtered_ll01() if x.get("kategori") == "MASUK_RAK"]
+        return sum([safe_int(x.get("qty", 1)) for x in data])
+
+    def ll01_metric_refund(self) -> int:
+        data = [x for x in self.get_filtered_ll01() if x.get("kategori") == "REFUND"]
+        return sum([safe_int(x.get("qty", 1)) for x in data])
+
+    def ll01_metric_critical(self) -> int:
+        data = [x for x in self.get_filtered_ll01() if "CRITICAL" in str(x.get("ll01_status", ""))]
+        return sum([safe_int(x.get("qty", 1)) for x in data])
+
     def load_transfer_orders_from_supabase(self):
         """Menarik TRANSFER_HEADERS & TRANSFER_ITEMS dari Google Spreadsheet"""
         try:
@@ -8747,6 +8902,24 @@ class AppState:
         except Exception as e:
             return False, f"Gagal load transfer: {e}"
 
+
+    # Metrik Ringkasan Transfer Stok
+    def ll01_tf_metric_total(self) -> int:
+        return len(self.ll01_tf_headers())
+
+    def ll01_tf_metric_qty(self) -> int:
+        return sum([safe_int(x.get("qty_send", 0)) for x in self.ll01_tf_headers()])
+
+    def ll01_tf_metric_in_progress(self) -> int:
+        return len([x for x in self.ll01_tf_headers() if x.get("stf_status") == "IN PROGRESS"])
+
+    def ll01_tf_metric_draft(self) -> int:
+        return len([x for x in self.ll01_tf_headers() if x.get("stf_status") == "DRAFT"])
+
+    def ll01_tf_metric_critical(self) -> int:
+        # Kritis jika transfer tertahan > 24 jam belum selesai
+        return len([x for x in self.ll01_tf_headers() if float(x.get("aging_hours") or 0) >= 24.0])
+
     def load_mass_adjustments_from_supabase(self):
         """Menarik MADJ_HEADERS dari Google Spreadsheet"""
         try:
@@ -8768,6 +8941,15 @@ class AppState:
         except Exception as e:
             return False, f"Gagal load adjustment: {e}"
 
+
+    def ll01_ma_metric_total(self) -> int: return len(self.get_filtered_ma_data())
+    def ll01_ma_metric_menggantung(self) -> int: return len([x for x in self.get_filtered_ma_data() if x.get("status_category") == "MENGGANTUNG"])
+    def ll01_ma_metric_cancel(self) -> int: return len([x for x in self.get_filtered_ma_data() if x.get("status_category") == "CANCEL"])
+    def ll01_ma_metric_critical(self) -> int: return len([x for x in self.get_filtered_ma_data() if float(x.get("aging_hours") or 0) >= 24.0 and x.get("status_category") == "MENGGANTUNG"])
+
+    # ==========================================================================
+    # TAB 4: BUFFER & TRANSIT STOCK DARI SUPABASE (LENGKAP DENGAN QC & REFUND)
+    # ==========================================================================
     def load_special_buffer_stock_from_supabase(self):
         """Menarik BUFFER_TRANSIT_STOCK langsung dari Google Spreadsheet (sudah terfilter buffer/transit)"""
         try:
@@ -8790,6 +8972,99 @@ class AppState:
             print("Gagal load buffer stock:", e)
             return False, f"Terjadi kesalahan: {str(e)}"
 
+            def extract_field(item_dict, candidates, default=""):
+                for c in candidates:
+                    if c in item_dict and item_dict[c] is not None:
+                        return item_dict[c]
+                return default
+
+            # 🌟 TAMBAHKAN KATA KUNCI "GAGAL QC", "QC", DAN "REFUND"
+            target_keywords = ["KARANTINA", "INB", "PUTAWAY", "OUT", "GAGAL QC", "QC", "REFUND"]
+            matched_records = []
+
+            for row in res.data:
+                branch_name = row.get("branch", "-")
+                stock_raw = row.get("stock_data", [])
+
+                if isinstance(stock_raw, str):
+                    try:
+                        stock_items = json.loads(stock_raw)
+                    except Exception:
+                        stock_items = []
+                elif isinstance(stock_raw, list):
+                    stock_items = stock_raw
+                else:
+                    stock_items = []
+
+                for it in stock_items:
+                    if not isinstance(it, dict):
+                        continue
+
+                    bin_val = str(extract_field(it, ["BIN", "bin", "lokasi", "LOKASI", "Bin Code", "BIN CODE"], "")).strip().upper()
+                    if not bin_val:
+                        continue
+
+                    # Klasifikasi tipe buffer
+                    matched_types = []
+                    if "KARANTINA" in bin_val:
+                        matched_types.append("KARANTINA")
+                    if "INB" in bin_val or "INBOUND" in bin_val:
+                        matched_types.append("INBOUND")
+                    if "PUTAWAY" in bin_val:
+                        matched_types.append("PUTAWAY")
+                    if "OUT" in bin_val or "OUTBOUND" in bin_val:
+                        matched_types.append("OUT")
+                    # 🌟 DETEKSI BIN GAGAL QC & REFUND
+                    if "GAGAL QC" in bin_val or "QC" in bin_val:
+                        matched_types.append("GAGAL QC")
+                    if "REFUND" in bin_val:
+                        matched_types.append("REFUND")
+
+                    if matched_types:
+                        qty_raw = extract_field(it, ["QTY SYSTEM", "QTY SYS", "QTY", "qty", "STOK", "QUANTITY", "stok", "Jumlah"], 0)
+                        qty_val = safe_int(qty_raw, 0)
+
+                        if qty_val > 0:
+                            matched_records.append({
+                                "branch": branch_name,
+                                "tipe_bin": " / ".join(matched_types),
+                                "bin": bin_val,
+                                "sku": str(extract_field(it, ["SKU", "sku", "BARCODE", "barcode", "item_code", "Item Code"], "-")).strip().upper(),
+                                "item_name": str(extract_field(it, ["ITEM NAME", "item_name", "ARTIKEL", "artikel", "DESCRIPTION", "Description", "NAMA BARANG"], "-")).strip(),
+                                "brand": str(extract_field(it, ["BRAND", "brand", "MERK", "merk"], "-")).strip().upper(),
+                                "variant": str(extract_field(it, ["VARIANT", "variant", "SIZE", "size", "UKURAN"], "-")).strip().upper(),
+                                "sub_kategori": str(extract_field(it, ["SUB KATEGORI", "sub_kategori", "CATEGORY", "category"], "-")).strip().upper(),
+                                "qty": qty_val
+                            })
+
+            self.ll01_special_stock_list.set(matched_records)
+            return True, f"Berhasil memuat {len(matched_records):,} baris stok buffer/transit."
+        except Exception as e:
+            print("Gagal load buffer stock:", e)
+            return False, f"Terjadi kesalahan: {str(e)}"
+
+    # Metrik Tab 4
+    def ll01_stock_metric_total_qty(self) -> int:
+        return sum([safe_int(x.get("qty", 0)) for x in self.get_filtered_ll01_special_stock()])
+
+    def ll01_stock_metric_total_sku(self) -> int:
+        return len(set([x.get("sku") for x in self.get_filtered_ll01_special_stock() if x.get("sku") and x.get("sku") != "-"]))
+
+    def ll01_stock_metric_karantina_qty(self) -> int:
+        return sum([safe_int(x.get("qty", 0)) for x in self.get_filtered_ll01_special_stock() if "KARANTINA" in str(x.get("tipe_bin", ""))])
+
+    def ll01_stock_metric_inbound_qty(self) -> int:
+        return sum([safe_int(x.get("qty", 0)) for x in self.get_filtered_ll01_special_stock() if "INBOUND" in str(x.get("tipe_bin", ""))])
+
+    def ll01_stock_metric_putaway_qty(self) -> int:
+        return sum([safe_int(x.get("qty", 0)) for x in self.get_filtered_ll01_special_stock() if "PUTAWAY" in str(x.get("tipe_bin", ""))])
+
+    def ll01_stock_metric_out_qty(self) -> int:
+        return sum([safe_int(x.get("qty", 0)) for x in self.get_filtered_ll01_special_stock() if "OUT" in str(x.get("tipe_bin", ""))])
+
+# ==========================================================================
+    # LOGIKA SINGLE ADJUSTMENT DARI SUPABASE (TABLE: jezpro_single_adjustments)
+    # ==========================================================================
     def load_single_adjustments_from_supabase(self):
         """Menarik SINGLE_ADJUSTMENTS dari Google Spreadsheet"""
         try:
