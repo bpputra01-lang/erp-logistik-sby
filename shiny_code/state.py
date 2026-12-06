@@ -2523,6 +2523,52 @@ class AppState:
         except Exception:
             return pd.DataFrame()
 
+    def _fetch_pil_tab_csv_safe(self, sheet_id: str, tab_name: str, is_log_tab: bool = False) -> pd.DataFrame | None:
+        """
+        Tarik 1 tab langsung via CSV.
+        Jika tab tidak ada dan Google me-redirect ke tab pertama (SNAPSHOT_LOG), return DataFrame kosong.
+        """
+        try:
+            df = self._fetch_gsheet_tab_csv(sheet_id, tab_name)
+        except Exception as e:
+            print(f"CSV fetch error ({tab_name}):", e)
+            return None
+
+        if df is None:
+            return None
+
+        cols_lower = {str(c).strip().lower() for c in df.columns}
+        log_signature = {"id", "st_id", "branch", "phase", "snapshot_date", "sheet_name"}
+        if (not is_log_tab) and log_signature.issubset(cols_lower):
+            return pd.DataFrame()
+        return df
+
+    def _fetch_pil_log_df(self, sheet_id: str, sp_slot: int, force_refresh: bool = True) -> tuple[pd.DataFrame, object]:
+        """Ambil SNAPSHOT_LOG via CSV dulu; kalau restricted fallback ke gspread / XLSX."""
+        df_log = self._fetch_pil_tab_csv_safe(sheet_id, "SNAPSHOT_LOG", is_log_tab=True)
+        if df_log is not None:
+            return df_log, None
+
+        try:
+            df_gs = self._fetch_gsheet_tab_gspread_fallback(sheet_id, "SNAPSHOT_LOG")
+            if df_gs is not None:
+                return df_gs, None
+        except Exception:
+            pass
+
+        xl = None
+        try:
+            xlsx_bytes = self._download_gsheet_xlsx(sheet_id)
+            if xlsx_bytes:
+                xl = pd.ExcelFile(io.BytesIO(xlsx_bytes), engine="openpyxl")
+                matched = next((s for s in xl.sheet_names if s.strip().upper() == "SNAPSHOT_LOG"), None)
+                if matched:
+                    return pd.read_excel(xl, sheet_name=matched, dtype=str), xl
+        except Exception as e_xl:
+            print(f"PIL XLSX fallback error (SP{sp_slot}):", e_xl)
+
+        return pd.DataFrame(), xl
+
     def _resolve_pil_snapshot_sheet(self, df_log: pd.DataFrame, xl, sheet_id: str, branch_name: str, phase: str, target_ymd: str, tab_2300_name: str) -> tuple[pd.DataFrame, str]:
         """
         STRICT: Hanya cari data KEMARIN (target_ymd) jam 23.00.
