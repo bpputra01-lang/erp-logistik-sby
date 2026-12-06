@@ -11047,7 +11047,114 @@ class AppState:
             self.ccm_blank_bins_list.set(blank_list)
 
             # ------------------------------------------------------------------
-            # 5. Akurasi Stok: 100% - (Total Miss / Total Stok) (Poin 2)
+            # HELPER LOKAL: PARSE ANGKA RUPIAH (HB / COGS / HARGA BELI), TANGGAL & PAGINASI
+            # ------------------------------------------------------------------
+            import re
+
+            def parse_money_int(val) -> int:
+                if val is None:
+                    return 0
+                if isinstance(val, (int, float)):
+                    return 0 if pd.isna(val) else int(round(val))
+                s = str(val).strip()
+                if not s or s.upper() in ("-", "NONE", "NAN", "NULL", "NAT"):
+                    return 0
+                s_clean = re.sub(r'(?i)rp|\s+', '', s)
+                # Tangani format ribuan Indonesia (contoh: 150.000) vs desimal (150000.0)
+                if re.match(r'^-?\d{1,3}(\.\d{3})+$', s_clean):
+                    s_clean = s_clean.replace(".", "")
+                elif "," in s_clean and "." in s_clean:
+                    s_clean = s_clean.replace(".", "").replace(",", ".")
+                else:
+                    s_clean = s_clean.replace(",", "")
+                try:
+                    return int(round(float(s_clean)))
+                except Exception:
+                    return safe_int(val, 0)
+
+            def extract_adj_hb(row_dict: dict) -> int:
+                if not isinstance(row_dict, dict):
+                    return 0
+                lower_map = {str(k).strip().lower(): v for k, v in row_dict.items()}
+                for k in ("hb", "cogs", "harga_beli", "harga beli", "buy_price", "hpp"):
+                    v = lower_map.get(k)
+                    if v is not None and str(v).strip().upper() not in ("", "-", "NONE", "NAN", "NULL"):
+                        val_int = parse_money_int(v)
+                        if val_int > 0:
+                            return val_int
+                return 0
+
+            def parse_adj_datetime(raw_dt):
+                s = str(raw_dt or "").strip()
+                if not s or s.upper() in ("-", "NONE", "NAN", "NULL", "NAT"):
+                    return None
+                try:
+                    if len(s) >= 10 and s[4] in ("-", "/"):
+                        dt = pd.to_datetime(s, errors="coerce")
+                    else:
+                        dt = pd.to_datetime(s, dayfirst=True, errors="coerce")
+                        if pd.isna(dt):
+                            dt = pd.to_datetime(s, errors="coerce")
+                    if pd.isna(dt):
+                        return None
+                    if dt.tzinfo is not None:
+                        dt = dt.tz_convert("Asia/Jakarta")
+                    return dt
+                except Exception:
+                    return None
+
+            branch_clean = branch.replace("JEZ ", "").strip().upper()
+
+            def is_branch_match(raw_store) -> bool:
+                st_up = str(raw_store or "").strip().upper()
+                if not st_up:
+                    return False
+                return (
+                    st_up == branch
+                    or st_up == f"JEZ {branch_clean}"
+                    or (branch_clean in st_up and "ONLINE HUB" not in st_up and "ONLINE HUB" not in branch)
+                )
+
+            def is_valid_note_and_exec(note_val, exec_val, status_val) -> bool:
+                stat_up = str(status_val or "").strip().upper()
+                if any(x in stat_up for x in ("CANCEL", "BATAL")):
+                    return False
+
+                exec_up = str(exec_val or "").strip().upper()
+                if exec_up in ("", "-", "--", "NONE", "NAN", "NULL", "N/A"):
+                    return False
+
+                note_up = str(note_val or "").strip().upper()
+                return ("PARTIAL" in note_up) or ("CYCLE COUNT" in note_up)
+
+            def fetch_table_all_rows(tbl_name: str):
+                rows_out = []
+                page_size = 1000
+                for page_idx in range(15):
+                    offset = page_idx * page_size
+                    q = client.table(tbl_name).select("*")
+                    if hasattr(q, "params"):
+                        q.params.append(f"limit={page_size}")
+                        q.params.append(f"offset={offset}")
+                        r = q.execute()
+                        chunk = r.data if (r and getattr(r, "data", None)) else []
+                        rows_out.extend(chunk)
+                        if len(chunk) < page_size:
+                            break
+                    elif hasattr(q, "range"):
+                        r = q.range(offset, offset + page_size - 1).execute()
+                        chunk = r.data if (r and getattr(r, "data", None)) else []
+                        rows_out.extend(chunk)
+                        if len(chunk) < page_size:
+                            break
+                    else:
+                        r = q.execute()
+                        rows_out = r.data if (r and getattr(r, "data", None)) else []
+                        break
+                return rows_out
+
+            # ------------------------------------------------------------------
+            # 5. Akurasi Stok & Mapping HARGA BELI dari stock_live_cache
             # ------------------------------------------------------------------
             BRANCH_KEY_MAP = {
                 "HUB JAKARTA": "HUB_JAKARTA_LATEST", "SEMARANG": "SEMARANG_LATEST",
@@ -11064,6 +11171,8 @@ class AppState:
                 stock_res = client.table("stock_live_cache").select("stock_data").eq("branch", branch).execute()
 
             total_stock_branch = 0
+            sku_hb_map = {}
+
             if stock_res and stock_res.data:
                 first_row = stock_res.data[0]
                 if isinstance(first_row, dict):
@@ -11075,8 +11184,20 @@ class AppState:
                         for item in s_data:
                             if isinstance(item, dict):
                                 total_stock_branch += safe_int(item.get("QTY SYSTEM", item.get("qty", 0)))
+                                sku_k = str(item.get("SKU") or item.get("sku") or item.get("BARCODE") or "").split('.')[0].strip().upper()
+                                hb_v = parse_money_int(
+                                    item.get("HARGA BELI") or item.get("Harga Beli") or item.get("harga_beli") or item.get("hb") or item.get("cogs") or 0
+                                )
                             elif isinstance(item, list) and len(item) > 9:
                                 total_stock_branch += safe_int(item[9])
+                                sku_k = str(item[2]).split('.')[0].strip().upper() if len(item) > 2 else ""
+                                hb_v = parse_money_int(item[7]) if len(item) > 7 else 0
+                            else:
+                                continue
+
+                            if sku_k and hb_v > 0:
+                                sku_hb_map[sku_k] = hb_v
+                                sku_hb_map.setdefault(sku_k.lstrip("0") or "0", hb_v)
 
             self.ccm_total_stock_val.set(total_stock_branch)
 
@@ -11089,32 +11210,103 @@ class AppState:
                 pct_accuracy_stock = 100.0
 
             # ------------------------------------------------------------------
-            # 6. Adjustment Items (jezpro_adjustment_headers & items)
+            # 6. Multiple Adjustment & Single Adjustment
+            #    Syarat: Cabang cocok + Bulan & Tahun cocok + Eksekutor != '-'/'blank'
+            #            + Note mengandung 'PARTIAL' atau 'CYCLE COUNT'
             # ------------------------------------------------------------------
-            adj_res = client.table("jezpro_adjustment_headers").select("*").eq("store_name", branch).execute()
-            valid_ma_ids = []
-            if adj_res and adj_res.data:
-                for ah in adj_res.data:
-                    if not isinstance(ah, dict): continue
-                    note = str(ah.get("note", "")).upper()
-                    if any(k in note for k in ["PARTIAL", "KESALAHAN SYSTEM", "CYCLE COUNT"]):
-                        valid_ma_ids.append(ah.get("ma_id"))
-
             qty_adj_p, val_adj_p = 0, 0
             qty_adj_m, val_adj_m = 0, 0
 
+            # 6A. MULTIPLE ADJUSTMENT (jezpro_adjustment_headers & jezpro_adjustment_items)
+            all_ma_headers = fetch_table_all_rows("jezpro_adjustment_headers")
+            valid_ma_ids = []
+            for ah in all_ma_headers:
+                if not isinstance(ah, dict):
+                    continue
+                if not is_branch_match(ah.get("store_name")):
+                    continue
+
+                dt_ah = parse_adj_datetime(ah.get("created_at") or ah.get("updated_at"))
+                if dt_ah is None or dt_ah.year != year or dt_ah.month != int(mo_num):
+                    continue
+
+                exec_val = ah.get("executor") if ah.get("executor") is not None else ah.get("eksekutor")
+                if not is_valid_note_and_exec(ah.get("note"), exec_val, ah.get("ma_status") or ah.get("status")):
+                    continue
+
+                ma_id_val = ah.get("ma_id")
+                if ma_id_val is not None and str(ma_id_val).strip() != "":
+                    valid_ma_ids.append(ma_id_val)
+
+            valid_ma_ids = list(dict.fromkeys(valid_ma_ids))
+
             if valid_ma_ids:
-                items_res = client.table("jezpro_adjustment_items").select("*").in_("ma_id", valid_ma_ids).execute()
-                for it in (items_res.data or []):
-                    if not isinstance(it, dict): continue
+                all_ma_items = []
+                for i in range(0, len(valid_ma_ids), 25):
+                    chunk_ids = valid_ma_ids[i:i + 25]
+                    q_it = client.table("jezpro_adjustment_items").select("*").in_("ma_id", chunk_ids)
+                    if hasattr(q_it, "params"):
+                        q_it.params.append("limit=2000")
+                    items_res = q_it.execute()
+                    if items_res and getattr(items_res, "data", None):
+                        all_ma_items.extend(items_res.data)
+
+                for it in all_ma_items:
+                    if not isinstance(it, dict):
+                        continue
+
                     diff_q = safe_int(it.get("qty_so", 0)) - safe_int(it.get("qty_system", 0))
-                    cogs = safe_int(it.get("cogs", it.get("harga_beli", 0)))
+                    if diff_q == 0 and it.get("diff_qty") is not None:
+                        diff_q = safe_int(it.get("diff_qty", 0))
+
+                    hb_val = extract_adj_hb(it)
+                    if hb_val <= 0:
+                        sku_it = str(it.get("barcode_sku") or it.get("sku") or "").split('.')[0].strip().upper()
+                        hb_val = sku_hb_map.get(sku_it) or sku_hb_map.get(sku_it.lstrip("0") or "0") or 0
+
                     if diff_q > 0:
                         qty_adj_p += diff_q
-                        val_adj_p += diff_q * cogs
+                        val_adj_p += diff_q * hb_val
                     elif diff_q < 0:
                         qty_adj_m += abs(diff_q)
-                        val_adj_m += abs(diff_q) * cogs
+                        val_adj_m += abs(diff_q) * hb_val
+
+            # 6B. SINGLE ADJUSTMENT (jezpro_single_adjustments)
+            try:
+                all_sa_rows = fetch_table_all_rows("jezpro_single_adjustments")
+            except Exception as e_sa:
+                print("Gagal load jezpro_single_adjustments:", e_sa)
+                all_sa_rows = []
+
+            for sa in all_sa_rows:
+                if not isinstance(sa, dict):
+                    continue
+                if not is_branch_match(sa.get("store_name") or sa.get("branch")):
+                    continue
+
+                dt_sa = parse_adj_datetime(sa.get("updated_at") or sa.get("created_at"))
+                if dt_sa is None or dt_sa.year != year or dt_sa.month != int(mo_num):
+                    continue
+
+                exec_sa = sa.get("executor") if sa.get("executor") is not None else (sa.get("eksekutor") or sa.get("ba_executor"))
+                if not is_valid_note_and_exec(sa.get("note"), exec_sa, sa.get("status")):
+                    continue
+
+                diff_q = safe_int(sa.get("adjust_qty", 0))
+                if diff_q == 0 and (sa.get("new_qty") is not None or sa.get("old_qty") is not None):
+                    diff_q = safe_int(sa.get("new_qty", 0)) - safe_int(sa.get("old_qty", 0))
+
+                hb_val = extract_adj_hb(sa)
+                if hb_val <= 0:
+                    sku_sa = str(sa.get("barcode_sku") or sa.get("sku") or "").split('.')[0].strip().upper()
+                    hb_val = sku_hb_map.get(sku_sa) or sku_hb_map.get(sku_sa.lstrip("0") or "0") or 0
+
+                if diff_q > 0:
+                    qty_adj_p += diff_q
+                    val_adj_p += diff_q * hb_val
+                elif diff_q < 0:
+                    qty_adj_m += abs(diff_q)
+                    val_adj_m += abs(diff_q) * hb_val
 
             val_adj_abs = val_adj_p + val_adj_m
             val_adj_sub = val_adj_p - val_adj_m
@@ -11149,7 +11341,7 @@ class AppState:
             sales_label = f"{tgl_s} s/d {tgl_e}" if (tgl_s and tgl_e) else f"Bulan {month} {year}"
             self.ccm_sales_period_label.set(sales_label)
 
-            btsb_val = net_sales * 0.00015
+            btsb_val = net_sales * 0.0015
             btsb_abs_pct = (val_adj_abs / net_sales * 100.0) if net_sales > 0 else 0.0
             btsb_sub_pct = (val_adj_sub / net_sales * 100.0) if net_sales > 0 else 0.0
 
