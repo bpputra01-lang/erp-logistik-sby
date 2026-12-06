@@ -11169,15 +11169,13 @@ class AppState:
             return False, str(e)
 
     # ==========================================================================
-    # LOGIKA STORE LEADER RTO DECISION (DENGAN FILTER SUB KATEGORI)
+    # LOGIKA STORE LEADER RTO DECISION (MURNI GOOGLE SPREADSHEET)
+    # Spreadsheet ID: 1VkwnEI1jzzNPBKWkKkvsoo799KIOsrIGz4T8mA8g5R0
     # ==========================================================================
     def process_store_leader_rto_decision(self, f_toc):
         try:
             import re
-            import json
-            client = get_supabase_cache()
-            if not client:
-                return False, "Koneksi ke Supabase gagal!"
+            import pandas as pd
 
             if not f_toc:
                 return False, "Upload file ToC terlebih dahulu!"
@@ -11186,7 +11184,9 @@ class AppState:
             if not target_branch or target_branch not in ["SEMARANG", "SIDOARJO"]:
                 return False, "Silakan pilih Cabang Tujuan (SEMARANG atau SIDOARJO) terlebih dahulu!"
 
-            # 1. BACA & PARSING FILE TOC
+            # ------------------------------------------------------------------
+            # 1. BACA & PARSING FILE TOC YANG DIUPLOAD
+            # ------------------------------------------------------------------
             df_toc_raw = load_data_from_info(f_toc)
             if df_toc_raw.empty:
                 return False, "File ToC kosong atau tidak terbaca!"
@@ -11233,7 +11233,7 @@ class AppState:
 
             def get_toc_status(item_name, sku_code=""):
                 clean_name = norm_text(item_name)
-                if not clean_name: return ""
+                if not clean_name: return "UNKNOWN / NO TOC"
 
                 if clean_name in toc_exact_map:
                     return toc_exact_map[clean_name]
@@ -11255,42 +11255,35 @@ class AppState:
                         if name_words[0] in t_words and name_words[1] in t_words:
                             return t_val
 
-                return ""
+                return "UNKNOWN / NO TOC"
 
-            # 2. TARIK DATA STOK SURABAYA & TARGET
-            BRANCH_DB_MAP = {
-                "SURABAYA": "SURABAYA_LATEST",
-                "SEMARANG": "SEMARANG_LATEST",
-                "SIDOARJO": "SIDOARJO_LATEST"
-            }
+            # ------------------------------------------------------------------
+            # 2. TARIK DATA DARI GOOGLE SPREADSHEET (ID: 1VkwnEI1jzzNPBKWkKkvsoo799KIOsrIGz4T8mA8g5R0)
+            # ------------------------------------------------------------------
+            xl = self._get_gsheet_workbook_xlsx(force_refresh=True)
+            if xl is None:
+                return False, (
+                    "Gagal mengakses Google Spreadsheet (ID: 1VkwnEI1jzzNPBKWkKkvsoo799KIOsrIGz4T8mA8g5R0)! "
+                    "Pastikan link Spreadsheet dapat diakses 'Anyone with the link (Viewer)'."
+                )
 
-            def fetch_cached_stock(db_id, branch_kw):
-                res = client.table("stock_live_cache").select("stock_data").eq("id", db_id).execute()
-                if res and res.data:
-                    raw = res.data[0].get("stock_data", [])
-                    if isinstance(raw, str):
-                        try: raw = json.loads(raw)
-                        except Exception: raw = []
-                    if raw: return raw
+            # Tab Stok: 'STOCK SURABAYA' & 'STOCK SIDOARJO' / 'STOCK SEMARANG'
+            df_sby_raw = self._read_gsheet_tab_df(xl, "STOCK SURABAYA")
+            if df_sby_raw.empty:
+                return False, "Tab 'STOCK SURABAYA' tidak ditemukan atau kosong di Google Spreadsheet!"
 
-                res_b = client.table("stock_live_cache").select("stock_data").ilike("branch", f"%{branch_kw}%").execute()
-                if res_b and res_b.data:
-                    raw = res_b.data[0].get("stock_data", [])
-                    if isinstance(raw, str):
-                        try: raw = json.loads(raw)
-                        except Exception: raw = []
-                    if raw: return raw
-                return []
+            tab_stock_target = f"STOCK {target_branch}"
+            df_tgt_raw = self._read_gsheet_tab_df(xl, tab_stock_target)
+            if df_tgt_raw.empty:
+                return False, f"Tab '{tab_stock_target}' tidak ditemukan atau kosong di Google Spreadsheet!"
 
-            raw_sby = fetch_cached_stock(BRANCH_DB_MAP["SURABAYA"], "SURABAYA")
-            raw_tgt = fetch_cached_stock(BRANCH_DB_MAP[target_branch], target_branch)
+            # Tab Sales: 'SALES SIDOARJO' / 'SALES SEMARANG'
+            tab_sales_target = f"SALES {target_branch}"
+            df_sls_tgt_raw = self._read_gsheet_tab_df(xl, tab_sales_target)
 
-            if not raw_sby:
-                return False, "Data stok Surabaya di database Supabase masih kosong!"
-
-            # 3. STANDARISASI STOK DENGAN SUB KATEGORI
-            EXCL_BIN_REGEX = r"TOKO|STAG|KARANTINA|DEFECT|REJECT|RESELLER|LIVE|AMP|GIFT|EVENT|PERBAIKAN|GARAGE"
-
+            # ------------------------------------------------------------------
+            # 3. STANDARISASI & AGREGASI STOK VALID
+            # ------------------------------------------------------------------
             def clean_sku(val):
                 if pd.isna(val) or val is None: return ""
                 s = str(val).strip().upper()
@@ -11302,16 +11295,23 @@ class AppState:
                 s_lstrip = s.lstrip('0')
                 return s_lstrip if s_lstrip != "" else "0"
 
-            def aggregate_valid_stock(raw_data):
-                if not raw_data: return {}
+            def aggregate_valid_stock(df_raw, is_surabaya=False):
+                if df_raw is None or df_raw.empty:
+                    return {}
 
-                df_raw = pd.DataFrame(raw_data)
                 df_std = self._standardize_to_manual_excel_format(df_raw)
+
+                # Surabaya: kecualikan TOKO dan transit/karantina
+                # Toko Target: JANGAN kecualikan TOKO (karena rak toko fisik dinamai 'TOKO')
+                if is_surabaya:
+                    excl_regex = r"TOKO|STAG|KARANTINA|DEFECT|REJECT|RESELLER|LIVE|AMP|GIFT|EVENT|PERBAIKAN|GARAGE"
+                else:
+                    excl_regex = r"DEFECT|REJECT|KARANTINA|PERBAIKAN|GARAGE"
 
                 stock_pool = {}
                 for _, r in df_std.iterrows():
                     bin_txt = str(r["BIN"]).strip().upper()
-                    if re.search(EXCL_BIN_REGEX, bin_txt):
+                    if re.search(excl_regex, bin_txt):
                         continue
 
                     sku_txt = clean_sku(r["SKU"])
@@ -11323,13 +11323,12 @@ class AppState:
                         continue
 
                     item_name = str(r["ITEM NAME"]).strip()
-                    # 🌟 Ambil Sub Kategori dari hasil standardizer
                     sub_cat = str(r.get("SUB KATEGORI", "-")).strip().upper()
                     if sub_cat in ["", "NAN", "NONE"]: sub_cat = "-"
 
                     if sku_txt not in stock_pool:
                         stock_pool[sku_txt] = {
-                            "item_name": item_name, 
+                            "item_name": item_name,
                             "sub_kategori": sub_cat,
                             "qty": 0
                         }
@@ -11337,36 +11336,37 @@ class AppState:
 
                 return stock_pool
 
-            pool_sby = aggregate_valid_stock(raw_sby)
-            pool_tgt = aggregate_valid_stock(raw_tgt)
+            pool_sby = aggregate_valid_stock(df_sby_raw, is_surabaya=True)
+            pool_tgt = aggregate_valid_stock(df_tgt_raw, is_surabaya=False)
 
-            # 4. TARIK SALES DARI SUPABASE
-            sales_cache_id = f"{target_branch}_SALES_90D"
-            res_sales = client.table("balancing_sales_cache").select("sales_data").eq("id", sales_cache_id).execute()
-            
+            if not pool_sby:
+                return False, "Tidak ditemukan stok valid di Surabaya setelah difilter!"
+
+            # ------------------------------------------------------------------
+            # 4. PARSING SALES CABANG TARGET DARI SPREADSHEET
+            # ------------------------------------------------------------------
             sales_pool_sku = {}
             sales_pool_art = {}
 
-            if res_sales and res_sales.data:
-                raw_sls = res_sales.data[0].get("sales_data", [])
-                if isinstance(raw_sls, str):
-                    try: raw_sls = json.loads(raw_sls)
-                    except Exception: raw_sls = []
-                for s_item in raw_sls:
-                    if isinstance(s_item, dict):
-                        raw_k = s_item.get("SKU") or s_item.get("sku") or s_item.get("BARCODE") or ""
-                        s_code = clean_sku(raw_k)
-                        raw_art = s_item.get("ARTICLE") or s_item.get("article") or s_item.get("ITEM NAME") or ""
-                        s_art_clean = norm_text(raw_art)
-                        tot_s = safe_int(s_item.get("TOTAL_SALES") if s_item.get("TOTAL_SALES") is not None else s_item.get("total_sales", 0), 0)
+            if df_sls_tgt_raw is not None and not df_sls_tgt_raw.empty:
+                col_sku_s = next((c for c in df_sls_tgt_raw.columns if str(c).strip().upper() in ['SKU', 'BARCODE', 'ITEM CODE']), df_sls_tgt_raw.columns[0])
+                col_art_s = next((c for c in df_sls_tgt_raw.columns if any(k in str(c).strip().upper() for k in ['ARTICLE', 'ITEM NAME', 'ITEM_NAME', 'ARTIKEL'])), df_sls_tgt_raw.columns[1] if df_sls_tgt_raw.shape[1] > 1 else None)
+                col_tot_s = next((c for c in df_sls_tgt_raw.columns if any(k in str(c).strip().upper() for k in ['TOTAL_SALES', 'TOTAL SALES', 'TOTAL', 'QTY'])), df_sls_tgt_raw.columns[4] if df_sls_tgt_raw.shape[1] > 4 else None)
 
-                        if s_code:
-                            sales_pool_sku[s_code] = tot_s
-                            sales_pool_sku[normalize_sku_key(s_code)] = tot_s
-                        if s_art_clean:
-                            sales_pool_art[s_art_clean] = tot_s
+                for _, r_sls in df_sls_tgt_raw.iterrows():
+                    s_code = clean_sku(r_sls[col_sku_s])
+                    s_art = norm_text(r_sls[col_art_s]) if col_art_s and col_art_s in r_sls else ""
+                    tot_s = safe_int(r_sls[col_tot_s], 0) if col_tot_s and col_tot_s in r_sls else 0
 
-            # 5. MATCHING & FILTER: TARGET < 2 & REKOMENDASI RTO > 0 (SEMUA TOC DIAMBIL)
+                    if s_code:
+                        sales_pool_sku[s_code] = sales_pool_sku.get(s_code, 0) + tot_s
+                        sales_pool_sku[normalize_sku_key(s_code)] = sales_pool_sku.get(normalize_sku_key(s_code), 0) + tot_s
+                    if s_art:
+                        sales_pool_art[s_art] = sales_pool_art.get(s_art, 0) + tot_s
+
+            # ------------------------------------------------------------------
+            # 5. MATCHING & FILTER: TARGET < 2 & REKOMENDASI RTO > 0 (PROPORSI 1:3)
+            # ------------------------------------------------------------------
             records = []
             for sku, sby_data in pool_sby.items():
                 qty_sby = sby_data["qty"]
@@ -11375,21 +11375,24 @@ class AppState:
 
                 tgt_info = pool_tgt.get(sku, {"qty": 0})
                 qty_tgt = tgt_info["qty"]
+
+                # Syarat 1: Stok di cabang target kurang dari 2 pcs
                 if qty_tgt >= 2:
                     continue
 
-                # Ambil status ToC (Jika kosong, beri label 'UNKNOWN / NO TOC')
+                # Ambil status ToC dari file ToC
                 toc_class = get_toc_status(item_name, sku)
                 if not toc_class or toc_class.strip() == "":
                     toc_class = "UNKNOWN / NO TOC"
                 else:
                     toc_class = toc_class.strip().upper()
 
-                # 🌟 Filter FAST MOVING DIHILANGKAN agar semua kelas ToC masuk
+                # Syarat 2: Rekomendasi RTO (stok Surabaya dibagi 3, minimal 3 pcs stok Surabaya)
                 rekomendasi_rto = qty_sby // 3
                 if rekomendasi_rto <= 0:
                     continue
 
+                # Ambil riwayat penjualan cabang target
                 sales_tgt = sales_pool_sku.get(sku, sales_pool_sku.get(normalize_sku_key(sku), 0))
                 if sales_tgt == 0 and item_name:
                     sales_tgt = sales_pool_art.get(norm_text(item_name), 0)
@@ -11400,7 +11403,7 @@ class AppState:
                     "SUB KATEGORI": sub_kat,
                     "QTY SURABAYA": qty_sby,
                     f"QTY {target_branch}": qty_tgt,
-                    f"SALES 60d {target_branch}": sales_tgt,
+                    f"SALES {target_branch}": sales_tgt,
                     "LAST ToC": toc_class,
                     "REKOMENDASI RTO": rekomendasi_rto
                 })
@@ -11409,9 +11412,9 @@ class AppState:
             if not df_result.empty:
                 df_result = df_result.sort_values(by="REKOMENDASI RTO", ascending=False).reset_index(drop=True)
 
-            # 🌟 Simpan daftar unik Sub Kategori dan ToC untuk filter
+            # Daftar unik untuk opsi filter dropdown
             unique_subs = sorted([
-                str(s).strip().upper() for s in df_result["SUB KATEGORI"].unique() 
+                str(s).strip().upper() for s in df_result["SUB KATEGORI"].unique()
                 if pd.notna(s) and str(s).strip() not in ["", "NAN", "NONE", "-", "UNKNOWN"]
             ]) if not df_result.empty else []
 
@@ -11421,20 +11424,19 @@ class AppState:
             ]) if not df_result.empty else []
 
             self.rto_dec_sub_list.set(unique_subs)
-            self.rto_dec_toc_list.set(unique_tocs)  # 🌟 Set daftar ToC
+            self.rto_dec_toc_list.set(unique_tocs)
             self._raw_df_rto_dec_base = df_result.copy()
 
-            # Terapkan filter awal (Default: Kosong = SEMUA)
-            self.apply_rto_dec_sub_filter([])
-            self.apply_rto_dec_toc_filter([])
+            # Terapkan filter awal (Semua data aktif)
+            self.apply_rto_dec_combined_filter([], [])
             self.rto_dec_processed.set(True)
 
-            return True, f"Analisis Berhasil! Ditemukan {len(df_result)} SKU untuk rekomendasi RTO ke {target_branch}."
+            return True, f"Analisis Berhasil! Mengambil dari Google Spreadsheet: Ditemukan {len(df_result)} SKU rekomendasi RTO untuk {target_branch}."
         except Exception as e:
             import traceback
             traceback.print_exc()
             return False, f"Terjadi kesalahan saat proses analisis: {str(e)}"
-
+            
     # 🌟 METODE FILTER TERPADU (DENGAN ISOLASI REAKTIF)
     def apply_rto_dec_combined_filter(self, subs, tocs):
         self.rto_dec_selected_subs.set(subs if subs else [])
