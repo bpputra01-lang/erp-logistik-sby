@@ -3389,7 +3389,7 @@ def server(input: Inputs, output: Outputs, session: Session):
         return ui.div(
             ui.h4("Balancing Stock & Dynamic Distribution", style="font-size: 16px; font-weight: 800; color: #1A202C; margin: 0 0 4px 0;"),
             ui.p(
-                "Data ditarik dari Google Spreadsheet ('STOCK SURABAYA', 'STOCK ONLINE HUB SBY', 'PREV', 'SALES SURABAYA', & 'SALES ONLINE HUB SBY').",
+                "Data ditarik dari Google Spreadsheet ('STOCK SURABAYA', 'STOCK ONLINE HUB SBY', 'PREV', 'SALES SURABAYA', 'SALES ONLINE HUB SBY', & 'INSTOCK SURABAYA').",
                 style="color: #718096; font-size: 12px; margin: 0;"
             )
         )

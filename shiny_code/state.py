@@ -6280,7 +6280,7 @@ class AppState:
         return ""
 
     # ==========================================================================
-    # BALANCING STOCK: MURNI GOOGLE SPREADSHEET (TANPA SUPABASE)
+    # BALANCING STOCK: MURNI GOOGLE SPREADSHEET (SALES + INSTOCK SURABAYA)
     # ==========================================================================
     def load_balancing_data_from_gsheet(self, force_refresh: bool = True):
         """
@@ -6288,6 +6288,7 @@ class AppState:
         - STOCK SURABAYA + STOCK ONLINE HUB SBY (NEW)
         - STOCK SURABAYA PREV + STOCK ONLINE HUB SBY PREV (PREV)
         - SALES SURABAYA + SALES ONLINE HUB SBY (60 hari)
+        - INSTOCK SURABAYA (60 hari - variabel permintaan Offline)
         """
         try:
             xl = self._get_gsheet_workbook_xlsx(force_refresh=force_refresh)
@@ -6338,20 +6339,26 @@ class AppState:
             if prev_parts:
                 df_stk_prev = pd.concat(prev_parts, ignore_index=True)
 
-            # Tarik SALES SURABAYA & SALES ONLINE HUB SBY
+            # Tarik SALES SURABAYA, SALES ONLINE HUB SBY & INSTOCK SURABAYA
             df_sls_sby = self._read_gsheet_tab_df(xl, "SALES SURABAYA")
             df_sls_hub = self._read_gsheet_tab_df(xl, "SALES ONLINE HUB SBY")
+            df_instock_sby = self._read_gsheet_tab_df(xl, "INSTOCK SURABAYA")
+            if df_instock_sby is None or df_instock_sby.empty:
+                df_instock_sby = self._read_gsheet_tab_df(xl, "INSTOCK")
 
             ts_sby = self._get_snapshot_log_time(xl, "SURABAYA")
             ts_hub = self._get_snapshot_log_time(xl, "ONL_SBY")
             sync_ts = max([t for t in [ts_sby, ts_hub] if t], default="") or datetime.now(WIB).strftime("%Y-%m-%d %H:%M:%S")
 
             has_sls_hub = df_sls_hub is not None and not df_sls_hub.empty
+            has_instock = df_instock_sby is not None and not df_instock_sby.empty
             src_lbl = (
-                "Google Sheet (STOCK & SALES SURABAYA + ONLINE HUB SBY)"
+                "Google Sheet (STOCK, SALES SURABAYA + ONLINE HUB SBY"
                 if (has_hub_curr or has_sls_hub) else
-                "Google Sheet (STOCK SURABAYA + SALES SURABAYA)"
+                "Google Sheet (STOCK & SALES SURABAYA"
             )
+            src_lbl += " + INSTOCK SURABAYA)" if has_instock else ")"
+
             prev_lbl = (
                 "STOCK SURABAYA PREV + STOCK ONLINE HUB SBY PREV"
                 if has_hub_prev else
@@ -6366,6 +6373,7 @@ class AppState:
                 df_sls_sby,
                 df_sls_hub=df_sls_hub,
                 df_stk_prev=df_stk_prev,
+                df_instock=df_instock_sby,
                 source_label=src_lbl,
                 sync_ts=sync_ts,
                 prev_ts=prev_lbl
@@ -6379,8 +6387,18 @@ class AppState:
         """Alias kompatibilitas -> diarahkan ke Google Spreadsheet."""
         return self.load_balancing_data_from_gsheet(force_refresh=True)
 
-    def _build_bs_snapshot_skus(self, df_stk_raw: pd.DataFrame, sales_agg: dict, sales_norm_map: dict):
-        """Helper standar untuk klasifikasi area BIN, alokasi kuota, dan snapshot SKU (dipakai NEW & PREV)."""
+    def _build_bs_snapshot_skus(
+        self,
+        df_stk_raw: pd.DataFrame,
+        sales_agg: dict,
+        sales_norm_map: dict,
+        instock_agg: dict = None,
+        instock_norm_map: dict = None
+    ):
+        """Helper standar untuk klasifikasi area BIN, alokasi kuota (Sales + Instock Offline), dan snapshot SKU."""
+        instock_agg = instock_agg or {}
+        instock_norm_map = instock_norm_map or {}
+
         def to_int(v):
             try:
                 if pd.isna(v) or v is None:
@@ -6522,16 +6540,22 @@ class AppState:
             sls = sales_agg.get(sku) or sales_norm_map.get(normalize_sku_key(sku)) or {'SALES_OFF': 0, 'SALES_ONL': 0, 'TOTAL_SALES': 0}
             s_off = to_int(sls['SALES_OFF'])
             s_onl = to_int(sls['SALES_ONL'])
-            s_tot = to_int(sls['TOTAL_SALES'])
 
-            turnover_rate = (s_tot / tot_stk) if tot_stk > 0 else 0.0
-            r_on = (s_onl / s_tot) if s_tot > 0 else 0.0
-            r_off = (s_off / s_tot) if s_tot > 0 else 0.0
+            # Ambil variabel permintaan Instock dari sheet INSTOCK SURABAYA
+            i_off = to_int(instock_agg.get(sku) or instock_norm_map.get(normalize_sku_key(sku)) or 0)
 
-            if s_tot == 0:
+            # Gabungkan Sales Offline + Instock sebagai total permintaan Offline efektif
+            eff_off = s_off + i_off
+            eff_tot = eff_off + s_onl
+
+            turnover_rate = (eff_tot / tot_stk) if tot_stk > 0 else 0.0
+            r_on = (s_onl / eff_tot) if eff_tot > 0 else 0.0
+            r_off = (eff_off / eff_tot) if eff_tot > 0 else 0.0
+
+            if eff_tot == 0:
                 pct_log, pct_off, pct_on = 0.80, 0.10, 0.10
-                klasifikasi = "NO SALES (80% LOG | 10% OFF | 10% ONL)"
-            elif s_tot <= 2 or turnover_rate < 0.40:
+                klasifikasi = "NO SALES & INSTOCK (80% LOG | 10% OFF | 10% ONL)"
+            elif eff_tot <= 2 or turnover_rate < 0.40:
                 if r_off > 0.70:
                     pct_log, pct_off, pct_on = 0.65, 0.25, 0.10
                     klasifikasi = "SLOW MOVING - KEBUTUHAN OFFLINE (65% LOG | 25% OFF | 10% ONL)"
@@ -6563,9 +6587,9 @@ class AppState:
                     klasifikasi = "FAST MOVING - BALANCED (20% LOG | 40% OFF | 40% ONL)"
 
             if tot_stk == 1:
-                if s_off > s_onl:
+                if eff_off > s_onl:
                     tgt_log, tgt_off, tgt_onl = 0, 1, 0
-                elif s_onl > s_off:
+                elif s_onl > eff_off:
                     tgt_log, tgt_off, tgt_onl = 0, 0, 1
                 else:
                     tgt_log, tgt_off, tgt_onl = 1, 0, 0
@@ -6575,8 +6599,8 @@ class AppState:
                 rem = tot_stk - (flr_log + flr_off + flr_on)
                 candidates = [
                     (raw_log - flr_log, 5, 'LOG'),
-                    (raw_off - flr_off, 10 + (1 if s_off >= s_onl else 0), 'OFF'),
-                    (raw_on - flr_on, 10 + (1 if s_onl > s_off else 0), 'ONL')
+                    (raw_off - flr_off, 10 + (1 if eff_off >= s_onl else 0), 'OFF'),
+                    (raw_on - flr_on, 10 + (1 if s_onl > eff_off else 0), 'ONL')
                 ]
                 candidates.sort(key=lambda x: (x[0], x[1]), reverse=True)
                 for i in range(rem):
@@ -6595,7 +6619,7 @@ class AppState:
             snap_skus[sku] = {
                 "n": nm_brg, "c": sub_kat,
                 "inb": q_inb, "l": q_log, "f": q_off, "or": q_onl_reg, "oh": q_onl_hub, "o": q_onl, "t": tot_stk,
-                "sf": s_off, "so": s_onl,
+                "sf": s_off, "io": i_off, "so": s_onl,
                 "tl": tgt_log, "tf": tgt_off, "to": tgt_onl,
                 "bl": b_det['LOG'], "bf": b_det['OFF'], "bor": b_det['ONL_REG'], "boh": b_det['ONL_HUB']
             }
@@ -6606,14 +6630,24 @@ class AppState:
                 "size": sku_meta_size.get(sku, "-"),
                 "sub": sub_kat,
                 "q_inb": q_inb, "q_log": q_log, "q_off": q_off, "q_onl_reg": q_onl_reg, "q_onl_hub": q_onl_hub, "q_onl": q_onl,
-                "tot_stk": tot_stk, "s_off": s_off, "s_onl": s_onl,
+                "tot_stk": tot_stk, "s_off": s_off, "i_off": i_off, "eff_off": eff_off, "s_onl": s_onl,
                 "klasifikasi": klasifikasi,
                 "tgt_log": tgt_log, "tgt_off": tgt_off, "tgt_onl": tgt_onl
             }
 
         return snap_skus, sku_targets_info, sku_bins_map
 
-    def _compute_balancing_stock(self, df_stk_raw, df_sls_raw, df_sls_hub=None, df_stk_prev=None, source_label="", sync_ts="", prev_ts="STOCK SURABAYA PREV"):
+    def _compute_balancing_stock(
+        self,
+        df_stk_raw,
+        df_sls_raw,
+        df_sls_hub=None,
+        df_stk_prev=None,
+        df_instock=None,
+        source_label="",
+        sync_ts="",
+        prev_ts="STOCK SURABAYA PREV"
+    ):
         try:
             def to_int(v):
                 try:
@@ -6669,7 +6703,6 @@ class AppState:
                         sales_agg[s_code] = {'SALES_OFF': 0, 'SALES_ONL': 0, 'TOTAL_SALES': 0}
 
                     if force_to_online:
-                        # Seluruh sales Online Hub digabung ke SALES_ONL
                         sales_agg[s_code]['SALES_ONL'] += s_tot
                         sales_agg[s_code]['TOTAL_SALES'] += s_tot
                     else:
@@ -6689,9 +6722,41 @@ class AppState:
                 sales_norm_map[s_norm]['SALES_ONL'] += data['SALES_ONL']
                 sales_norm_map[s_norm]['TOTAL_SALES'] += data['TOTAL_SALES']
 
-            # 2. Hitung Snapshot NEW (STOCK SURABAYA)
+            # 1B. Baca Data INSTOCK SURABAYA (Permintaan Offline meskipun belum terjual)
+            instock_agg = {}
+            instock_norm_map = {}
+            if df_instock is not None and not df_instock.empty:
+                col_sku_i = next(
+                    (c for c in df_instock.columns if str(c).strip().upper() in ['SKU', 'PS_BARCODE', 'BARCODE', 'ITEM CODE']),
+                    next((c for c in df_instock.columns if any(k in str(c).strip().upper() for k in ['SKU', 'BARCODE'])),
+                         df_instock.columns[1] if df_instock.shape[1] > 1 else df_instock.columns[0])
+                )
+                col_qty_i = next(
+                    (c for c in df_instock.columns if str(c).strip().upper() in ['QTY', 'JUMLAH', 'TOTAL_QTY', 'TOTAL']),
+                    next((c for c in df_instock.columns if any(k in str(c).strip().upper() for k in ['QTY', 'JUMLAH'])),
+                         df_instock.columns[5] if df_instock.shape[1] > 5 else df_instock.columns[-1])
+                )
+                col_stat_i = next(
+                    (c for c in df_instock.columns if 'STATUS' in str(c).strip().upper()),
+                    None
+                )
+
+                for _, r_in in df_instock.iterrows():
+                    if col_stat_i and 'DONE' in str(r_in.get(col_stat_i, '')).upper():
+                        continue
+                    s_code = clean_sku_str(r_in.get(col_sku_i, ''))
+                    if not s_code or s_code in ('NAN', 'NONE', '-', ''):
+                        continue
+                    q_in = to_int(r_in.get(col_qty_i, 0))
+                    if q_in <= 0:
+                        continue
+                    instock_agg[s_code] = instock_agg.get(s_code, 0) + q_in
+                    s_norm = normalize_sku_key(s_code)
+                    instock_norm_map[s_norm] = instock_norm_map.get(s_norm, 0) + q_in
+
+            # 2. Hitung Snapshot NEW (STOCK SURABAYA + ONLINE HUB SBY)
             snap_skus, sku_targets_info, sku_bins_map = self._build_bs_snapshot_skus(
-                df_stk_raw, sales_agg, sales_norm_map
+                df_stk_raw, sales_agg, sales_norm_map, instock_agg, instock_norm_map
             )
 
             tab1_rows = []
@@ -6715,6 +6780,7 @@ class AppState:
                     "QTY ONL TOTAL": info["q_onl"],
                     "TOTAL STOK": info["tot_stk"],
                     "SALES OFFLINE": info["s_off"],
+                    "INSTOCK OFFLINE": info["i_off"],
                     "SALES ONLINE": info["s_onl"],
                     "KLASIFIKASI": info["klasifikasi"],
                     "TARGET LOG": info["tgt_log"],
@@ -6794,7 +6860,7 @@ class AppState:
             self._raw_df_bs_alloc_base = df_tab1.copy()
             self._raw_df_bs_refill_base = df_tab2.copy()
 
-            # 3. Set Snapshot NEW & PREV langsung dari STOCK SURABAYA PREV (tanpa Supabase!)
+            # 3. Set Snapshot NEW & PREV langsung dari STOCK SURABAYA PREV
             curr_snapshot = {
                 "ts": sync_ts or datetime.now(WIB).strftime("%Y-%m-%d %H:%M:%S"),
                 "skus": snap_skus
@@ -6802,7 +6868,9 @@ class AppState:
             self._curr_bs_snapshot = curr_snapshot
 
             if df_stk_prev is not None and not df_stk_prev.empty:
-                prev_snap_skus, _, _ = self._build_bs_snapshot_skus(df_stk_prev, sales_agg, sales_norm_map)
+                prev_snap_skus, _, _ = self._build_bs_snapshot_skus(
+                    df_stk_prev, sales_agg, sales_norm_map, instock_agg, instock_norm_map
+                )
                 self._prev_bs_snapshot = {
                     "ts": prev_ts or "STOCK SURABAYA PREV",
                     "skus": prev_snap_skus
@@ -6817,6 +6885,8 @@ class AppState:
             import traceback
             traceback.print_exc()
             return False, f"Terjadi kesalahan saat kalkulasi: {str(e)}"
+
+
     def apply_bs_category_filter(self, selected_cats):
         """Jika selected_cats kosong / None, set ke [] (artinya SEMUA KATEGORI)"""
         if not selected_cats or selected_cats is None:
@@ -7044,8 +7114,8 @@ class AppState:
 
                 reasons, tags = [], set()
                 if diff_f < 0:
-                    tags.add("TURUN_SALES" if c["sf"] > 0 else "TURUN_NON_SALES")
-                    reasons.append(f"BIN OFF kurang {abs(diff_f)} pcs (Stok {c['f']} vs Target {c['tf']}, Sales OFF: {c['sf']} pcs)")
+                    tags.add("TURUN_SALES" if (c["sf"] > 0 or c["io"] > 0) else "TURUN_NON_SALES")
+                    reasons.append(f"BIN OFF kurang {abs(diff_f)} pcs (Stok {c['f']} vs Target {c['tf']}, Sales OFF: {c['sf']} pcs, Instock: {c['io']} pcs)")
                 elif diff_f > 0:
                     tags.add("STOCK_MASUK")
                     reasons.append(f"BIN OFF surplus +{diff_f} pcs di atas target")
