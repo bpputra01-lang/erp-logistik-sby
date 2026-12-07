@@ -3486,7 +3486,11 @@ class AppState:
             res_scan = ds_grouped.merge(dt_agg, on=['BIN', 'SKU'], how='left')
             res_scan['QTY_SYSTEM'] = res_scan['QTY_SYSTEM'].fillna(0)
             res_scan['DIFF'] = res_scan['QTY_SCAN'] - res_scan['QTY_SYSTEM']
-            res_scan['NOTE'] = np.where(res_scan['DIFF'] > 0, "REAL +", np.where(res_scan['DIFF'] < 0, "SYSTEM +", "OK"))
+            res_scan['NOTE'] = np.where(
+                (res_scan['DIFF'] > 0) & (res_scan['QTY_SYSTEM'] < 0), "STOCK MINUS",
+                np.where(res_scan['DIFF'] > 0, "REAL +",
+                np.where(res_scan['DIFF'] < 0, "SYSTEM +", "OK"))
+            )
 
             ds_g = ds_grouped.copy()
             ds_g.columns = ['BIN_SCAN', 'SKU_SCAN', 'QTY_TOTAL_SCAN']
@@ -3494,7 +3498,11 @@ class AppState:
             dt_merged = dt.merge(ds_g, left_on=['BIN_CLEAN', 'SKU_CLEAN'], right_on=['BIN_SCAN', 'SKU_SCAN'], how='left')
             dt_merged['QTY SO'] = dt_merged['QTY_TOTAL_SCAN'].fillna(0)
             dt_merged['DIFF'] = dt_merged['QTY_SYS_NUM'] - dt_merged['QTY SO']
-            dt_merged['NOTE'] = np.where(dt_merged['DIFF'] > 0, "SYSTEM +", np.where(dt_merged['DIFF'] < 0, "REAL +", "OK"))
+            dt_merged['NOTE'] = np.where(
+                (dt_merged['DIFF'] < 0) & (dt_merged['QTY_SYS_NUM'] < 0), "STOCK MINUS",
+                np.where(dt_merged['DIFF'] > 0, "SYSTEM +",
+                np.where(dt_merged['DIFF'] < 0, "REAL +", "OK"))
+            )
 
             cols_drop = ['BIN_CLEAN', 'SKU_CLEAN', 'QTY_SYS_NUM', 'BIN_SCAN', 'SKU_SCAN', 'QTY_TOTAL_SCAN']
             res_stock = dt_merged.drop(columns=[c for c in cols_drop if c in dt_merged.columns], errors='ignore')
@@ -3504,10 +3512,22 @@ class AppState:
             sku_col_stock = res_stock.columns[2] if res_stock.shape[1] > 2 else res_stock.columns[0]
             res_stock['ITEM NAME'] = res_stock[sku_col_stock].astype(str).str.strip().str.upper().str.replace(r'\.0$', '', regex=True).map(map_dict).fillna("-")
 
+            # 🌟 Ambil juga Data Stock bernilai minus (< 0) yang TIDAK ada di Data Scan (QTY_SCAN = 0)
+            unscanned_minus = dt_agg.merge(ds_grouped[['BIN', 'SKU']].drop_duplicates(), on=['BIN', 'SKU'], how='left', indicator=True)
+            unscanned_minus = unscanned_minus[(unscanned_minus['_merge'] == 'left_only') & (unscanned_minus['QTY_SYSTEM'] < 0)].drop(columns=['_merge']).copy()
+            if not unscanned_minus.empty:
+                unscanned_minus['QTY_SCAN'] = 0.0
+                unscanned_minus['DIFF'] = unscanned_minus['QTY_SCAN'] - unscanned_minus['QTY_SYSTEM']
+                unscanned_minus['NOTE'] = "STOCK MINUS"
+                unscanned_minus['ITEM NAME'] = unscanned_minus['SKU'].map(map_dict).fillna("-")
+                unscanned_minus = unscanned_minus[['BIN', 'SKU', 'QTY_SCAN', 'QTY_SYSTEM', 'DIFF', 'NOTE', 'ITEM NAME']]
+
             res_scan = sanitize_df(res_scan)
             res_stock = sanitize_df(res_stock)
 
-            real_plus = res_scan[res_scan['NOTE'] == "REAL +"].copy()
+            real_plus = res_scan[res_scan['NOTE'].isin(["REAL +", "STOCK MINUS"])].copy()
+            if not unscanned_minus.empty:
+                real_plus = sanitize_df(pd.concat([real_plus, unscanned_minus], ignore_index=True))
             system_plus = res_stock[res_stock['NOTE'] == "SYSTEM +"].copy()
 
             self.cca_qty_real_plus.set(int(real_plus['DIFF'].sum()) if not real_plus.empty else 0)
@@ -3604,9 +3624,12 @@ class AppState:
             df_sys_updated = self._raw_df_cca_sys_plus.copy() if not self._raw_df_cca_sys_plus.empty else pd.DataFrame(columns=['BIN', 'SKU', 'DIFF', 'ITEM NAME'])
             sys_reduction = {}
 
-            # 4. Alokasi Stok Berdasarkan Prioritas
+            # 4. Alokasi Stok Berdasarkan Prioritas (REAL + dulu, STOCK MINUS di akhir)
             if not self._raw_df_cca_real_plus.empty:
-                real_records = self._raw_df_cca_real_plus.to_dict(orient='records')
+                normal_real = self._raw_df_cca_real_plus[self._raw_df_cca_real_plus['NOTE'] == "REAL +"].copy()
+                minus_real = self._raw_df_cca_real_plus[self._raw_df_cca_real_plus['NOTE'] == "STOCK MINUS"].copy()
+                ordered_real = pd.concat([normal_real, minus_real], ignore_index=True)
+                real_records = ordered_real.to_dict(orient='records')
                 for row in real_records:
                     sku = str(row['SKU']).strip().upper()
                     diff_needed = float(row.get('DIFF', 0))
@@ -3678,7 +3701,7 @@ class AppState:
                 filtered_setup['BIN AWAL'] = filtered_setup['BIN ALOKASI']
                 filtered_setup['BIN TUJUAN'] = filtered_setup['BIN']
                 filtered_setup['QUANTITY'] = filtered_setup['QTY ALLOCATION']
-                filtered_setup['NOTES'] = "MISS LOCATION"
+                filtered_setup['NOTES'] = np.where(filtered_setup.get('NOTE', '') == "STOCK MINUS", "STOCK MINUS", "MISS LOCATION")
                 df_setup_real = filtered_setup[['BIN AWAL', 'BIN TUJUAN', 'SKU', 'QUANTITY', 'NOTES']].copy()
             else:
                 df_setup_real = pd.DataFrame(columns=['BIN AWAL', 'BIN TUJUAN', 'SKU', 'QUANTITY', 'NOTES'])
@@ -5067,7 +5090,11 @@ class AppState:
             res_scan = ds_grouped.merge(dt_grouped, on=['BIN', 'SKU'], how='left')
             res_scan['QTY_SYSTEM'] = res_scan['QTY_SYSTEM'].fillna(0)
             res_scan['DIFF'] = res_scan['QTY_SCAN'] - res_scan['QTY_SYSTEM']
-            res_scan['NOTE'] = np.where(res_scan['DIFF'] > 0, "REAL +", np.where(res_scan['DIFF'] < 0, "SYSTEM +", "OK"))
+            res_scan['NOTE'] = np.where(
+                (res_scan['DIFF'] > 0) & (res_scan['QTY_SYSTEM'] < 0), "STOCK MINUS",
+                np.where(res_scan['DIFF'] > 0, "REAL +",
+                np.where(res_scan['DIFF'] < 0, "SYSTEM +", "OK"))
+            )
 
             ds_g = ds_grouped.copy()
             ds_g.columns = ['BIN_SCAN', 'SKU_SCAN', 'QTY_TOTAL_SCAN']
@@ -5075,7 +5102,11 @@ class AppState:
             dt_merged = dt.merge(ds_g, left_on=['BIN_CLEAN', 'SKU_CLEAN'], right_on=['BIN_SCAN', 'SKU_SCAN'], how='left')
             dt_merged['QTY SO'] = dt_merged['QTY_TOTAL_SCAN'].fillna(0)
             dt_merged['DIFF'] = dt_merged['QTY_SYS_NUM'] - dt_merged['QTY SO']
-            dt_merged['NOTE'] = np.where(dt_merged['DIFF'] > 0, "SYSTEM +", np.where(dt_merged['DIFF'] < 0, "REAL +", "OK"))
+            dt_merged['NOTE'] = np.where(
+                (dt_merged['DIFF'] < 0) & (dt_merged['QTY_SYS_NUM'] < 0), "STOCK MINUS",
+                np.where(dt_merged['DIFF'] > 0, "SYSTEM +",
+                np.where(dt_merged['DIFF'] < 0, "REAL +", "OK"))
+            )
 
             cols_drop = ['BIN_CLEAN', 'SKU_CLEAN', 'QTY_SYS_NUM', 'BIN_SCAN', 'SKU_SCAN', 'QTY_TOTAL_SCAN']
             res_stock = dt_merged.drop(columns=[c for c in cols_drop if c in dt_merged.columns], errors='ignore')
@@ -5085,10 +5116,22 @@ class AppState:
             sku_col_stock = col_s if col_s in res_stock.columns else res_stock.columns[2]
             res_stock['ITEM NAME'] = res_stock[sku_col_stock].apply(clean_str).map(map_dict).fillna("-")
 
+            # 🌟 Ambil juga Data Stock bernilai minus (< 0) yang TIDAK ada di Data Scan (QTY_SCAN = 0)
+            unscanned_minus = dt_grouped.merge(ds_grouped[['BIN', 'SKU']].drop_duplicates(), on=['BIN', 'SKU'], how='left', indicator=True)
+            unscanned_minus = unscanned_minus[(unscanned_minus['_merge'] == 'left_only') & (unscanned_minus['QTY_SYSTEM'] < 0)].drop(columns=['_merge']).copy()
+            if not unscanned_minus.empty:
+                unscanned_minus['QTY_SCAN'] = 0.0
+                unscanned_minus['DIFF'] = unscanned_minus['QTY_SCAN'] - unscanned_minus['QTY_SYSTEM']
+                unscanned_minus['NOTE'] = "STOCK MINUS"
+                unscanned_minus['ITEM NAME'] = unscanned_minus['SKU'].map(map_dict).fillna("-")
+                unscanned_minus = unscanned_minus[['BIN', 'SKU', 'QTY_SCAN', 'QTY_SYSTEM', 'DIFF', 'NOTE', 'ITEM NAME']]
+
             res_scan = sanitize_df(res_scan)
             res_stock = sanitize_df(res_stock)
 
-            real_plus = res_scan[res_scan['NOTE'] == "REAL +"].copy()
+            real_plus = res_scan[res_scan['NOTE'].isin(["REAL +", "STOCK MINUS"])].copy()
+            if not unscanned_minus.empty:
+                real_plus = sanitize_df(pd.concat([real_plus, unscanned_minus], ignore_index=True))
             system_plus = res_stock[res_stock['NOTE'] == "SYSTEM +"].copy()
 
             self.so_qty_real_plus.set(int(real_plus['DIFF'].sum()) if not real_plus.empty else 0)
