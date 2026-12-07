@@ -7097,7 +7097,7 @@ class AppState:
         self._apply_tab3_display_filter()
 
     def _apply_combined_bs_filters(self):
-        """Kalkulasi Metrik Tab 1, Tab 2, dan Tab 3 serta Delta Snapshot secara akurat"""
+        """Kalkulasi Metrik Tab 1, Tab 2, dan Tab 3 serta Delta Snapshot secara akurat (Capped max 100%)"""
         if self._raw_df_bs_alloc_base.empty:
             return
 
@@ -7127,6 +7127,8 @@ class AppState:
                        (df_refill["QTY LOG"] != 0) & (df_refill["QTY LOG"] != "0")
             df_refill = df_refill[mask_log].copy()
 
+        col_onl_tot = "QTY ONL TOTAL" if "QTY ONL TOTAL" in df_alloc.columns else "QTY ONL"
+
         tot_sku = len(df_alloc)
         tot_stk = int(df_alloc["TOTAL STOK"].sum()) if not df_alloc.empty else 0
 
@@ -7140,13 +7142,19 @@ class AppState:
         tot_tgt_onl = int(df_alloc["TARGET ONL"].sum()) if not df_alloc.empty else 0
         tot_tgt_log = int(df_alloc["TARGET LOG"].sum()) if not df_alloc.empty else 0
 
-        perc_off     = round((tot_qty_off / tot_tgt_off * 100.0), 1) if tot_tgt_off > 0 else 0.0
-        perc_on_reg  = round((tot_qty_onl_reg / tot_tgt_onl * 100.0), 1) if tot_tgt_onl > 0 else 0.0
-        perc_on_hub  = round((tot_qty_onl_hub / tot_tgt_onl * 100.0), 1) if tot_tgt_onl > 0 else 0.0
-        perc_on      = round((tot_qty_onl / tot_tgt_onl * 100.0), 1) if tot_tgt_onl > 0 else 0.0
-        perc_log     = round((tot_qty_log / tot_tgt_log * 100.0), 1) if tot_tgt_log > 0 else 0.0
+        # Capped per SKU (min(QTY, TARGET)): kelebihan/over-refill tidak mendongkrak % > 100%
+        cap_off     = int(np.minimum(df_alloc["QTY OFF"], df_alloc["TARGET OFF"]).sum()) if not df_alloc.empty else 0
+        cap_onl_reg = int(np.minimum(df_alloc["QTY ONL REG"], df_alloc["TARGET ONL"]).sum()) if (not df_alloc.empty and "QTY ONL REG" in df_alloc.columns) else 0
+        cap_onl_hub = int(np.minimum(df_alloc["QTY HUB ONL"], df_alloc["TARGET ONL"]).sum()) if (not df_alloc.empty and "QTY HUB ONL" in df_alloc.columns) else 0
+        cap_onl     = int(np.minimum(df_alloc[col_onl_tot], df_alloc["TARGET ONL"]).sum()) if not df_alloc.empty else 0
+        cap_log     = int(np.minimum(df_alloc["QTY LOG"], df_alloc["TARGET LOG"]).sum()) if not df_alloc.empty else 0
 
-        col_onl_tot = "QTY ONL TOTAL" if "QTY ONL TOTAL" in df_alloc.columns else "QTY ONL"
+        perc_off     = round((cap_off / tot_tgt_off * 100.0), 1) if tot_tgt_off > 0 else 0.0
+        perc_on_reg  = round((cap_onl_reg / tot_tgt_onl * 100.0), 1) if tot_tgt_onl > 0 else 0.0
+        perc_on_hub  = round((cap_onl_hub / tot_tgt_onl * 100.0), 1) if tot_tgt_onl > 0 else 0.0
+        perc_on      = round((cap_onl / tot_tgt_onl * 100.0), 1) if tot_tgt_onl > 0 else 0.0
+        perc_log     = round((cap_log / tot_tgt_log * 100.0), 1) if tot_tgt_log > 0 else 0.0
+
         defisit_off = sum(1 for _, r in df_alloc.iterrows() if r["TARGET OFF"] > r["QTY OFF"])
         defisit_onl = sum(1 for _, r in df_alloc.iterrows() if r["TARGET ONL"] > r[col_onl_tot])
         defisit_log = sum(1 for _, r in df_alloc.iterrows() if r["TARGET LOG"] > r["QTY LOG"])
@@ -7175,11 +7183,11 @@ class AppState:
                 v for v in prev_skus.values()
                 if not selected_clean or str(v.get("c", "")).upper() in selected_clean
             ]
-            p_q_off = sum(v.get("f", 0) for v in p_vals)
-            p_q_onl_reg = sum(v.get("or", 0) for v in p_vals)
-            p_q_onl_hub = sum(v.get("oh", 0) for v in p_vals)
-            p_q_onl = sum(v.get("o", 0) for v in p_vals)
-            p_q_log = sum(v.get("l", 0) for v in p_vals)
+            p_q_off     = sum(min(v.get("f", 0), v.get("tf", 0)) for v in p_vals)
+            p_q_onl_reg = sum(min(v.get("or", 0), v.get("to", 0)) for v in p_vals)
+            p_q_onl_hub = sum(min(v.get("oh", 0), v.get("to", 0)) for v in p_vals)
+            p_q_onl     = sum(min(v.get("o", 0), v.get("to", 0)) for v in p_vals)
+            p_q_log     = sum(min(v.get("l", 0), v.get("tl", 0)) for v in p_vals)
 
             p_t_off = sum(v.get("tf", 0) for v in p_vals)
             p_t_onl = sum(v.get("to", 0) for v in p_vals)
