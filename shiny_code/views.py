@@ -3186,21 +3186,17 @@ def refill_shelving_view(state: AppState):
     # ==============================================================================
 # VIEW: TARGET PROGRESS (3 TAB LENGKAP: INPUT TARGET, PROGRESS DAILY, METRICS)
 # ==============================================================================
-# ==============================================================================
-# VIEW: TARGET PROGRESS (3 TAB LENGKAP: TAB STATIS ANTI-LONCAT KE TAB 1)
-# ==============================================================================
 def target_progress_view(state: AppState):
     from shiny import reactive
 
     MONTHS = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"]
-    WEEKS = ["Week 1", "Week 2", "Week 3", "Week 4", "Week 5"]
     YEARS = [str(y) for y in range(2026, 2036)]
     DIVISI_LIST = ["INBOUND", "OUTBOUND", "INVENTORY"]
+    TARGET_MODES = [("WEEKLY", "📅 TARGET WEEKLY (Mingguan)"), ("MONTHLY", "🗓️ TARGET MONTHLY (Bulanan Murni)")]
 
-    # 🌟 KUNCI UTAMA: Baca nilai awal secara terisolasi agar TIDAK mereset wadah tab!
     with reactive.isolate():
+        cur_mode = state.target_mode()
         cur_divisi = state.target_divisi()
-        cur_week = state.target_week()
         cur_month = state.target_month()
         cur_year = state.target_year()
 
@@ -3208,32 +3204,34 @@ def target_progress_view(state: AppState):
     filter_bar = ui.div(
         ui.div(
             ui.div(
+                ui.span("🎯 Target Set:", style="font-size: 11px; font-weight: 800; color: #E50914; margin-bottom: 2px; display: block;"),
+                ui.tags.select(
+                    *[ui.tags.option(lbl, value=val, selected=(val == cur_mode)) for val, lbl in TARGET_MODES],
+                    id="target_filter_mode",
+                    onchange="Shiny.setInputValue('change_target_mode', this.value, {priority: 'event'})",
+                    style="padding: 6px 12px; border-radius: 6px; border: 2px solid #E50914; font-weight: 800; font-size: 13px; background: #FFF5F5; color: #1A202C; cursor: pointer; min-width: 240px;"
+                ),
+                style="display: flex; flex-direction: column;"
+            ),
+            ui.div(
                 ui.span("🏢 Sub Divisi:", style="font-size: 11px; font-weight: 800; color: #4A5568; margin-bottom: 2px; display: block;"),
                 ui.tags.select(
                     *[ui.tags.option(d, value=d, selected=(d == cur_divisi)) for d in DIVISI_LIST],
                     id="target_filter_divisi",
                     onchange="Shiny.setInputValue('change_target_divisi', this.value, {priority: 'event'})",
-                    style="padding: 6px 12px; border-radius: 6px; border: 1.5px solid #CBD5E0; font-weight: 700; font-size: 13px; background: white; cursor: pointer; min-width: 160px;"
+                    style="padding: 6px 12px; border-radius: 6px; border: 1.5px solid #CBD5E0; font-weight: 700; font-size: 13px; background: white; cursor: pointer; min-width: 150px;"
                 ),
                 style="display: flex; flex-direction: column;"
             ),
-            ui.div(
-                ui.span("📅 Target Week:", style="font-size: 11px; font-weight: 800; color: #4A5568; margin-bottom: 2px; display: block;"),
-                ui.tags.select(
-                    *[ui.tags.option(w, value=w, selected=(w == cur_week)) for w in WEEKS],
-                    id="target_filter_week",
-                    onchange="Shiny.setInputValue('change_target_week', this.value, {priority: 'event'})",
-                    style="padding: 6px 12px; border-radius: 6px; border: 1.5px solid #CBD5E0; font-weight: 700; font-size: 13px; background: white; cursor: pointer; min-width: 140px;"
-                ),
-                style="display: flex; flex-direction: column;"
-            ),
+            # Dinamis: Dropdown Week (Week 1-5 + ALL WEEK) saat WEEKLY, atau badge PURE MONTHLY saat MONTHLY
+            ui.output_ui("target_week_selector_ui"),
             ui.div(
                 ui.span("📆 Bulan:", style="font-size: 11px; font-weight: 800; color: #4A5568; margin-bottom: 2px; display: block;"),
                 ui.tags.select(
                     *[ui.tags.option(m, value=m, selected=(m == cur_month)) for m in MONTHS],
                     id="target_filter_month",
                     onchange="Shiny.setInputValue('change_target_month', this.value, {priority: 'event'})",
-                    style="padding: 6px 12px; border-radius: 6px; border: 1.5px solid #CBD5E0; font-weight: 700; font-size: 13px; background: white; cursor: pointer; min-width: 140px;"
+                    style="padding: 6px 12px; border-radius: 6px; border: 1.5px solid #CBD5E0; font-weight: 700; font-size: 13px; background: white; cursor: pointer; min-width: 130px;"
                 ),
                 style="display: flex; flex-direction: column;"
             ),
@@ -3243,11 +3241,11 @@ def target_progress_view(state: AppState):
                     *[ui.tags.option(y, value=y, selected=(y == cur_year)) for y in YEARS],
                     id="target_filter_year",
                     onchange="Shiny.setInputValue('change_target_year', this.value, {priority: 'event'})",
-                    style="padding: 6px 12px; border-radius: 6px; border: 1.5px solid #CBD5E0; font-weight: 700; font-size: 13px; background: white; cursor: pointer; min-width: 120px;"
+                    style="padding: 6px 12px; border-radius: 6px; border: 1.5px solid #CBD5E0; font-weight: 700; font-size: 13px; background: white; cursor: pointer; min-width: 105px;"
                 ),
                 style="display: flex; flex-direction: column;"
             ),
-            style="display: flex; gap: 15px; align-items: flex-end; flex-wrap: wrap;"
+            style="display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap;"
         ),
         ui.tags.button(
             ui.tags.i(class_="fa-solid fa-arrows-rotate", style="margin-right: 6px;"), "SINKRONISASI DATA",
@@ -3261,49 +3259,17 @@ def target_progress_view(state: AppState):
     tab1_content = ui.div(
         ui.div(
             ui.h4("➕ Tambah Target Kerja Baru", style="font-size: 15px; font-weight: 800; color: #1A202C; margin-bottom: 6px;"),
-            # Deskripsi ini dibuat dinamis via output_ui agar tidak merender ulang seluruh halaman
             ui.output_ui("target_tab1_subtitle_ui"),
-            ui.div(
-                ui.tags.input(
-                    id="input_target_text_new",
-                    type="text",
-                    placeholder="Ketik isi target di sini (Contoh: Putaway tuntas sebelum jam 15:00)...",
-                    style="flex: 1; padding: 8px 14px; border: 1.5px solid #CBD5E0; border-radius: 6px; font-size: 13px; outline: none;"
-                ),
-                ui.tags.button(
-                    ui.tags.i(class_="fa-solid fa-plus", style="margin-right: 6px;"), "TAMBAH TARGET",
-                    onclick="""
-                        let txt = document.getElementById('input_target_text_new').value;
-                        if (!txt.trim()) { alert('Isi target wajib ditulis!'); return; }
-                        window.showGlobalSpinner();
-                        Shiny.setInputValue('btn_add_target_submit', txt, {priority: 'event'});
-                        document.getElementById('input_target_text_new').value = '';
-                    """,
-                    class_="btn-red-gradient",
-                    style="padding: 8px 18px; font-size: 12px; height: 38px; white-space: nowrap;"
-                ),
-                style="display: flex; gap: 10px; align-items: center; width: 100%;"
-            ),
+            ui.output_ui("target_tab1_input_controls_ui"),
             style="background: #F8FAFC; border: 1.5px solid #CBD5E0; padding: 1.25rem; border-radius: 10px; margin-bottom: 1.25rem;"
         ),
         ui.output_ui("target_tab1_table_ui"),
         style="padding: 0.5rem 0;"
     )
 
-    # --- TAB 2: PROGRESS DAILY ---
+    # --- TAB 2: PROGRESS DAILY / MONTHLY ---
     tab2_content = ui.div(
-        ui.div(
-            ui.div(
-                ui.h4("📝 Pengisian Pencapaian Harian (Day 1 - Day 7)", style="font-size: 15px; font-weight: 800; color: #1A202C; margin: 0 0 4px 0;"),
-                ui.p("Target disalin otomatis dari Tab 1. Lengkapi persentase (10%-100%), Note & Deadline jika di bawah 100%, serta status justifikasi.", style="color: #718096; font-size: 12px; margin: 0;"),
-            ),
-            ui.tags.button(
-                ui.tags.i(class_="fa-solid fa-floppy-disk", style="margin-right: 6px;"), "SIMPAN PROGRESS HARIAN",
-                onclick="window.submitAllTargetDailyProgress();",
-                style="background: linear-gradient(135deg, #10B981 0%, #059669 100%); color: white; border: none; padding: 10px 18px; border-radius: 6px; font-weight: 800; font-size: 12px; cursor: pointer; box-shadow: 0 4px 10px rgba(16, 185, 129, 0.3);"
-            ),
-            style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.25rem; flex-wrap: wrap; gap: 8px;"
-        ),
+        ui.output_ui("target_tab2_header_ui"),
         ui.output_ui("target_tab2_progress_ui"),
         style="padding: 0.5rem 0;"
     )
@@ -3319,7 +3285,7 @@ def target_progress_view(state: AppState):
         filter_bar,
         ui.navset_card_tab(
             ui.nav_panel("🎯 1. INPUT TARGET", tab1_content),
-            ui.nav_panel("📈 2. PROGRESS DAILY TARGET", tab2_content),
+            ui.nav_panel("📈 2. PROGRESS TARGET", tab2_content),
             ui.nav_panel("📊 3. METRIC & REPORT (READ-ONLY)", tab3_content),
             id="target_main_navset"
         ),

@@ -154,6 +154,7 @@ def server(input: Inputs, output: Outputs, session: Session):
             state.load_memo_data()
             state.load_auditor_history()
             state.load_compliance_history()
+            state.load_targets_data()
             ui.notification_show(msg, type="message", duration=4)
         else:
             state.error_modal_message.set(msg)
@@ -6789,11 +6790,18 @@ def server(input: Inputs, output: Outputs, session: Session):
         buf.seek(0)
         yield buf.getvalue()
 
-        # ==========================================================================
-    # CONTROLLER TARGET PROGRESS (TAB 1, TAB 2, TAB 3)
     # ==========================================================================
-    
-    # 1. Event saat filter dropdown diganti
+    # CONTROLLER TARGET PROGRESS (WEEKLY + ALL WEEK + PURE MONTHLY)
+    # ==========================================================================
+    @reactive.Effect
+    @reactive.event(input.change_target_mode)
+    def _on_chg_target_mode():
+        state.target_mode.set(input.change_target_mode())
+        if not state.target_all_month_items():
+            state.load_targets_data()
+        else:
+            state._sync_filtered_target_view()
+
     @reactive.Effect
     @reactive.event(input.change_target_divisi)
     def _on_chg_target_divisi():
@@ -6804,7 +6812,10 @@ def server(input: Inputs, output: Outputs, session: Session):
     @reactive.event(input.change_target_week)
     def _on_chg_target_week():
         state.target_week.set(input.change_target_week())
-        state.load_targets_data()
+        if not state.target_all_month_items():
+            state.load_targets_data()
+        else:
+            state._sync_filtered_target_view()
 
     @reactive.Effect
     @reactive.event(input.change_target_month)
@@ -6828,19 +6839,23 @@ def server(input: Inputs, output: Outputs, session: Session):
         else:
             ui.notification_show(f"⚠️ {msg}", type="warning", duration=4)
 
-    # 2. Handler Tambah Target (Tab 1)
     @reactive.Effect
     @reactive.event(input.btn_add_target_submit)
     def _on_btn_add_target():
-        txt = input.btn_add_target_submit()
-        succ, msg = state.add_target_item(txt)
+        raw = input.btn_add_target_submit()
+        if isinstance(raw, dict):
+            txt = raw.get("text", "")
+            exp_week = raw.get("week")
+        else:
+            txt = str(raw or "")
+            exp_week = None
+        succ, msg = state.add_target_item(txt, explicit_week=exp_week)
         ui.insert_ui(ui.tags.script("if (window.hideGlobalSpinner) window.hideGlobalSpinner();"), selector="head", where="beforeEnd")
         if succ:
             ui.notification_show(msg, type="message", duration=3)
         else:
             ui.notification_show(msg, type="error", duration=4)
 
-    # 3. Handler Hapus Target (Tab 1)
     @reactive.Effect
     @reactive.event(input.btn_delete_target_id)
     def _on_btn_del_target():
@@ -6851,7 +6866,6 @@ def server(input: Inputs, output: Outputs, session: Session):
         else:
             ui.notification_show(msg, type="error", duration=4)
 
-    # 4. Handler Batch Save Progress Harian (Tab 2)
     @reactive.Effect
     @reactive.event(input.btn_save_target_daily_submit)
     def _on_save_daily_submit():
@@ -6866,29 +6880,148 @@ def server(input: Inputs, output: Outputs, session: Session):
             state.show_error_modal.set(True)
 
     # --------------------------------------------------------------------------
-    # RENDER TAB 1: TABEL TARGET (BISA EDIT & HAPUS)
+    # KONTROL FILTER WEEK / MONTHLY DINAMIS
+    # --------------------------------------------------------------------------
+    @render.ui
+    def target_week_selector_ui():
+        mode = state.target_mode()
+        cur_week = state.target_week()
+        if mode == "MONTHLY":
+            return ui.div(
+                ui.span("📅 Periode Target:", style="font-size: 11px; font-weight: 800; color: #4A5568; margin-bottom: 2px; display: block;"),
+                ui.div(
+                    "🗓️ PURE MONTHLY (1 Bulan Penuh)",
+                    style="padding: 6px 12px; border-radius: 6px; border: 1.5px solid #A7F3D0; font-weight: 800; font-size: 12.5px; background: #ECFDF5; color: #065F46; min-width: 210px;"
+                ),
+                style="display: flex; flex-direction: column;"
+            )
+
+        WEEKS = ["Week 1", "Week 2", "Week 3", "Week 4", "Week 5", "ALL WEEK"]
+        return ui.div(
+            ui.span("📅 Target Week:", style="font-size: 11px; font-weight: 800; color: #4A5568; margin-bottom: 2px; display: block;"),
+            ui.tags.select(
+                *[ui.tags.option(w, value=w, selected=(w == cur_week)) for w in WEEKS],
+                id="target_filter_week",
+                onchange="Shiny.setInputValue('change_target_week', this.value, {priority: 'event'})",
+                style="padding: 6px 12px; border-radius: 6px; border: 1.5px solid #CBD5E0; font-weight: 700; font-size: 13px; background: white; cursor: pointer; min-width: 145px;"
+            ),
+            style="display: flex; flex-direction: column;"
+        )
+
+    @render.ui
+    def target_tab1_subtitle_ui():
+        mode = state.target_mode()
+        divisi = state.target_divisi()
+        month = state.target_month()
+        year = state.target_year()
+        week = state.target_week()
+        if mode == "MONTHLY":
+            lbl = f"Mode: PURE MONTHLY (Target Bulanan Murni) • Divisi: {divisi} • {month} {year}"
+        else:
+            lbl = f"Mode: WEEKLY ({week}) • Divisi: {divisi} • {month} {year}"
+        return ui.p(lbl, style="font-size: 12px; font-weight: 700; color: #2B6CB0; margin: 0 0 10px 0;")
+
+    @render.ui
+    def target_tab1_input_controls_ui():
+        mode = state.target_mode()
+        week = state.target_week()
+        need_week_picker = (mode == "WEEKLY" and week == "ALL WEEK")
+
+        week_picker = ui.tags.select(
+            *[ui.tags.option(w, value=w) for w in ["Week 1", "Week 2", "Week 3", "Week 4", "Week 5"]],
+            id="input_target_week_override",
+            style="padding: 8px 12px; border: 1.5px solid #CBD5E0; border-radius: 6px; font-weight: 700; font-size: 12.5px; background: white; height: 38px;"
+        ) if need_week_picker else ui.div()
+
+        placeholder_txt = (
+            "Ketik target bulanan murni (Contoh: Akurasi stok akhir bulan >= 99.5%)..."
+            if mode == "MONTHLY"
+            else "Ketik isi target mingguan (Contoh: Putaway tuntas sebelum jam 15:00)..."
+        )
+
+        return ui.div(
+            week_picker,
+            ui.tags.input(
+                id="input_target_text_new",
+                type="text",
+                placeholder=placeholder_txt,
+                style="flex: 1; padding: 8px 14px; border: 1.5px solid #CBD5E0; border-radius: 6px; font-size: 13px; outline: none;"
+            ),
+            ui.tags.button(
+                ui.tags.i(class_="fa-solid fa-plus", style="margin-right: 6px;"), "TAMBAH TARGET",
+                onclick=f"""
+                    let txt = document.getElementById('input_target_text_new').value;
+                    if (!txt.trim()) {{ alert('Isi target wajib ditulis!'); return; }}
+                    let wkEl = document.getElementById('input_target_week_override');
+                    let wkVal = wkEl ? wkEl.value : null;
+                    window.showGlobalSpinner();
+                    Shiny.setInputValue('btn_add_target_submit', {{text: txt, week: wkVal}}, {{priority: 'event'}});
+                    document.getElementById('input_target_text_new').value = '';
+                """,
+                class_="btn-red-gradient",
+                style="padding: 8px 18px; font-size: 12px; height: 38px; white-space: nowrap;"
+            ),
+            style="display: flex; gap: 10px; align-items: center; width: 100%; flex-wrap: wrap;"
+        )
+
+    @render.ui
+    def target_tab2_header_ui():
+        mode = state.target_mode()
+        if mode == "MONTHLY":
+            title_txt = "📝 Pengisian Pencapaian Target Bulanan Murni (Pure Monthly)"
+            desc_txt = "Target disalin otomatis dari Tab 1 (Target Set Monthly). Isi persentase capaian bulanan (0%-100%), kendala, deadline, dan justifikasi."
+            btn_txt = "SIMPAN PROGRESS MONTHLY"
+        else:
+            title_txt = f"📝 Pengisian Pencapaian Harian ({state.target_week()} • Day 1 - Day 7)"
+            desc_txt = "Target disalin otomatis dari Tab 1. Lengkapi persentase (0%-100%), Note & Deadline jika di bawah 100%, serta status justifikasi."
+            btn_txt = "SIMPAN PROGRESS HARIAN"
+
+        return ui.div(
+            ui.div(
+                ui.h4(title_txt, style="font-size: 15px; font-weight: 800; color: #1A202C; margin: 0 0 4px 0;"),
+                ui.p(desc_txt, style="color: #718096; font-size: 12px; margin: 0;"),
+            ),
+            ui.tags.button(
+                ui.tags.i(class_="fa-solid fa-floppy-disk", style="margin-right: 6px;"), btn_txt,
+                onclick="window.submitAllTargetDailyProgress();",
+                style="background: linear-gradient(135deg, #10B981 0%, #059669 100%); color: white; border: none; padding: 10px 18px; border-radius: 6px; font-weight: 800; font-size: 12px; cursor: pointer; box-shadow: 0 4px 10px rgba(16, 185, 129, 0.3);"
+            ),
+            style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.25rem; flex-wrap: wrap; gap: 8px;"
+        )
+
+    # --------------------------------------------------------------------------
+    # RENDER TAB 1: TABEL TARGET
     # --------------------------------------------------------------------------
     @render.ui
     def target_tab1_table_ui():
         targets = state.target_items_list()
+        mode = state.target_mode()
         if not targets:
+            periode_lbl = "PURE MONTHLY" if mode == "MONTHLY" else state.target_week()
             return ui.div(
-                ui.p(f"Belum ada target yang dibuat untuk {state.target_divisi()} ({state.target_week()} - {state.target_month()} {state.target_year()}). Silakan ketik isi target di atas.", style="color: #718096; font-style: italic; text-align: center; padding: 2rem;"),
+                ui.p(f"Belum ada target {periode_lbl} untuk {state.target_divisi()} ({state.target_month()} {state.target_year()}). Silakan ketik isi target di atas.", style="color: #718096; font-style: italic; text-align: center; padding: 2rem;"),
                 style="background: white; border-radius: 8px; border: 1px dashed #CBD5E0;"
             )
 
         rows = []
         for idx, t in enumerate(targets, start=1):
             t_id = t["id"]
+            t_wk = str(t.get("target_week", "-"))
+            is_m = (t_wk.strip().upper() == "MONTHLY")
+            wk_badge = ui.tags.span(
+                "MONTHLY" if is_m else t_wk,
+                style=f"background: {'#D1FAE5' if is_m else '#EBF8FF'}; color: {'#065F46' if is_m else '#2B6CB0'}; font-weight: 800; padding: 3px 8px; border-radius: 4px; font-size: 11px;"
+            )
             del_btn = ui.tags.button(
                 ui.tags.i(class_="fa-solid fa-trash", style="color: #E53E3E;"),
-                onclick=f"if(confirm('Hapus target ini beserta progress hariannya?')) Shiny.setInputValue('btn_delete_target_id', {t_id}, {{priority: 'event'}})",
+                onclick=f"if(confirm('Hapus target ini beserta progressnya?')) Shiny.setInputValue('btn_delete_target_id', {t_id}, {{priority: 'event'}})",
                 style="background: #FFF5F5; border: 1px solid #FEB2B2; padding: 6px 12px; border-radius: 6px; cursor: pointer;"
             )
             rows.append(ui.tags.tr(
                 ui.tags.td(str(idx), style="text-align: center; font-weight: bold; width: 50px;"),
-                ui.tags.td(ui.tags.span(t.get("sub_divisi", "-"), style="background: #E2E8F0; font-weight: 700; padding: 3px 8px; border-radius: 4px; font-size: 11px;"), style="text-align: center; width: 120px;"),
-                ui.tags.td(f"{t.get('target_week', '')} • {t.get('target_month', '')} {t.get('target_year', '')}", style="font-weight: 600; width: 180px;"),
+                ui.tags.td(ui.tags.span(t.get("sub_divisi", "-"), style="background: #E2E8F0; font-weight: 700; padding: 3px 8px; border-radius: 4px; font-size: 11px;"), style="text-align: center; width: 110px;"),
+                ui.tags.td(wk_badge, style="text-align: center; width: 110px;"),
+                ui.tags.td(f"{t.get('target_month', '')} {t.get('target_year', '')}", style="font-weight: 600; width: 140px;"),
                 ui.tags.td(str(t.get("target_text", "-")), style="font-weight: 700; color: #1A202C;"),
                 ui.tags.td(del_btn, style="text-align: center; width: 80px;")
             ))
@@ -6898,7 +7031,8 @@ def server(input: Inputs, output: Outputs, session: Session):
                 ui.tags.thead(ui.tags.tr(
                     ui.tags.th("NO", style="text-align: center;"),
                     ui.tags.th("DIVISI", style="text-align: center;"),
-                    ui.tags.th("PERIODE"),
+                    ui.tags.th("TARGET SET", style="text-align: center;"),
+                    ui.tags.th("BULAN & TAHUN"),
                     ui.tags.th("DESKRIPSI TARGET KERJA"),
                     ui.tags.th("AKSI", style="text-align: center;")
                 )),
@@ -6909,12 +7043,13 @@ def server(input: Inputs, output: Outputs, session: Session):
         )
 
     # --------------------------------------------------------------------------
-    # RENDER TAB 2: PROGRESS HARIAN PER TARGET (DAY 1 - DAY 7 INPUT ROW)
+    # RENDER TAB 2: PROGRESS HARIAN (WEEKLY) & BULANAN (PURE MONTHLY)
     # --------------------------------------------------------------------------
     @render.ui
     def target_tab2_progress_ui():
         targets = state.target_items_list()
         daily_map = state.target_daily_map()
+        mode = state.target_mode()
 
         if not targets:
             return ui.div(
@@ -6923,113 +7058,106 @@ def server(input: Inputs, output: Outputs, session: Session):
             )
 
         pct_options = [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100]
-        deadline_options = ["-", "1 Hari", "2 Hari", "3 Hari"]
+        deadline_options = ["-", "1 Hari", "2 Hari", "3 Hari", "Akhir Bulan"]
         justifikasi_options = ["-", "JUSTIFIKASI CONFIRMED", "JUSTIFIKASI UNCONFIRMED"]
+
+        def build_input_row(t_id, d, row_label):
+            key = f"{t_id}_{d}"
+            entry = daily_map.get(key, {})
+            cur_achieve = safe_int(entry.get("achievement", 0))
+            cur_note = entry.get("note", "")
+            cur_dl = entry.get("deadline", "-")
+            cur_just = entry.get("justifikasi", "-")
+
+            sel_achieve = ui.tags.select(
+                *[ui.tags.option(f"{p}%", value=str(p), selected=(p == cur_achieve)) for p in pct_options],
+                id=f"achieve_{t_id}_{d}",
+                class_="target-daily-input",
+                data_tid=str(t_id),
+                data_day=str(d),
+                data_field="achievement",
+                onchange=f"window.onDailyAchieveChange({t_id}, {d}, this.value)",
+                style="padding: 4px 8px; border-radius: 6px; font-weight: 800; font-size: 12px; border: 1.5px solid #CBD5E0; background: #FEFCBF;"
+            )
+
+            is_below = (cur_achieve < 100 and cur_achieve > 0)
+            input_note = ui.tags.input(
+                id=f"note_{t_id}_{d}",
+                type="text",
+                value=cur_note,
+                placeholder="Catatan kendala..." if is_below else "Catatan (Opsional)...",
+                class_="target-daily-input",
+                data_tid=str(t_id),
+                data_day=str(d),
+                data_field="note",
+                style=f"width: 100%; min-width: 180px; padding: 4px 8px; font-size: 12px; border-radius: 6px; border: 1.5px solid {'#E53E3E' if is_below else '#CBD5E0'};"
+            )
+
+            sel_dl = ui.tags.select(
+                *[ui.tags.option(dl, value=dl, selected=(dl == cur_dl)) for dl in deadline_options],
+                id=f"dl_{t_id}_{d}",
+                class_="target-daily-input",
+                data_tid=str(t_id),
+                data_day=str(d),
+                data_field="deadline",
+                style="padding: 4px 8px; border-radius: 6px; font-weight: 700; font-size: 12px; border: 1.5px solid #CBD5E0; background: white;"
+            )
+
+            sel_just = ui.tags.select(
+                *[ui.tags.option(j, value=j, selected=(j == cur_just)) for j in justifikasi_options],
+                id=f"just_{t_id}_{d}",
+                class_="target-daily-input",
+                data_tid=str(t_id),
+                data_day=str(d),
+                data_field="justifikasi",
+                style=f"padding: 4px 8px; border-radius: 6px; font-weight: 800; font-size: 11.5px; border: 1.5px solid #CBD5E0; background: {'#C6F6D5' if cur_just == 'JUSTIFIKASI CONFIRMED' else ('#FED7D7' if cur_just == 'JUSTIFIKASI UNCONFIRMED' else 'white')};"
+            )
+
+            return ui.tags.tr(
+                ui.tags.td(row_label, style="text-align: center; font-weight: 800; color: #2B6CB0; width: 120px;"),
+                ui.tags.td(sel_achieve, style="text-align: center; width: 120px;"),
+                ui.tags.td(input_note),
+                ui.tags.td(sel_dl, style="text-align: center; width: 120px;"),
+                ui.tags.td(sel_just, style="text-align: center; width: 220px;")
+            )
 
         cards = []
         for idx, t in enumerate(targets, start=1):
             t_id = t["id"]
             t_text = t.get("target_text", "-")
+            t_wk = str(t.get("target_week", "-"))
 
-            day_rows = []
-            for d in range(1, 8):
-                key = f"{t_id}_{d}"
-                entry = daily_map.get(key, {})
-                # Default 0% untuk hari yang belum diisi
-                cur_achieve = safe_int(entry.get("achievement", 0))
-                cur_note = entry.get("note", "")
-                cur_dl = entry.get("deadline", "-")
-                cur_just = entry.get("justifikasi", "-")
-
-                # Dropdown Persentase 10% - 100%
-                opt_achieve = [
-                    ui.tags.option(f"{p}%", value=str(p), selected=(p == cur_achieve))
-                    for p in pct_options
-                ]
-                sel_achieve = ui.tags.select(
-                    *opt_achieve,
-                    id=f"achieve_{t_id}_{d}",
-                    class_="target-daily-input",
-                    data_tid=str(t_id),
-                    data_day=str(d),
-                    data_field="achievement",
-                    onchange=f"window.onDailyAchieveChange({t_id}, {d}, this.value)",
-                    style="padding: 4px 8px; border-radius: 6px; font-weight: 800; font-size: 12px; border: 1.5px solid #CBD5E0; background: #FEFCBF;"
-                )
-
-                # Input Catatan (Wajib/Disorot jika < 100%)
-                is_below = (cur_achieve < 100 and cur_achieve > 0)
-                input_note = ui.tags.input(
-                    id=f"note_{t_id}_{d}",
-                    type="text",
-                    value=cur_note,
-                    placeholder="Catatan kendala..." if is_below else "Catatan (Opsional)...",
-                    class_="target-daily-input",
-                    data_tid=str(t_id),
-                    data_day=str(d),
-                    data_field="note",
-                    style=f"width: 100%; min-width: 180px; padding: 4px 8px; font-size: 12px; border-radius: 6px; border: 1.5px solid {'#E53E3E' if is_below else '#CBD5E0'};"
-                )
-
-                # Dropdown Deadline (1-3 Hari)
-                opt_dl = [
-                    ui.tags.option(dl, value=dl, selected=(dl == cur_dl))
-                    for dl in deadline_options
-                ]
-                sel_dl = ui.tags.select(
-                    *opt_dl,
-                    id=f"dl_{t_id}_{d}",
-                    class_="target-daily-input",
-                    data_tid=str(t_id),
-                    data_day=str(d),
-                    data_field="deadline",
-                    style="padding: 4px 8px; border-radius: 6px; font-weight: 700; font-size: 12px; border: 1.5px solid #CBD5E0; background: white;"
-                )
-
-                # Dropdown Justifikasi
-                opt_just = [
-                    ui.tags.option(j, value=j, selected=(j == cur_just))
-                    for j in justifikasi_options
-                ]
-                sel_just = ui.tags.select(
-                    *opt_just,
-                    id=f"just_{t_id}_{d}",
-                    class_="target-daily-input",
-                    data_tid=str(t_id),
-                    data_day=str(d),
-                    data_field="justifikasi",
-                    style=f"padding: 4px 8px; border-radius: 6px; font-weight: 800; font-size: 11.5px; border: 1.5px solid #CBD5E0; background: {'#C6F6D5' if cur_just == 'JUSTIFIKASI CONFIRMED' else ('#FED7D7' if cur_just == 'JUSTIFIKASI UNCONFIRMED' else 'white')};"
-                )
-
-                day_rows.append(ui.tags.tr(
-                    ui.tags.td(f"Day {d}", style="text-align: center; font-weight: 800; color: #2B6CB0; width: 80px;"),
-                    ui.tags.td(sel_achieve, style="text-align: center; width: 120px;"),
-                    ui.tags.td(input_note),
-                    ui.tags.td(sel_dl, style="text-align: center; width: 110px;"),
-                    ui.tags.td(sel_just, style="text-align: center; width: 220px;")
-                ))
+            if mode == "MONTHLY":
+                row_items = [build_input_row(t_id, 1, f"{state.target_month()} {state.target_year()}")]
+                hdr_col1 = "PERIODE"
+                badge_lbl = f"Target Monthly #{idx}: "
+                badge_col = "#059669"
+            else:
+                row_items = [build_input_row(t_id, d, f"Day {d}") for d in range(1, 8)]
+                hdr_col1 = "HARI"
+                badge_lbl = f"Target #{idx} [{t_wk}]: "
+                badge_col = "#E50914"
 
             cards.append(ui.div(
                 ui.div(
-                    ui.span(f"Target #{idx}: ", style="font-weight: 800; color: #E50914; font-size: 14px;"),
+                    ui.span(badge_lbl, style=f"font-weight: 800; color: {badge_col}; font-size: 14px;"),
                     ui.span(t_text, style="font-weight: 700; color: #1A202C; font-size: 14px;"),
                     style="background: #EDF2F7; padding: 10px 14px; border-radius: 8px 8px 0 0; border: 1px solid #CBD5E0; border-bottom: none;"
                 ),
                 ui.tags.table(
                     ui.tags.thead(ui.tags.tr(
-                        ui.tags.th("HARI", style="text-align: center;"),
+                        ui.tags.th(hdr_col1, style="text-align: center;"),
                         ui.tags.th("ACHIEVEMENT (%)", style="text-align: center;"),
                         ui.tags.th("NOTE / CATATAN KENDALA"),
                         ui.tags.th("DEADLINE", style="text-align: center;"),
                         ui.tags.th("STATUS JUSTIFIKASI", style="text-align: center;")
                     )),
-                    ui.tags.tbody(*day_rows),
+                    ui.tags.tbody(*row_items),
                     class_="custom-clean-table", style="width: 100%; border: 1px solid #CBD5E0; border-radius: 0 0 8px 8px;"
                 ),
                 style="margin-bottom: 1.5rem;"
             ))
 
-        # Skrip Javascript untuk mengumpulkan seluruh nilai tabel Tab 2 dan mengirimnya ke backend
         js_submit = ui.tags.script("""
             window.onDailyAchieveChange = function(tid, day, val) {
                 let noteInput = document.getElementById('note_' + tid + '_' + day);
@@ -7071,123 +7199,315 @@ def server(input: Inputs, output: Outputs, session: Session):
         return ui.div(*cards, js_submit)
 
     # --------------------------------------------------------------------------
-    # RENDER TAB 3: METRIC CARDS & READ-ONLY REPORT
+    # RENDER TAB 3: METRIC CARDS (ALL WEEK + MONTHLY AKUMULASI + PURE MONTHLY)
     # --------------------------------------------------------------------------
     @render.ui
     def target_tab3_metrics_ui():
         metrics = state.get_target_metrics_summary()
-        avg_pct = metrics["avg_achievement_pct"]
-        conf_cnt = metrics["confirmed_count"]
-        unconf_cnt = metrics["unconfirmed_count"]
-        tot_target = metrics["total_targets"]
+        mode = state.target_mode()
+        cur_week = state.target_week()
+        month = state.target_month()
+        year = state.target_year()
 
-        color_achieve = "#10B981" if avg_pct >= 80 else ("#DD6B20" if avg_pct >= 50 else "#3182CE")
+        all_wk = metrics["all_week_accumulated"]
+        pure_m = metrics["pure_monthly"]
+        per_week = metrics["per_week"]
+        active_m = metrics["active"]
 
-        return ui.div(
-            dark_metric_box("📈 TOTAL PROGRESS PENCAPAIAN", f"{avg_pct}%", color_achieve),
-            dark_metric_box("✅ JUSTIFIKASI CONFIRMED", f"{conf_cnt} HARI", "#10B981"),
-            dark_metric_box("⚠️ KENDALA UNCONFIRMED", f"{unconf_cnt} HARI", "#E53E3E"),
-            dark_metric_box("📋 TOTAL TARGET KERJA", f"{tot_target} TARGET", "#3182CE"),
-            style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; width: 100%; margin-bottom: 1.5rem;"
+        def get_pct_color(pct, has_data=True):
+            if not has_data:
+                return "#718096"
+            return "#10B981" if pct >= 80 else ("#DD6B20" if pct >= 50 else "#E53E3E")
+
+        # 1. 4 Kartu Utama Atas
+        c_active = get_pct_color(active_m["avg_achievement_pct"], active_m["total_targets"] > 0)
+        c_all_wk = get_pct_color(all_wk["avg_achievement_pct"], all_wk["total_targets"] > 0)
+        c_pure_m = get_pct_color(pure_m["avg_achievement_pct"], pure_m["total_targets"] > 0)
+
+        active_title = "🗓️ FILTER AKTIF: PURE MONTHLY" if mode == "MONTHLY" else f"📅 FILTER AKTIF: {cur_week.upper()}"
+
+        top_cards = ui.div(
+            dark_metric_box(
+                active_title,
+                f"{active_m['avg_achievement_pct']:.1f}% ({active_m['total_targets']} Target)" if active_m["total_targets"] > 0 else "0.0% (0 Target)",
+                c_active
+            ),
+            dark_metric_box(
+                "📊 MONTHLY (AKUMULASI ALL WEEK)",
+                f"{all_wk['avg_achievement_pct']:.1f}% ({all_wk['total_targets']} Target)",
+                c_all_wk
+            ),
+            dark_metric_box(
+                "🎯 PURE MONTHLY (TARGET BULANAN)",
+                f"{pure_m['avg_achievement_pct']:.1f}% ({pure_m['total_targets']} Target)" if pure_m["total_targets"] > 0 else "0.0% (0 Target)",
+                c_pure_m
+            ),
+            dark_metric_box(
+                "🛡️ JUSTIFIKASI (CONF / UNCONF)",
+                f"{active_m['confirmed_count']} CONF | {active_m['unconfirmed_count']} UNCONF",
+                "#3182CE"
+            ),
+            style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; width: 100%; margin-bottom: 1.25rem;"
         )
 
-    @render.ui
-    def target_tab3_readonly_table_ui():
-        targets = state.target_items_list()
-        daily_map = state.target_daily_map()
-        total_targets = len(targets)
+        # 2. Panel Rincian ALL WEEK (Week 1 s/d Week 5 + Akumulasi Bulanan)
+        week_cards = []
+        for w_name in ["Week 1", "Week 2", "Week 3", "Week 4", "Week 5"]:
+            wm = per_week.get(w_name, {"total_targets": 0, "avg_achievement_pct": 0.0, "confirmed_count": 0, "unconfirmed_count": 0})
+            has_t = wm["total_targets"] > 0
+            w_pct = wm["avg_achievement_pct"]
+            w_col = get_pct_color(w_pct, has_t)
+            is_selected_w = (mode == "WEEKLY" and cur_week == w_name)
 
-        if not targets:
-            return ui.div(
-                ui.p("Tidak ada data target untuk ditampilkan pada laporan ini.", style="color: #718096; font-style: italic; text-align: center; padding: 2rem;"),
-                style="background: white; border-radius: 8px; border: 1px dashed #CBD5E0;"
+            week_cards.append(
+                ui.div(
+                    ui.div(
+                        ui.span(w_name.upper(), style=f"font-size: 11px; font-weight: 800; color: {'#FFFFFF' if is_selected_w else '#A0AEC0'};"),
+                        ui.span(f"{wm['total_targets']} Target", style="font-size: 10.5px; font-weight: 700; color: #CBD5E0; background: rgba(255,255,255,0.08); padding: 2px 6px; border-radius: 4px;"),
+                        style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;"
+                    ),
+                    ui.div(
+                        f"{w_pct:.1f}%" if has_t else "-",
+                        style=f"font-size: 22px; font-weight: 900; color: {w_col}; line-height: 1.1; margin-bottom: 6px;"
+                    ),
+                    ui.div(
+                        ui.div(style=f"width: {w_pct:.1f}%; height: 6px; background: {w_col}; border-radius: 4px;" if has_t else "display: none;"),
+                        style="width: 100%; height: 6px; background: #2D3748; border-radius: 4px; overflow: hidden; margin-bottom: 6px;"
+                    ),
+                    ui.span(
+                        f"Conf: {wm['confirmed_count']}h • Unconf: {wm['unconfirmed_count']}h" if has_t else "Belum ada target",
+                        style="font-size: 10.5px; color: #718096; font-weight: 600;"
+                    ),
+                    style=f"background: #1A1D24; padding: 0.9rem 1rem; border-radius: 10px; border: {'2px solid #38BDF8' if is_selected_w else '1px solid #2D3748'}; border-top: 3.5px solid {w_col};"
+                )
             )
 
-        # Bobot maksimal per hari (14.3% per hari jika 1 target)
-        bobot_per_hari = 100.0 / (total_targets * 7) if total_targets > 0 else 14.28
+        # Kartu ke-6: Total All Week & Rata-rata Week Aktif
+        week_cards.append(
+            ui.div(
+                ui.div(
+                    ui.span("ALL WEEK (MONTHLY ACC.)", style="font-size: 11px; font-weight: 800; color: #C5A059;"),
+                    ui.span(f"{all_wk['active_weeks_count']}/5 Week", style="font-size: 10.5px; font-weight: 700; color: #FDE68A; background: rgba(197,160,89,0.18); padding: 2px 6px; border-radius: 4px;"),
+                    style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;"
+                ),
+                ui.div(
+                    f"{all_wk['avg_achievement_pct']:.1f}%" if all_wk["total_targets"] > 0 else "-",
+                    style=f"font-size: 22px; font-weight: 900; color: {c_all_wk}; line-height: 1.1; margin-bottom: 6px;"
+                ),
+                ui.div(
+                    ui.div(style=f"width: {all_wk['avg_achievement_pct']:.1f}%; height: 6px; background: {c_all_wk}; border-radius: 4px;" if all_wk["total_targets"] > 0 else "display: none;"),
+                    style="width: 100%; height: 6px; background: #2D3748; border-radius: 4px; overflow: hidden; margin-bottom: 6px;"
+                ),
+                ui.span(
+                    f"Avg Week Aktif: {all_wk['avg_active_weeks_pct']:.1f}% ({all_wk['total_targets']} Target)" if all_wk["total_targets"] > 0 else "Belum ada target weekly",
+                    style="font-size: 10.5px; color: #CBD5E0; font-weight: 600;"
+                ),
+                style="background: #161920; padding: 0.9rem 1rem; border-radius: 10px; border: 1.5px solid #C5A059; border-top: 3.5px solid #C5A059;"
+            )
+        )
 
-        cards = []
-        for idx, t in enumerate(targets, start=1):
-            t_id = t["id"]
-            t_text = t.get("target_text", "-")
+        all_week_panel = ui.div(
+            ui.div(
+                ui.h4(f"📆 Rekap Achievement ALL WEEK — {state.target_divisi()} ({month} {year})", style="font-size: 14px; font-weight: 800; color: #1A202C; margin: 0;"),
+                ui.span("Akumulasi seluruh target Weekly menjadi capaian Monthly Weekly + perbandingan Pure Monthly", style="font-size: 11.5px; color: #718096; font-weight: 600;"),
+                style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 0.75rem;"
+            ),
+            ui.div(
+                *week_cards,
+                style="display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 0.85rem; width: 100%;"
+            ),
+            style="background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 12px; padding: 1.15rem 1.25rem; margin-bottom: 1.25rem;"
+        )
 
-            day_rows = []
-            for d in range(1, 8):
-                key = f"{t_id}_{d}"
-                entry = daily_map.get(key, {})
+        return ui.div(top_cards, all_week_panel, style="width: 100%;")
 
+    # --------------------------------------------------------------------------
+    # RENDER TAB 3: READ-ONLY REPORT (WEEKLY & PURE MONTHLY)
+    # --------------------------------------------------------------------------
+    @render.ui
+    def target_tab3_readonly_table_ui():
+        metrics = state.get_target_metrics_summary()
+        daily_map = state.target_all_month_daily_map() or {}
+        mode = state.target_mode()
+        cur_week = state.target_week()
+
+        # Tentukan daftar target Weekly yang ditampilkan (Week terpilih atau All Week)
+        if mode == "WEEKLY" and cur_week != "ALL WEEK":
+            weekly_targets = [
+                t for t in metrics["all_weekly_targets"]
+                if str(t.get("target_week", "")).strip().upper() == cur_week.upper()
+            ]
+            weekly_title = f"📋 Laporan Target Weekly ({cur_week}) — Read-Only"
+        else:
+            week_order = {"WEEK 1": 1, "WEEK 2": 2, "WEEK 3": 3, "WEEK 4": 4, "WEEK 5": 5}
+            weekly_targets = sorted(
+                metrics["all_weekly_targets"],
+                key=lambda x: (week_order.get(str(x.get("target_week", "")).strip().upper(), 99), safe_int(x.get("id"), 0))
+            )
+            weekly_title = "📋 Laporan Target Weekly (ALL WEEK) — Read-Only"
+
+        monthly_targets = metrics["pure_monthly_targets"]
+
+        def _render_just_badge(is_conf, is_unconf):
+            if is_conf:
+                return ui.span("CONFIRMED", style="background: #C6F6D5; color: #22543D; font-weight: 800; padding: 3px 8px; border-radius: 4px; font-size: 11px;")
+            if is_unconf:
+                return ui.span("UNCONFIRMED", style="background: #FED7D7; color: #9B2C2C; font-weight: 800; padding: 3px 8px; border-radius: 4px; font-size: 11px;")
+            return ui.span("-", style="color: #A0AEC0;")
+
+        # 1. Bagian Laporan Weekly
+        if weekly_targets:
+            total_w_cnt = len(weekly_targets)
+            bobot_per_hari = 100.0 / (total_w_cnt * 7)
+            weekly_cards = []
+            for idx, t in enumerate(weekly_targets, start=1):
+                t_id = t["id"]
+                t_text = t.get("target_text", "-")
+                t_wk = str(t.get("target_week", "-"))
+                day_rows = []
+                for d in range(1, 8):
+                    entry = daily_map.get(f"{t_id}_{d}", {})
+                    raw_achieve = entry.get("achievement")
+                    achieve = safe_int(raw_achieve, 0) if raw_achieve is not None else 0
+                    note = entry.get("note", "-")
+                    deadline = entry.get("deadline", "-")
+                    just = str(entry.get("justifikasi", "-")).strip().upper()
+                    is_unconf = ("UNCONFIRMED" in just)
+                    is_conf = ("CONFIRMED" in just and not is_unconf)
+
+                    kontribusi = round((achieve / 100.0) * bobot_per_hari, 1)
+                    max_bobot = round(bobot_per_hari, 1)
+
+                    if is_conf and achieve < 100:
+                        achieve_badge = ui.div(
+                            ui.span(f"{achieve}% ➔ 100% ", style="color: #10B981; font-weight: 800; font-size: 13px;"),
+                            ui.span(f"(Terkonfirmasi: +{max_bobot}% Penuh)", style="color: #047857; font-weight: 600; font-size: 11px; display: block;")
+                        )
+                    elif 0 < achieve < 100:
+                        achieve_badge = ui.div(
+                            ui.span(f"{achieve}% ", style="color: #DD6B20; font-weight: 800; font-size: 13px;"),
+                            ui.span(f"(Kontribusi: +{kontribusi}% / {max_bobot}%)", style="color: #C05621; font-weight: 600; font-size: 11px; display: block;")
+                        )
+                    elif achieve == 100:
+                        achieve_badge = ui.div(
+                            ui.span("100% ", style="color: #10B981; font-weight: 800; font-size: 13px;"),
+                            ui.span(f"(Sempurna: +{max_bobot}%)", style="color: #047857; font-weight: 600; font-size: 11px; display: block;")
+                        )
+                    else:
+                        achieve_badge = ui.span("0% (Belum Berjalan)", style="color: #A0AEC0; font-weight: 600; font-size: 12px;")
+
+                    day_rows.append(ui.tags.tr(
+                        ui.tags.td(f"Day {d}", style="text-align: center; font-weight: 700; width: 80px;"),
+                        ui.tags.td(achieve_badge, style="text-align: center; width: 280px;"),
+                        ui.tags.td(note if note else "-"),
+                        ui.tags.td(deadline if deadline else "-", style="text-align: center; width: 100px;"),
+                        ui.tags.td(_render_just_badge(is_conf, is_unconf), style="text-align: center; width: 160px;")
+                    ))
+
+                weekly_cards.append(ui.div(
+                    ui.div(
+                        ui.span(f"Target #{idx} [{t_wk}]: ", style="font-weight: 800; color: #3182CE; font-size: 13.5px;"),
+                        ui.span(t_text, style="font-weight: 700; color: #1A202C; font-size: 13.5px;"),
+                        style="background: #F8FAFC; padding: 8px 14px; border-radius: 8px 8px 0 0; border: 1px solid #CBD5E0; border-bottom: none;"
+                    ),
+                    ui.tags.table(
+                        ui.tags.thead(ui.tags.tr(
+                            ui.tags.th("HARI", style="text-align: center;"),
+                            ui.tags.th("PROGRESS HARIAN & KONTRIBUSI", style="text-align: center;"),
+                            ui.tags.th("CATATAN KENDALA"),
+                            ui.tags.th("DEADLINE", style="text-align: center;"),
+                            ui.tags.th("JUSTIFIKASI", style="text-align: center;")
+                        )),
+                        ui.tags.tbody(*day_rows),
+                        class_="custom-clean-table", style="width: 100%; border: 1px solid #CBD5E0; border-radius: 0 0 8px 8px;"
+                    ),
+                    style="margin-bottom: 1.25rem;"
+                ))
+            weekly_section = ui.div(
+                ui.h4(weekly_title, style="font-size: 15px; font-weight: 800; color: #1A202C; margin-bottom: 0.75rem;"),
+                *weekly_cards,
+                style="background: white; border-radius: 12px; border: 1px solid #E2E8F0; padding: 1.25rem; margin-bottom: 1.25rem;"
+            )
+        else:
+            weekly_section = ui.div(
+                ui.h4(weekly_title, style="font-size: 15px; font-weight: 800; color: #1A202C; margin-bottom: 0.5rem;"),
+                ui.p("Belum ada data target Weekly untuk ditampilkan.", style="color: #718096; font-style: italic; text-align: center; padding: 1.25rem;"),
+                style="background: white; border-radius: 12px; border: 1px dashed #CBD5E0; padding: 1.25rem; margin-bottom: 1.25rem;"
+            )
+
+        # 2. Bagian Laporan Pure Monthly
+        if monthly_targets:
+            bobot_m = 100.0 / len(monthly_targets)
+            m_rows = []
+            for idx, t in enumerate(monthly_targets, start=1):
+                t_id = t["id"]
+                t_text = t.get("target_text", "-")
+                entry = daily_map.get(f"{t_id}_1", {})
                 raw_achieve = entry.get("achievement")
                 achieve = safe_int(raw_achieve, 0) if raw_achieve is not None else 0
                 note = entry.get("note", "-")
                 deadline = entry.get("deadline", "-")
                 just = str(entry.get("justifikasi", "-")).strip().upper()
-
                 is_unconf = ("UNCONFIRMED" in just)
                 is_conf = ("CONFIRMED" in just and not is_unconf)
 
-                # Kontribusi penambahan bobot harian ke total progress mingguan
-                kontribusi = round((achieve / 100.0) * bobot_per_hari, 1)
-                max_bobot = round(bobot_per_hari, 1)
+                kontrib_m = round((achieve / 100.0) * bobot_m, 1)
+                max_m = round(bobot_m, 1)
 
-                if is_conf and achieve < 100 and achieve > 0:
-                    achieve_badge = ui.div(
-                        ui.span(f"{achieve}% ➔ 100% ", style="color: #10B981; font-weight: 800; font-size: 13px;"),
-                        ui.span(f"(Terkonfirmasi: +{max_bobot}% Penuh)", style="color: #047857; font-weight: 600; font-size: 11px; display: block;")
+                if is_conf and achieve < 100:
+                    ach_ui = ui.div(
+                        ui.span(f"{achieve}% ➔ 100% ", style="color: #10B981; font-weight: 800;"),
+                        ui.span(f"(Terkonfirmasi: +{max_m}%)", style="color: #047857; font-size: 11px; display: block;")
                     )
-                elif achieve > 0 and achieve < 100:
-                    achieve_badge = ui.div(
-                        ui.span(f"{achieve}% ", style="color: #DD6B20; font-weight: 800; font-size: 13px;"),
-                        ui.span(f"(Kontribusi: +{kontribusi}% / {max_bobot}%)", style="color: #C05621; font-weight: 600; font-size: 11px; display: block;")
+                elif 0 < achieve < 100:
+                    ach_ui = ui.div(
+                        ui.span(f"{achieve}% ", style="color: #DD6B20; font-weight: 800;"),
+                        ui.span(f"(Kontribusi: +{kontrib_m}% / {max_m}%)", style="color: #C05621; font-size: 11px; display: block;")
                     )
                 elif achieve == 100:
-                    achieve_badge = ui.div(
-                        ui.span("100% ", style="color: #10B981; font-weight: 800; font-size: 13px;"),
-                        ui.span(f"(Sempurna: +{max_bobot}%)", style="color: #047857; font-weight: 600; font-size: 11px; display: block;")
+                    ach_ui = ui.div(
+                        ui.span("100% ", style="color: #10B981; font-weight: 800;"),
+                        ui.span(f"(Sempurna: +{max_m}%)", style="color: #047857; font-size: 11px; display: block;")
                     )
                 else:
-                    achieve_badge = ui.span("0% (Belum Berjalan)", style="color: #A0AEC0; font-weight: 600; font-size: 12px;")
+                    ach_ui = ui.span("0% (Belum Berjalan)", style="color: #A0AEC0; font-weight: 600;")
 
-                badge_just = (
-                    ui.span("CONFIRMED", style="background: #C6F6D5; color: #22543D; font-weight: 800; padding: 3px 8px; border-radius: 4px; font-size: 11px;")
-                    if is_conf else (
-                        ui.span("UNCONFIRMED", style="background: #FED7D7; color: #9B2C2C; font-weight: 800; padding: 3px 8px; border-radius: 4px; font-size: 11px;")
-                        if is_unconf else ui.span("-", style="color: #A0AEC0;")
-                    )
-                )
-
-                day_rows.append(ui.tags.tr(
-                    ui.tags.td(f"Day {d}", style="text-align: center; font-weight: 700; width: 80px;"),
-                    ui.tags.td(achieve_badge, style="text-align: center; width: 280px;"),
+                m_rows.append(ui.tags.tr(
+                    ui.tags.td(str(idx), style="text-align: center; font-weight: bold; width: 50px;"),
+                    ui.tags.td(t_text, style="font-weight: 700; color: #1A202C;"),
+                    ui.tags.td(ach_ui, style="text-align: center; width: 230px;"),
                     ui.tags.td(note if note else "-"),
-                    ui.tags.td(deadline if deadline else "-", style="text-align: center; width: 100px;"),
-                    ui.tags.td(badge_just, style="text-align: center; width: 160px;")
+                    ui.tags.td(deadline if deadline else "-", style="text-align: center; width: 110px;"),
+                    ui.tags.td(_render_just_badge(is_conf, is_unconf), style="text-align: center; width: 150px;")
                 ))
 
-            cards.append(ui.div(
-                ui.div(
-                    ui.span(f"Target #{idx}: ", style="font-weight: 800; color: #3182CE; font-size: 13.5px;"),
-                    ui.span(t_text, style="font-weight: 700; color: #1A202C; font-size: 13.5px;"),
-                    style="background: #F8FAFC; padding: 8px 14px; border-radius: 8px 8px 0 0; border: 1px solid #CBD5E0; border-bottom: none;"
-                ),
+            monthly_section = ui.div(
+                ui.h4(f"🎯 Laporan Target Pure Monthly ({state.target_month()} {state.target_year()}) — Read-Only", style="font-size: 15px; font-weight: 800; color: #065F46; margin-bottom: 0.75rem;"),
                 ui.tags.table(
                     ui.tags.thead(ui.tags.tr(
-                        ui.tags.th("HARI", style="text-align: center;"),
-                        ui.tags.th("PROGRESS HARIAN & KONTRIBUSI", style="text-align: center;"),
+                        ui.tags.th("NO", style="text-align: center;"),
+                        ui.tags.th("DESKRIPSI TARGET BULANAN MURNI"),
+                        ui.tags.th("CAPAIAN & KONTRIBUSI", style="text-align: center;"),
                         ui.tags.th("CATATAN KENDALA"),
                         ui.tags.th("DEADLINE", style="text-align: center;"),
                         ui.tags.th("JUSTIFIKASI", style="text-align: center;")
                     )),
-                    ui.tags.tbody(*day_rows),
-                    class_="custom-clean-table", style="width: 100%; border: 1px solid #CBD5E0; border-radius: 0 0 8px 8px;"
+                    ui.tags.tbody(*m_rows),
+                    class_="custom-clean-table", style="width: 100%; border: 1px solid #A7F3D0; border-radius: 8px;"
                 ),
-                style="margin-bottom: 1.25rem;"
-            ))
+                style="background: white; border-radius: 12px; border: 1.5px solid #A7F3D0; padding: 1.25rem;"
+            )
+        else:
+            monthly_section = ui.div(
+                ui.h4(f"🎯 Laporan Target Pure Monthly ({state.target_month()} {state.target_year()}) — Read-Only", style="font-size: 15px; font-weight: 800; color: #065F46; margin-bottom: 0.5rem;"),
+                ui.p("Belum ada target Pure Monthly untuk bulan ini. Ubah Target Set ke 'TARGET MONTHLY (Bulanan Murni)' di atas untuk menambahkan.", style="color: #718096; font-style: italic; text-align: center; padding: 1.25rem;"),
+                style="background: white; border-radius: 12px; border: 1px dashed #A7F3D0; padding: 1.25rem;"
+            )
 
-        return ui.div(
-            ui.h4("📋 Laporan Target & Pencapaian Harian (Murni Read-Only)", style="font-size: 15px; font-weight: 800; color: #1A202C; margin-bottom: 0.75rem;"),
-            *cards,
-            style="background: white; border-radius: 12px; border: 1px solid #E2E8F0; padding: 1.25rem;"
-        )
+        # Tampilkan sesuai mode yang aktif di atas agar fokus tetap rapi (keduanya selalu tersedia)
+        if mode == "MONTHLY":
+            return ui.div(monthly_section, weekly_section)
+        return ui.div(weekly_section, monthly_section)
 
 # ==========================================================================
     # BANNER DOWNLOAD MASTER REPORT CYCLE COUNT (DILENGKAPI TOMBOL OVERVIEW)

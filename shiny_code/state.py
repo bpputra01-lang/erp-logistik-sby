@@ -646,12 +646,15 @@ class AppState:
 
         # --- TARGET PROGRESS STATE ---
         self.dropdown_target = reactive.Value(True)
+        self.target_mode = reactive.Value("WEEKLY")      # "WEEKLY" | "MONTHLY"
         self.target_divisi = reactive.Value("INBOUND")
-        self.target_week = reactive.Value("Week 1")
+        self.target_week = reactive.Value("Week 1")       # "Week 1".."Week 5" | "ALL WEEK"
         self.target_month = reactive.Value("Januari")
         self.target_year = reactive.Value("2026")
-        self.target_items_list = reactive.Value([])  # List target aktif
-        self.target_daily_map = reactive.Value({})   # {f"{t_id}_{day}": {achievement, note, deadline, justifikasi}}
+        self.target_items_list = reactive.Value([])       # List target aktif sesuai filter
+        self.target_daily_map = reactive.Value({})        # Map progress aktif
+        self.target_all_month_items = reactive.Value([])  # Semua target (Weekly + Monthly) dlm 1 bulan
+        self.target_all_month_daily_map = reactive.Value({})
 
         # --- EXCEL PRACTICE EXAM & AUTO-GRADING STATE ---
         self.excel_exam_questions = reactive.Value([])
@@ -11013,36 +11016,73 @@ class AppState:
             traceback.print_exc()
             return False, f"Gagal memproses Refill Shelving: {e}"
 
+    def _sync_filtered_target_view(self):
+        """Menyaring target bulan terpilih ke target_items_list sesuai mode (WEEKLY / MONTHLY) & week."""
+        all_targets = self.target_all_month_items() or []
+        all_daily = self.target_all_month_daily_map() or {}
+        mode = self.target_mode()
+        week = self.target_week()
+
+        if mode == "MONTHLY":
+            filtered = [
+                t for t in all_targets
+                if str(t.get("target_week", "")).strip().upper() == "MONTHLY"
+            ]
+        else:
+            weekly_only = [
+                t for t in all_targets
+                if str(t.get("target_week", "")).strip().upper() != "MONTHLY"
+            ]
+            if week == "ALL WEEK":
+                week_order = {"WEEK 1": 1, "WEEK 2": 2, "WEEK 3": 3, "WEEK 4": 4, "WEEK 5": 5}
+                filtered = sorted(
+                    weekly_only,
+                    key=lambda x: (
+                        week_order.get(str(x.get("target_week", "")).strip().upper(), 99),
+                        safe_int(x.get("id"), 0)
+                    )
+                )
+            else:
+                filtered = [
+                    t for t in weekly_only
+                    if str(t.get("target_week", "")).strip().upper() == week.upper()
+                ]
+
+        self.target_items_list.set(filtered)
+        self.target_daily_map.set(all_daily)
+
     def load_targets_data(self):
-        """Memuat target dan progress harian dari Supabase sesuai filter divisi, week, bulan, tahun"""
+        """Memuat SELURUH target (Weekly Week 1-5 & Pure Monthly) untuk Divisi + Bulan + Tahun terpilih."""
         try:
             client = get_supabase()
             divisi = self.target_divisi()
-            week = self.target_week()
             month = self.target_month()
             year = safe_int(self.target_year(), 2026)
 
             if not client:
                 return False, "Koneksi Supabase gagal!"
 
-            # 1. Tarik Master Target
+            # 1. Tarik seluruh master target untuk divisi, bulan, dan tahun terpilih
             res_t = client.table("warehouse_targets").select("*") \
                           .eq("sub_divisi", divisi) \
-                          .eq("target_week", week) \
                           .eq("target_month", month) \
                           .eq("target_year", year) \
                           .order("id", desc=False).execute()
 
-            targets = res_t.data if res_t and res_t.data else []
-            self.target_items_list.set(targets)
+            all_targets = res_t.data if res_t and res_t.data else []
+            self.target_all_month_items.set(all_targets)
 
-            # 2. Tarik Progress Harian untuk target-target tersebut
-            if targets:
-                target_ids = [t["id"] for t in targets]
-                res_p = client.table("warehouse_target_daily_progress").select("*") \
-                              .in_("target_id", target_ids).execute()
-                
-                daily_rows = res_p.data if res_p and res_p.data else []
+            # 2. Tarik seluruh progress harian/bulanan untuk target-target tersebut
+            if all_targets:
+                target_ids = [t["id"] for t in all_targets]
+                daily_rows = []
+                for i in range(0, len(target_ids), 50):
+                    chunk_ids = target_ids[i:i + 50]
+                    res_p = client.table("warehouse_target_daily_progress").select("*") \
+                                  .in_("target_id", chunk_ids).execute()
+                    if res_p and res_p.data:
+                        daily_rows.extend(res_p.data)
+
                 d_map = {}
                 for r in daily_rows:
                     key = f"{r['target_id']}_{r['day_num']}"
@@ -11052,38 +11092,48 @@ class AppState:
                         "deadline": r.get("deadline_days", "-"),
                         "justifikasi": r.get("justifikasi_status", "-")
                     }
-                self.target_daily_map.set(d_map)
+                self.target_all_month_daily_map.set(d_map)
             else:
-                self.target_daily_map.set({})
+                self.target_all_month_daily_map.set({})
 
-            return True, f"Berhasil memuat {len(targets)} target."
+            self._sync_filtered_target_view()
+            return True, f"Berhasil memuat {len(all_targets)} target bulan {month} {year} ({len(self.target_items_list())} tampil sesuai filter)."
         except Exception as e:
             print("Gagal load target:", e)
             return False, str(e)
 
-    def add_target_item(self, target_text: str):
-        """Menambahkan target baru ke Tab 1 & database"""
-        if not target_text.strip():
+    def add_target_item(self, target_text: str, explicit_week: str = None):
+        """Menambahkan target baru (WEEKLY ke Week 1-5, atau MONTHLY murni)."""
+        if not str(target_text).strip():
             return False, "Isi target tidak boleh kosong!"
 
         try:
+            mode = self.target_mode()
+            if mode == "MONTHLY":
+                save_week = "MONTHLY"
+            else:
+                cand_w = str(explicit_week or self.target_week()).strip()
+                if cand_w.upper() in ["", "ALL WEEK", "MONTHLY"]:
+                    cand_w = "Week 1"
+                save_week = cand_w
+
             client = get_supabase()
             payload = {
                 "sub_divisi": self.target_divisi(),
-                "target_week": self.target_week(),
+                "target_week": save_week,
                 "target_month": self.target_month(),
                 "target_year": safe_int(self.target_year(), 2026),
-                "target_text": target_text.strip()
+                "target_text": str(target_text).strip()
             }
             if client:
                 client.table("warehouse_targets").insert(payload).execute()
             self.load_targets_data()
-            return True, "✅ Target berhasil ditambahkan!"
+            return True, f"✅ Target ({save_week}) berhasil ditambahkan!"
         except Exception as e:
             return False, f"Gagal menambahkan target: {e}"
 
     def delete_target_item(self, target_id: int):
-        """Menghapus target dari Tab 1"""
+        """Menghapus target dari Tab 1."""
         try:
             client = get_supabase()
             if client:
@@ -11094,7 +11144,7 @@ class AppState:
             return False, f"Gagal menghapus target: {e}"
 
     def save_target_daily_progress(self, progress_payload: list):
-        """Menyimpan progress harian: Cek -> Jika sudah ada di-UPDATE, jika belum ada di-INSERT. TANPA DELETE."""
+        """Menyimpan progress (Day 1-7 untuk Weekly, Day 1 untuk Pure Monthly)."""
         try:
             client = get_supabase()
             if not client:
@@ -11103,29 +11153,27 @@ class AppState:
             if not progress_payload:
                 return True, "Tidak ada data progress yang dikirim."
 
-            # 1. Kumpulkan seluruh target_id yang sedang diproses
             target_ids = list(set([
-                safe_int(r.get("target_id")) 
-                for r in progress_payload 
+                safe_int(r.get("target_id"))
+                for r in progress_payload
                 if r.get("target_id") is not None
             ]))
 
-            # 2. Ambil data yang sudah ada di Supabase untuk mencatat ID barisnya (tanpa menghapus apa pun)
             existing_rows_map = {}
             if target_ids:
-                try:
-                    res_existing = client.table("warehouse_target_daily_progress").select("*").in_("target_id", target_ids).execute()
-                except Exception:
-                    res_existing = client.table("warehouse_target_daily_progress").select("*").in_("target_id", [str(x) for x in target_ids]).execute()
+                for i in range(0, len(target_ids), 50):
+                    chunk = target_ids[i:i + 50]
+                    try:
+                        res_existing = client.table("warehouse_target_daily_progress").select("*").in_("target_id", chunk).execute()
+                    except Exception:
+                        res_existing = client.table("warehouse_target_daily_progress").select("*").in_("target_id", [str(x) for x in chunk]).execute()
 
-                if res_existing and hasattr(res_existing, 'data') and res_existing.data:
-                    for row in res_existing.data:
-                        t_id = safe_int(row.get("target_id"))
-                        d_num = safe_int(row.get("day_num"))
-                        # Petakan (target_id, day_num) -> id database
-                        existing_rows_map[(t_id, d_num)] = row.get("id")
+                    if res_existing and hasattr(res_existing, 'data') and res_existing.data:
+                        for row in res_existing.data:
+                            t_id = safe_int(row.get("target_id"))
+                            d_num = safe_int(row.get("day_num"))
+                            existing_rows_map[(t_id, d_num)] = row.get("id")
 
-            # 3. Proses penyimpanan: UPDATE jika sudah ada, INSERT jika baru
             for item in progress_payload:
                 t_id = safe_int(item.get("target_id"))
                 d_num = safe_int(item.get("day_num"))
@@ -11141,38 +11189,26 @@ class AppState:
                 }
 
                 if key in existing_rows_map:
-                    # ✅ JIKA SUDAH ADA: HANYA UPDATE NILAINYA (TIDAK DIHAPUS)
                     db_id = existing_rows_map[key]
                     try:
                         client.table("warehouse_target_daily_progress").update(row_payload).eq("id", db_id).execute()
                     except Exception:
                         client.table("warehouse_target_daily_progress").update(row_payload).in_("id", [db_id]).execute()
                 else:
-                    # ✅ JIKA BELUM ADA: TAMBAHKAN BARIS BARU
                     client.table("warehouse_target_daily_progress").insert(row_payload).execute()
 
-            # 4. Refresh tampilan data
             self.load_targets_data()
-            return True, "✅ Progress pencapaian berhasil disimpan (Data lama diperbarui tanpa dihapus)!"
+            return True, "✅ Progress pencapaian berhasil disimpan!"
         except Exception as e:
             return False, f"Gagal menyimpan progress: {e}"
 
-    def get_target_metrics_summary(self):
-        """
-        Kalkulasi Metrik Tab 3:
-        - Tiap hari memegang bobot rata (1/7 dari target).
-        - Jika semua hari 100% -> Hasil 100%.
-        - Jika ada hari yang < 100% (Unconfirmed) -> Progress terpotong proporsional.
-        - Jika status CONFIRMED -> Target terlindungi (tetap dihitung 100%).
-        """
-        targets = self.target_items_list()
-        daily_map = self.target_daily_map()
-        total_targets = len(targets)
-
+    def _calc_weekly_targets_score(self, targets_list: list, daily_map: dict) -> dict:
+        """Kalkulasi skor sekumpulan target Weekly (Day 1 s/d Day 7; default belum diisi = 0%)."""
+        total_targets = len(targets_list)
         if total_targets == 0:
             return {
                 "total_targets": 0,
-                "avg_achievement_pct": 100.0,
+                "avg_achievement_pct": 0.0,
                 "confirmed_count": 0,
                 "unconfirmed_count": 0,
                 "total_potongan_pct": 0.0
@@ -11183,42 +11219,149 @@ class AppState:
         total_effective_pct = 0.0
         total_days = total_targets * 7
 
-        for t in targets:
+        for t in targets_list:
             t_id = t["id"]
             for d in range(1, 8):
                 key = f"{t_id}_{d}"
                 entry = daily_map.get(key, {})
 
                 raw_achieve = entry.get("achievement")
-                # Default hari yang belum diubah adalah 100%
-                achieve = safe_int(raw_achieve, 100) if raw_achieve is not None else 100
+                achieve = safe_int(raw_achieve, 0) if raw_achieve is not None else 0
                 just = str(entry.get("justifikasi", "-")).strip().upper()
 
                 is_unconf = ("UNCONFIRMED" in just)
                 is_conf = ("CONFIRMED" in just and not is_unconf)
 
-                # Jika ada kendala tapi alasan terkonfirmasi (misal server down / mati lampu)
                 if is_conf and achieve < 100:
                     confirmed_count += 1
-                    effective = 100.0  # Dilindungi, tetap dihitung 100%
+                    effective = 100.0
                 elif is_unconf and achieve < 100:
                     unconfirmed_count += 1
-                    effective = float(achieve)  # Realita lapangan (misal 70%)
+                    effective = float(achieve)
                 else:
                     effective = float(achieve)
 
                 total_effective_pct += effective
 
-        # Rata-rata pencapaian dari hari ke-1 sampai hari ke-7
-        final_score = round(total_effective_pct / total_days, 1) if total_days > 0 else 100.0
-        total_potongan = round(100.0 - final_score, 1)
-
+        final_score = round(total_effective_pct / total_days, 1) if total_days > 0 else 0.0
         return {
             "total_targets": total_targets,
             "avg_achievement_pct": final_score,
             "confirmed_count": confirmed_count,
             "unconfirmed_count": unconfirmed_count,
-            "total_potongan_pct": total_potongan
+            "total_potongan_pct": round(100.0 - final_score, 1)
+        }
+
+    def _calc_monthly_targets_score(self, targets_list: list, daily_map: dict) -> dict:
+        """Kalkulasi skor sekumpulan target Pure Monthly (day_num = 1)."""
+        total_targets = len(targets_list)
+        if total_targets == 0:
+            return {
+                "total_targets": 0,
+                "avg_achievement_pct": 0.0,
+                "confirmed_count": 0,
+                "unconfirmed_count": 0,
+                "total_potongan_pct": 0.0
+            }
+
+        confirmed_count = 0
+        unconfirmed_count = 0
+        total_effective_pct = 0.0
+
+        for t in targets_list:
+            t_id = t["id"]
+            key = f"{t_id}_1"
+            entry = daily_map.get(key, {})
+
+            raw_achieve = entry.get("achievement")
+            achieve = safe_int(raw_achieve, 0) if raw_achieve is not None else 0
+            just = str(entry.get("justifikasi", "-")).strip().upper()
+
+            is_unconf = ("UNCONFIRMED" in just)
+            is_conf = ("CONFIRMED" in just and not is_unconf)
+
+            if is_conf and achieve < 100:
+                confirmed_count += 1
+                effective = 100.0
+            elif is_unconf and achieve < 100:
+                unconfirmed_count += 1
+                effective = float(achieve)
+            else:
+                effective = float(achieve)
+
+            total_effective_pct += effective
+
+        final_score = round(total_effective_pct / total_targets, 1) if total_targets > 0 else 0.0
+        return {
+            "total_targets": total_targets,
+            "avg_achievement_pct": final_score,
+            "confirmed_count": confirmed_count,
+            "unconfirmed_count": unconfirmed_count,
+            "total_potongan_pct": round(100.0 - final_score, 1)
+        }
+
+    def get_target_metrics_summary(self):
+        """
+        Menghasilkan ringkasan lengkap:
+        - active: metrik sesuai filter aktif saat ini
+        - per_week: metrik masing-masing Week 1 s/d Week 5 (untuk tampilan ALL WEEK)
+        - all_week_accumulated: akumulasi bulanan dari seluruh target Weekly
+        - pure_monthly: metrik murni dari target set MONTHLY
+        """
+        all_targets = self.target_all_month_items() or []
+        daily_map = self.target_all_month_daily_map() or {}
+        active_targets = self.target_items_list() or []
+        mode = self.target_mode()
+
+        if mode == "MONTHLY":
+            active_m = self._calc_monthly_targets_score(active_targets, daily_map)
+        else:
+            active_m = self._calc_weekly_targets_score(active_targets, daily_map)
+
+        weeks = ["Week 1", "Week 2", "Week 3", "Week 4", "Week 5"]
+        per_week = {}
+        all_weekly_targets = []
+        active_week_scores = []
+
+        for w in weeks:
+            w_targets = [
+                t for t in all_targets
+                if str(t.get("target_week", "")).strip().upper() == w.upper()
+            ]
+            m_w = self._calc_weekly_targets_score(w_targets, daily_map)
+            per_week[w] = m_w
+            if m_w["total_targets"] > 0:
+                all_weekly_targets.extend(w_targets)
+                active_week_scores.append(m_w["avg_achievement_pct"])
+
+        # Fallback bila ada target lama dengan label week di luar Week 1..5 / MONTHLY
+        other_weekly = [
+            t for t in all_targets
+            if str(t.get("target_week", "")).strip().upper() not in [w.upper() for w in weeks] + ["MONTHLY"]
+        ]
+        all_weekly_targets.extend(other_weekly)
+
+        all_week_acc = self._calc_weekly_targets_score(all_weekly_targets, daily_map)
+        all_week_acc["active_weeks_count"] = len(active_week_scores)
+        all_week_acc["avg_active_weeks_pct"] = (
+            round(sum(active_week_scores) / len(active_week_scores), 1)
+            if active_week_scores else 0.0
+        )
+
+        pure_monthly_targets = [
+            t for t in all_targets
+            if str(t.get("target_week", "")).strip().upper() == "MONTHLY"
+        ]
+        pure_monthly_m = self._calc_monthly_targets_score(pure_monthly_targets, daily_map)
+
+        return {
+            **active_m,
+            "active": active_m,
+            "per_week": per_week,
+            "all_week_accumulated": all_week_acc,
+            "pure_monthly": pure_monthly_m,
+            "pure_monthly_targets": pure_monthly_targets,
+            "all_weekly_targets": all_weekly_targets
         }
 
 
