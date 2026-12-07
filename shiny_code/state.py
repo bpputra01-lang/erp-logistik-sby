@@ -556,6 +556,13 @@ class AppState:
         self.bs_over_off_sku = reactive.Value(0)
         self.bs_ratio_off_raw = reactive.Value(0.0)
         self.bs_inb_wait_log_pcs = reactive.Value(0)
+
+        self.bs_over_onl_reg_pcs = reactive.Value(0)
+        self.bs_over_onl_reg_sku = reactive.Value(0)
+        self.bs_ratio_onl_reg_raw = reactive.Value(0.0)
+        self.bs_over_onl_hub_pcs = reactive.Value(0)
+        self.bs_over_onl_hub_sku = reactive.Value(0)
+        self.bs_ratio_onl_hub_raw = reactive.Value(0.0)
         
         self.bs_category_list = reactive.Value([])     
         self.bs_selected_categories = reactive.Value([])
@@ -569,6 +576,7 @@ class AppState:
         self.df_bs_off_missing_rows = reactive.Value([])
         self.df_bs_on_missing_headers = reactive.Value([])
         self.df_bs_on_missing_rows = reactive.Value([])
+
 
         self._raw_df_bs_alloc_base = pd.DataFrame()
         self._raw_df_bs_refill_base = pd.DataFrame()
@@ -7181,6 +7189,22 @@ class AppState:
         over_off_sku  = int((over_off_arr > 0).sum()) if len(over_off_arr) > 0 else 0
         ratio_off_raw = round((tot_qty_off / tot_tgt_off * 100.0), 1) if tot_tgt_off > 0 else 0.0
 
+        if not df_alloc.empty and "QTY ONL REG" in df_alloc.columns:
+            over_onl_reg_arr = np.maximum(0, df_alloc["QTY ONL REG"].values - df_alloc["TARGET ONL"].values)
+            over_onl_reg_pcs = int(over_onl_reg_arr.sum())
+            over_onl_reg_sku = int((over_onl_reg_arr > 0).sum())
+        else:
+            over_onl_reg_pcs, over_onl_reg_sku = 0, 0
+        ratio_onl_reg_raw = round((tot_qty_onl_reg / tot_tgt_onl * 100.0), 1) if tot_tgt_onl > 0 else 0.0
+
+        if not df_alloc.empty and "QTY HUB ONL" in df_alloc.columns:
+            over_onl_hub_arr = np.maximum(0, df_alloc["QTY HUB ONL"].values - df_alloc["TARGET ONL"].values)
+            over_onl_hub_pcs = int(over_onl_hub_arr.sum())
+            over_onl_hub_sku = int((over_onl_hub_arr > 0).sum())
+        else:
+            over_onl_hub_pcs, over_onl_hub_sku = 0, 0
+        ratio_onl_hub_raw = round((tot_qty_onl_hub / tot_tgt_onl * 100.0), 1) if tot_tgt_onl > 0 else 0.0
+
         defisit_off = sum(1 for _, r in df_alloc.iterrows() if r["TARGET OFF"] > r["QTY OFF"])
         defisit_onl = sum(1 for _, r in df_alloc.iterrows() if r["TARGET ONL"] > r[col_onl_tot])
 
@@ -7201,6 +7225,13 @@ class AppState:
         self.bs_over_off_sku.set(over_off_sku)
         self.bs_ratio_off_raw.set(ratio_off_raw)
         self.bs_inb_wait_log_pcs.set(inb_wait_pcs)
+
+        self.bs_over_onl_reg_pcs.set(over_onl_reg_pcs)
+        self.bs_over_onl_reg_sku.set(over_onl_reg_sku)
+        self.bs_ratio_onl_reg_raw.set(ratio_onl_reg_raw)
+        self.bs_over_onl_hub_pcs.set(over_onl_hub_pcs)
+        self.bs_over_onl_hub_sku.set(over_onl_hub_sku)
+        self.bs_ratio_onl_hub_raw.set(ratio_onl_hub_raw)
 
         self._compute_tab3_analysis(selected_cats)
 
