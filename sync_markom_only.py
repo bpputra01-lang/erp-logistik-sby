@@ -19,7 +19,10 @@ SUPABASE_KEY_1 = os.environ.get("SUPABASE_KEY_1", os.environ.get("SUPABASE_KEY",
 SUPABASE_URL_2 = os.environ.get("SUPABASE_URL_2", "https://gncydccmitxwbxcsywlp.supabase.co")
 SUPABASE_KEY_2 = os.environ.get("SUPABASE_KEY_2", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImduY3lkY2NtaXR4d2J4Y3N5d2xwIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYxNzgzNzAsImV4cCI6MjExMTc1NDM3MH0.5E_N-LRc1hbXW2pY132emiSQi3ZAoJZWwpqreEKumzk")
 
-SPREADSHEET_URL = os.environ.get("SPREADSHEET_URL", "")
+SPREADSHEET_URL = os.environ.get(
+    "SPREADSHEET_URL",
+    "https://docs.google.com/spreadsheets/d/1yjNfDer239OR0tVUl_Xj1UCArqbcMr5dl6C-5EGtrSo/edit"
+)
 CHECK_INTERVAL_SECONDS = 3600
 WIB = timezone(timedelta(hours=7))
 
