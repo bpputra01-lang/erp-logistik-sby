@@ -551,6 +551,11 @@ class AppState:
         self.bs_perc_online_hub = reactive.Value(0.0)
         self.bs_qty_online_reg = reactive.Value(0)
         self.bs_qty_online_hub = reactive.Value(0)
+
+        self.bs_over_off_pcs = reactive.Value(0)
+        self.bs_over_off_sku = reactive.Value(0)
+        self.bs_ratio_off_raw = reactive.Value(0.0)
+        self.bs_inb_wait_log_pcs = reactive.Value(0)
         
         self.bs_category_list = reactive.Value([])     
         self.bs_selected_categories = reactive.Value([])
@@ -6462,6 +6467,7 @@ class AppState:
         df_stk['QTY_ONL_REG'] = np.where(df_stk['IS_ONL_REG'], df_stk['QTY_POS'], 0)
         df_stk['QTY_ONL_HUB'] = np.where(df_stk['IS_ONL_HUB'], df_stk['QTY_POS'], 0)
         df_stk['QTY_ONL']     = np.where(df_stk['IS_ONL'], df_stk['QTY_POS'], 0)
+        df_stk['QTY_INB']     = np.where(is_inb_mask, df_stk['QTY_POS'], 0)
 
         sku_meta_brand = df_stk.drop_duplicates('SKU').set_index('SKU')['BRAND'].to_dict()
         sku_meta_name  = df_stk.drop_duplicates('SKU').set_index('SKU')['ITEM_NAME'].to_dict()
@@ -6469,6 +6475,7 @@ class AppState:
         sku_meta_sub   = df_stk.drop_duplicates('SKU').set_index('SKU')['SUB_KATEGORI'].to_dict()
 
         sku_grouped = df_stk.groupby('SKU', as_index=False).agg(
+            QTY_INB=('QTY_INB', 'sum'),
             QTY_LOG=('QTY_LOG', 'sum'),
             QTY_OFF=('QTY_OFF', 'sum'),
             QTY_ONL_REG=('QTY_ONL_REG', 'sum'),
@@ -6498,6 +6505,7 @@ class AppState:
             sku = str(r_sku['SKU'])
             q_log = to_int(r_sku['QTY_LOG'])
             q_off = to_int(r_sku['QTY_OFF'])
+            q_inb = to_int(r_sku['QTY_INB'])
             q_onl_reg = to_int(r_sku['QTY_ONL_REG'])
             q_onl_hub = to_int(r_sku['QTY_ONL_HUB'])
             q_onl = to_int(r_sku['QTY_ONL'])
@@ -6578,7 +6586,7 @@ class AppState:
 
             snap_skus[sku] = {
                 "n": nm_brg, "c": sub_kat,
-                "l": q_log, "f": q_off, "or": q_onl_reg, "oh": q_onl_hub, "o": q_onl, "t": tot_stk,
+                "inb": q_inb, "l": q_log, "f": q_off, "or": q_onl_reg, "oh": q_onl_hub, "o": q_onl, "t": tot_stk,
                 "sf": s_off, "so": s_onl,
                 "tl": tgt_log, "tf": tgt_off, "to": tgt_onl,
                 "bl": b_det['LOG'], "bf": b_det['OFF'], "bor": b_det['ONL_REG'], "boh": b_det['ONL_HUB']
@@ -6589,7 +6597,7 @@ class AppState:
                 "name": nm_brg,
                 "size": sku_meta_size.get(sku, "-"),
                 "sub": sub_kat,
-                "q_log": q_log, "q_off": q_off, "q_onl_reg": q_onl_reg, "q_onl_hub": q_onl_hub, "q_onl": q_onl,
+                "q_inb": q_inb, "q_log": q_log, "q_off": q_off, "q_onl_reg": q_onl_reg, "q_onl_hub": q_onl_hub, "q_onl": q_onl,
                 "tot_stk": tot_stk, "s_off": s_off, "s_onl": s_onl,
                 "klasifikasi": klasifikasi,
                 "tgt_log": tgt_log, "tgt_off": tgt_off, "tgt_onl": tgt_onl
@@ -6691,6 +6699,7 @@ class AppState:
                     "SKU": sku,
                     "NAMA BARANG": info["name"],
                     "SUB KATEGORI": info["sub"],
+                    "QTY INB": info["q_inb"],
                     "QTY LOG": info["q_log"],
                     "QTY OFF": info["q_off"],
                     "QTY ONL REG": info["q_onl_reg"],
@@ -7097,7 +7106,7 @@ class AppState:
         self._apply_tab3_display_filter()
 
     def _apply_combined_bs_filters(self):
-        """Kalkulasi Metrik Tab 1, Tab 2, dan Tab 3 serta Delta Snapshot secara akurat (Capped max 100%)"""
+        """Kalkulasi Metrik Tab 1, Tab 2, dan Tab 3: Logistik berbasis ketersediaan INB, Offline capped + info kegemukan"""
         if self._raw_df_bs_alloc_base.empty:
             return
 
@@ -7136,28 +7145,44 @@ class AppState:
         tot_qty_onl_reg = int(df_alloc["QTY ONL REG"].sum()) if (not df_alloc.empty and "QTY ONL REG" in df_alloc.columns) else 0
         tot_qty_onl_hub = int(df_alloc["QTY HUB ONL"].sum()) if (not df_alloc.empty and "QTY HUB ONL" in df_alloc.columns) else 0
         tot_qty_onl     = tot_qty_onl_reg + tot_qty_onl_hub
-        tot_qty_log     = int(df_alloc["QTY LOG"].sum()) if not df_alloc.empty else 0
 
         tot_tgt_off = int(df_alloc["TARGET OFF"].sum()) if not df_alloc.empty else 0
         tot_tgt_onl = int(df_alloc["TARGET ONL"].sum()) if not df_alloc.empty else 0
         tot_tgt_log = int(df_alloc["TARGET LOG"].sum()) if not df_alloc.empty else 0
 
-        # Capped per SKU (min(QTY, TARGET)): kelebihan/over-refill tidak mendongkrak % > 100%
+        # 1. LOGISTIK: Hanya dianggap defisit jika ada stok tertahan di INB yang belum dipindah ke LOG
+        if not df_alloc.empty and "QTY INB" in df_alloc.columns:
+            need_log_arr = np.maximum(0, df_alloc["TARGET LOG"].values - df_alloc["QTY LOG"].values)
+            inb_wait_arr = np.minimum(need_log_arr, df_alloc["QTY INB"].values)
+            inb_wait_pcs = int(inb_wait_arr.sum())
+            defisit_log  = int((inb_wait_arr > 0).sum())
+        else:
+            inb_wait_pcs = 0
+            defisit_log  = 0
+
+        if not df_alloc.empty:
+            perc_log = round(max(0.0, (tot_tgt_log - inb_wait_pcs) / tot_tgt_log * 100.0), 1) if tot_tgt_log > 0 else (100.0 if inb_wait_pcs == 0 else 0.0)
+        else:
+            perc_log = 0.0
+
+        # 2. OFFLINE & ONLINE: Capped per SKU (max 100%) + catat kegemukan/over-stock di Offline
         cap_off     = int(np.minimum(df_alloc["QTY OFF"], df_alloc["TARGET OFF"]).sum()) if not df_alloc.empty else 0
         cap_onl_reg = int(np.minimum(df_alloc["QTY ONL REG"], df_alloc["TARGET ONL"]).sum()) if (not df_alloc.empty and "QTY ONL REG" in df_alloc.columns) else 0
         cap_onl_hub = int(np.minimum(df_alloc["QTY HUB ONL"], df_alloc["TARGET ONL"]).sum()) if (not df_alloc.empty and "QTY HUB ONL" in df_alloc.columns) else 0
         cap_onl     = int(np.minimum(df_alloc[col_onl_tot], df_alloc["TARGET ONL"]).sum()) if not df_alloc.empty else 0
-        cap_log     = int(np.minimum(df_alloc["QTY LOG"], df_alloc["TARGET LOG"]).sum()) if not df_alloc.empty else 0
 
         perc_off     = round((cap_off / tot_tgt_off * 100.0), 1) if tot_tgt_off > 0 else 0.0
         perc_on_reg  = round((cap_onl_reg / tot_tgt_onl * 100.0), 1) if tot_tgt_onl > 0 else 0.0
         perc_on_hub  = round((cap_onl_hub / tot_tgt_onl * 100.0), 1) if tot_tgt_onl > 0 else 0.0
         perc_on      = round((cap_onl / tot_tgt_onl * 100.0), 1) if tot_tgt_onl > 0 else 0.0
-        perc_log     = round((cap_log / tot_tgt_log * 100.0), 1) if tot_tgt_log > 0 else 0.0
+
+        over_off_arr  = np.maximum(0, df_alloc["QTY OFF"].values - df_alloc["TARGET OFF"].values) if not df_alloc.empty else np.array([])
+        over_off_pcs  = int(over_off_arr.sum()) if len(over_off_arr) > 0 else 0
+        over_off_sku  = int((over_off_arr > 0).sum()) if len(over_off_arr) > 0 else 0
+        ratio_off_raw = round((tot_qty_off / tot_tgt_off * 100.0), 1) if tot_tgt_off > 0 else 0.0
 
         defisit_off = sum(1 for _, r in df_alloc.iterrows() if r["TARGET OFF"] > r["QTY OFF"])
         defisit_onl = sum(1 for _, r in df_alloc.iterrows() if r["TARGET ONL"] > r[col_onl_tot])
-        defisit_log = sum(1 for _, r in df_alloc.iterrows() if r["TARGET LOG"] > r["QTY LOG"])
 
         self.bs_total_sku.set(tot_sku)
         self.bs_total_stock.set(tot_stk)
@@ -7172,6 +7197,10 @@ class AppState:
         self.bs_qty_online_hub.set(tot_qty_onl_hub)
         self.bs_perc_logistik.set(perc_log)
         self.bs_qty_refill_total.set(len(df_refill))
+        self.bs_over_off_pcs.set(over_off_pcs)
+        self.bs_over_off_sku.set(over_off_sku)
+        self.bs_ratio_off_raw.set(ratio_off_raw)
+        self.bs_inb_wait_log_pcs.set(inb_wait_pcs)
 
         self._compute_tab3_analysis(selected_cats)
 
@@ -7187,21 +7216,26 @@ class AppState:
             p_q_onl_reg = sum(min(v.get("or", 0), v.get("to", 0)) for v in p_vals)
             p_q_onl_hub = sum(min(v.get("oh", 0), v.get("to", 0)) for v in p_vals)
             p_q_onl     = sum(min(v.get("o", 0), v.get("to", 0)) for v in p_vals)
-            p_q_log     = sum(min(v.get("l", 0), v.get("tl", 0)) for v in p_vals)
 
             p_t_off = sum(v.get("tf", 0) for v in p_vals)
             p_t_onl = sum(v.get("to", 0) for v in p_vals)
             p_t_log = sum(v.get("tl", 0) for v in p_vals)
 
+            p_inb_wait_arr = [
+                min(max(0, v.get("tl", 0) - v.get("l", 0)), v.get("inb", max(0, v.get("t", 0) - v.get("l", 0) - v.get("f", 0) - v.get("o", 0))))
+                for v in p_vals
+            ]
+            p_inb_wait_pcs = sum(p_inb_wait_arr)
+            p_def_log = sum(1 for x in p_inb_wait_arr if x > 0)
+
             p_perc_off     = round((p_q_off / p_t_off * 100.0), 1) if p_t_off > 0 else 0.0
             p_perc_onl_reg = round((p_q_onl_reg / p_t_onl * 100.0), 1) if p_t_onl > 0 else 0.0
             p_perc_onl_hub = round((p_q_onl_hub / p_t_onl * 100.0), 1) if p_t_onl > 0 else 0.0
             p_perc_onl     = round((p_q_onl / p_t_onl * 100.0), 1) if p_t_onl > 0 else 0.0
-            p_perc_log     = round((p_q_log / p_t_log * 100.0), 1) if p_t_log > 0 else 0.0
+            p_perc_log     = round(max(0.0, (p_t_log - p_inb_wait_pcs) / p_t_log * 100.0), 1) if p_t_log > 0 else (100.0 if (p_vals and p_inb_wait_pcs == 0) else 0.0)
 
             p_def_off = sum(1 for v in p_vals if v.get("tf", 0) > v.get("f", 0))
             p_def_onl = sum(1 for v in p_vals if v.get("to", 0) > v.get("o", 0))
-            p_def_log = sum(1 for v in p_vals if v.get("tl", 0) > v.get("l", 0))
 
             self.bs_delta_offline.set(round(perc_off - p_perc_off, 1))
             self.bs_delta_online.set(round(perc_on - p_perc_onl, 1))

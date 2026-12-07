@@ -3490,16 +3490,45 @@ def server(input: Inputs, output: Outputs, session: Session):
             elif pct >= 70.0: return "#DD6B20"
             return "#E53E3E"
 
+        def card_with_substrip(card_ui, border_color, strip_text, strip_color):
+            return ui.div(
+                card_ui,
+                ui.div(
+                    strip_text,
+                    style=f"background: #14161B; color: {strip_color}; font-size: 11px; font-weight: 700; padding: 5px 10px; border-radius: 0 0 8px 8px; border-left: 4px solid {border_color}; text-align: center; margin-top: -6px; border-top: 1px solid #2D3748;"
+                ),
+                style="display: flex; flex-direction: column; width: 100%;"
+            )
+
         c_log    = get_balance_color(state.bs_perc_logistik())
         c_off    = get_balance_color(state.bs_perc_offline())
         c_on_reg = "#38BDF8"
         c_on_hub = "#818CF8"
 
+        inb_wait = state.bs_inb_wait_log_pcs()
+        log_strip = f"⏳ {inb_wait:,} PCS di INB siap refill ke LOG" if inb_wait > 0 else "✅ 0 PCS tertahan di INB"
+        log_strip_col = "#F59E0B" if inb_wait > 0 else "#10B981"
+
+        over_pcs = state.bs_over_off_pcs()
+        over_sku = state.bs_over_off_sku()
+        raw_ratio = state.bs_ratio_off_raw()
+        off_strip = (
+            f"📦 Kegemukan: +{over_pcs:,} PCS ({over_sku:,} SKU) • Rasio: {raw_ratio:.1f}%"
+            if over_pcs > 0 else "✅ Tidak ada over-stock di Offline"
+        )
+        off_strip_col = "#F59E0B" if over_pcs > 0 else "#10B981"
+
         return ui.div(
             # BARIS 1: 4 CARD BALANCE AREA (LOGISTIK | OFFLINE | ONLINE REGULER | HUB ONLINE)
             ui.div(
-                dark_metric_box_with_delta("📦 BALANCE AREA LOGISTIK", f"{state.bs_perc_logistik():.1f}%", state.bs_delta_logistik(), "%", c_log),
-                dark_metric_box_with_delta("🏪 BALANCE AREA OFFLINE", f"{state.bs_perc_offline():.1f}%", state.bs_delta_offline(), "%", c_off),
+                card_with_substrip(
+                    dark_metric_box_with_delta("📦 BALANCE AREA LOGISTIK", f"{state.bs_perc_logistik():.1f}%", state.bs_delta_logistik(), "%", c_log),
+                    c_log, log_strip, log_strip_col
+                ),
+                card_with_substrip(
+                    dark_metric_box_with_delta("🏪 BALANCE AREA OFFLINE", f"{state.bs_perc_offline():.1f}%", state.bs_delta_offline(), "%", c_off),
+                    c_off, off_strip, off_strip_col
+                ),
                 dark_metric_box_with_delta(f"🌐 BALANCE ONLINE REGULER ({state.bs_qty_online_reg():,} PCS)", f"{state.bs_perc_online_reg():.1f}%", state.bs_delta_online_reg(), "%", c_on_reg),
                 dark_metric_box_with_delta(f"🏢 BALANCE HUB ONLINE ({state.bs_qty_online_hub():,} PCS)", f"{state.bs_perc_online_hub():.1f}%", state.bs_delta_online_hub(), "%", c_on_hub),
                 style="display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 1rem; width: 100%; margin-bottom: 1rem;"
@@ -3510,7 +3539,7 @@ def server(input: Inputs, output: Outputs, session: Session):
                 dark_metric_box("🔢 TOTAL QTY STOCK", f"{state.bs_total_stock():,} PCS", "#C5A059"),
                 dark_metric_box_with_delta("🏪 DEFISIT OFFLINE", f"{state.bs_sku_need_off():,} SKU", state.bs_delta_need_off(), " SKU", "#DD6B20", invert_color=True),
                 dark_metric_box_with_delta("💻 DEFISIT ONLINE (TOTAL)", f"{state.bs_sku_need_on():,} SKU", state.bs_delta_need_on(), " SKU", "#3182CE", invert_color=True),
-                dark_metric_box_with_delta("🚚 DEFISIT LOGISTIK", f"{state.bs_sku_need_log():,} SKU", state.bs_delta_need_log(), " SKU", "#805AD5", invert_color=True),
+                dark_metric_box_with_delta("🚚 DEFISIT LOGISTIK (DARI INB)", f"{state.bs_sku_need_log():,} SKU", state.bs_delta_need_log(), " SKU", "#805AD5", invert_color=True),
                 style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 1rem; width: 100%; margin-bottom: 1.25rem;"
             )
         )
