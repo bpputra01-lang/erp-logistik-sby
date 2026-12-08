@@ -1379,9 +1379,24 @@ def physical_inventory_list_view(state: AppState):
 
     dynamic_body = ui.output_ui("pil_dynamic_body_ui")
 
+    sync_scan_card = ui.div(
+        ui.div(
+            ui.h4("🔄 Upload Hasil Physical Inventory & Sync to Data Scan Model", style="font-size: 15px; font-weight: 800; color: #1A202C; margin: 0 0 4px 0;"),
+            ui.p(
+                "Download list Physical Inventory terlebih dahulu, isi kolom REAL DITEMUKAN di Excel, lalu upload kembali di sini untuk dikonversi menjadi format Data Scan Cycle Count (BIN | SKU | QTY SCAN).",
+                style="color: #718096; font-size: 12.5px; margin: 0 0 1rem 0;"
+            ),
+        ),
+        custom_uploader_box("uploader_pil_sync_scan", "📥 Upload File Physical Inventory yang Sudah Diisi (.xlsx / .csv)"),
+        ui.output_ui("pil_sync_scan_action_btn_ui"),
+        ui.output_ui("pil_sync_scan_results_ui"),
+        style="background: white; padding: 1.5rem; border-radius: 12px; border: 1px solid #E2E8F0; margin-top: 1.25rem; box-shadow: 0 2px 8px rgba(0,0,0,0.02);"
+    )
+
     return ui.div(
         mode_selector,
         dynamic_body,
+        sync_scan_card,
         style="width: 100%; padding: 1rem;"
     )
 

@@ -293,7 +293,7 @@ def server(input: Inputs, output: Outputs, session: Session):
                             ui.tags.li(ui.strong("3. File Mutasi:"), " Rantai mutasi kronologis masuk Putaway (BIN akhir yang mengandung STAGING, KARANTINA, PERBAIKAN, PUTAWAY, DEFECT, REJECT, GARAGE, RESELLER, GIFT, DEFAULT otomatis dikecualikan)."),
                             ui.tags.li(ui.strong("4. File Data Stock:"), " Menyediakan Kolom D (Brand), Kolom G (Sub Kategori), dan Kolom J (SOH)."),
                             ui.tags.li(ui.strong("Proporsi Seleksi:"), " 80% SKU di BIN TOKO + 20% random dari BIN manapun; serta 60% Sub Kategori selain SHOES/SANDALS + 40% SHOES/SANDALS."),
-                            ui.tags.li(ui.strong("Kolom REAL DITEMUKAN:"), " Ketik angka fisik ditemukan langsung di kotak kuning; selisih dihitung otomatis & ikut terunduh di Excel.")
+                            ui.tags.li(ui.strong("Kolom REAL DITEMUKAN & Sync to Data Scan Model:"), " Download Excel hasil list, isi angka fisik pada kolom REAL DITEMUKAN secara manual, lalu upload kembali di bagian Upload & Sync to Data Scan Model untuk mengubah format menjadi BIN | SKU | QTY SCAN agar siap di-compare di menu Cycle Count.")
                         ),
                         class_="accordion-content"
                     ), open=True
@@ -1445,9 +1445,9 @@ def server(input: Inputs, output: Outputs, session: Session):
         from views import render_pil_editable_table
 
         if state.ppa_final_matching_bin() > 0:
-            final_content = render_pil_editable_table(
+            final_content = render_clean_table(
                 state.df_ppa_final_headers(), state.df_ppa_final_rows(),
-                "tbl_ppa_bin_final", "BIN", ["BIN"], "SOH (TOTAL BIN)"
+                "tbl_ppa_bin_final"
             )
         else:
             final_content = ui.div(
@@ -1501,9 +1501,9 @@ def server(input: Inputs, output: Outputs, session: Session):
             ),
             ui.navset_card_tab(
                 ui.nav_panel("📋 DETAIL PICKING AUDIT", ui.div(render_clean_table(state.df_ppa_picking_headers(), state.df_ppa_picking_rows(), "tbl_ppa_bin_pick_det"), style="padding: 0.75rem 0;")),
-                ui.nav_panel("🎯 UNIQUE BIN PICKING", ui.div(render_pil_editable_table(state.df_ppa_upicking_headers(), state.df_ppa_upicking_rows(), "tbl_ppa_bin_upick", "BIN", ["BIN"], "SOH (TOTAL BIN)"), style="padding: 0.75rem 0;")),
+                ui.nav_panel("🎯 UNIQUE BIN PICKING", ui.div(render_clean_table(state.df_ppa_upicking_headers(), state.df_ppa_upicking_rows(), "tbl_ppa_bin_upick"), style="padding: 0.75rem 0;")),
                 ui.nav_panel("📋 DETAIL PUTAWAY AUDIT", ui.div(render_clean_table(state.df_ppa_putaway_headers(), state.df_ppa_putaway_rows(), "tbl_ppa_bin_put_det"), style="padding: 0.75rem 0;")),
-                ui.nav_panel("🎯 UNIQUE LAST BIN PUTAWAY", ui.div(render_pil_editable_table(state.df_ppa_uputaway_headers(), state.df_ppa_uputaway_rows(), "tbl_ppa_bin_uput", "BIN", ["BIN"], "SOH (TOTAL BIN)"), style="padding: 0.75rem 0;")),
+                ui.nav_panel("🎯 UNIQUE LAST BIN PUTAWAY", ui.div(render_clean_table(state.df_ppa_uputaway_headers(), state.df_ppa_uputaway_rows(), "tbl_ppa_bin_uput"), style="padding: 0.75rem 0;")),
                 ui.nav_panel("✅ FINAL LIST (MATCH BIN)", ui.div(final_content, style="padding: 0.75rem 0;"))
             ),
             style="width: 100%; background: white; padding: 1.5rem; border-radius: 12px; border: 1px solid #E2E8F0;"
@@ -4044,9 +4044,9 @@ def server(input: Inputs, output: Outputs, session: Session):
         from views import render_pil_editable_table
 
         if state.ppa_sku_final_matching_cnt() > 0:
-            final_content = render_pil_editable_table(
+            final_content = render_clean_table(
                 state.df_ppa_sku_final_headers(), state.df_ppa_sku_final_rows(),
-                "tbl_ppa_sku_final", "SKU", ["BIN", "SKU"], "SOH (STOCK ON HAND)"
+                "tbl_ppa_sku_final"
             )
         else:
             final_content = ui.div(
@@ -4100,9 +4100,9 @@ def server(input: Inputs, output: Outputs, session: Session):
             ),
             ui.navset_card_tab(
                 ui.nav_panel("📋 DETAIL PICKING AUDIT", ui.div(render_clean_table(state.df_ppa_sku_picking_headers(), state.df_ppa_sku_picking_rows(), "tbl_ppa_sku_picking"), style="padding: 0.75rem 0;")),
-                ui.nav_panel("🎯 UNIQUE BIN & SKU PICKING", ui.div(render_pil_editable_table(state.df_ppa_sku_upicking_headers(), state.df_ppa_sku_upicking_rows(), "tbl_ppa_sku_upicking", "SKU", ["BIN", "SKU"], "SOH (STOCK ON HAND)"), style="padding: 0.75rem 0;")),
+                ui.nav_panel("🎯 UNIQUE BIN & SKU PICKING", ui.div(render_clean_table(state.df_ppa_sku_upicking_headers(), state.df_ppa_sku_upicking_rows(), "tbl_ppa_sku_upicking"), style="padding: 0.75rem 0;")),
                 ui.nav_panel("📋 DETAIL PUTAWAY AUDIT", ui.div(render_clean_table(state.df_ppa_sku_putaway_headers(), state.df_ppa_sku_putaway_rows(), "tbl_ppa_sku_putaway"), style="padding: 0.75rem 0;")),
-                ui.nav_panel("🎯 UNIQUE BIN & SKU PUTAWAY", ui.div(render_pil_editable_table(state.df_ppa_sku_uputaway_headers(), state.df_ppa_sku_uputaway_rows(), "tbl_ppa_sku_uputaway", "SKU", ["BIN", "SKU"], "SOH (STOCK ON HAND)"), style="padding: 0.75rem 0;")),
+                ui.nav_panel("🎯 UNIQUE BIN & SKU PUTAWAY", ui.div(render_clean_table(state.df_ppa_sku_uputaway_headers(), state.df_ppa_sku_uputaway_rows(), "tbl_ppa_sku_uputaway"), style="padding: 0.75rem 0;")),
                 ui.nav_panel("✅ FINAL LIST (MATCH BIN & SKU)", ui.div(final_content, style="padding: 0.75rem 0;"))
             ),
             style="width: 100%; background: white; padding: 1.5rem; border-radius: 12px; border: 1px solid #E2E8F0;"
@@ -4120,6 +4120,92 @@ def server(input: Inputs, output: Outputs, session: Session):
             ("UNIQUE_BIN_SKU_PUTAWAY", getattr(state, "_raw_df_ppa_sku_uputaway", pd.DataFrame())),
         ]
         yield build_full_report_bytes(sheets_list)
+        
+    # ==========================================================================
+    # PHYSICAL INVENTORY LIST: UPLOAD & SYNC TO DATA SCAN MODEL (CYCLE COUNT)
+    # ==========================================================================
+    @render.ui
+    def pil_sync_scan_action_btn_ui():
+        f = input.uploader_pil_sync_scan() if "uploader_pil_sync_scan" in input else None
+        if f and len(f) > 0:
+            return ui.div(
+                ui.tags.button(
+                    ui.tags.span(ui.tags.i(class_="fa-solid fa-arrows-rotate", style="margin-right: 6px; font-size: 14px;"), "SYNC TO DATA SCAN MODEL"),
+                    onclick="window.showGlobalSpinner(); Shiny.setInputValue('btn_pil_sync_to_data_scan', Math.random(), {priority: 'event'});",
+                    class_="btn-red-gradient"
+                ),
+                style="display: flex; justify-content: flex-end; width: 100%; margin-top: 0.5rem;"
+            )
+        return ui.div(
+            ui.tags.button(
+                ui.tags.i(class_="fa-solid fa-lock", style="margin-right: 6px; font-size: 14px;"),
+                "UPLOAD FILE TERISI UNTUK SYNC TO DATA SCAN MODEL",
+                disabled=True,
+                class_="btn-locked"
+            ),
+            style="display: flex; justify-content: flex-end; width: 100%; margin-top: 0.5rem;"
+        )
+
+    @reactive.Effect
+    @reactive.event(input.btn_pil_sync_to_data_scan)
+    def _proc_pil_sync_to_data_scan():
+        f = input.uploader_pil_sync_scan() if "uploader_pil_sync_scan" in input else None
+        succ, msg = state.process_pil_sync_to_data_scan(f)
+        ui.insert_ui(ui.tags.script("""
+            if (window.hideGlobalSpinner) window.hideGlobalSpinner();
+            document.body.classList.remove('process-running');
+        """), selector="head", where="beforeEnd")
+        if succ:
+            state.show_success_modal.set(True)
+            ui.notification_show(f"✅ {msg}", type="message", duration=4)
+        else:
+            state.error_modal_message.set(msg)
+            state.show_error_modal.set(True)
+
+    @render.ui
+    def pil_sync_scan_results_ui():
+        if not state.pil_sync_scan_done():
+            return ui.div()
+
+        return ui.div(
+            ui.hr(style="margin: 1.5rem 0; border-color: #CBD5E0;"),
+            ui.h4("✅ DATA SCAN MODEL SIAP UNTUK CYCLE COUNT", style="font-size: 15px; font-weight: 800; color: #065F46; margin-bottom: 0.35rem;"),
+            ui.p(f"Sumber: {state.pil_sync_source_info()} • Format output: BIN | SKU | QTY SCAN", style="font-size: 12px; font-weight: 700; color: #2B6CB0; margin-bottom: 1rem;"),
+            ui.div(
+                dark_metric_box("🏭 TOTAL BIN", f"{state.pil_sync_total_bin():,} BIN", "#3182CE"),
+                dark_metric_box("📦 TOTAL SKU", f"{state.pil_sync_total_sku():,} SKU", "#C5A059"),
+                dark_metric_box("🔢 TOTAL QTY SCAN", f"{state.pil_sync_total_qty():,} PCS", "#10B981"),
+                style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1rem; width: 100%; margin-bottom: 1.25rem;"
+            ),
+            ui.div(
+                ui.download_button(
+                    "btn_dl_pil_data_scan",
+                    ui.tags.span(ui.tags.i(class_="fa-solid fa-file-excel", style="margin-right: 6px; font-size: 14px;"), "DOWNLOAD DATA SCAN (.XLSX)"),
+                    style="background: linear-gradient(135deg, #10B981 0%, #059669 100%); color: white; font-weight: 800; border-radius: 6px; border: none; padding: 8px 16px; cursor: pointer; font-size: 12px;"
+                ),
+                ui.tags.button(
+                    ui.tags.span(ui.tags.i(class_="fa-solid fa-arrow-right", style="margin-right: 6px; font-size: 13px;"), "LANJUT KE MENU CYCLE COUNT"),
+                    type="button",
+                    onclick="window.setMenuRoute('Cycle Count', 'cycle-count');",
+                    style="background: #1A202C; color: white; font-weight: 800; border-radius: 6px; border: none; padding: 8px 16px; cursor: pointer; font-size: 12px;"
+                ),
+                style="display: flex; justify-content: flex-end; gap: 10px; width: 100%; margin-bottom: 0.75rem; flex-wrap: wrap;"
+            ),
+            render_clean_table(state.df_pil_sync_scan_headers(), state.df_pil_sync_scan_rows(), "tbl_pil_sync_scan"),
+            style="width: 100%;"
+        )
+
+    @render.download(
+        filename=lambda: f"DATA_SCAN_CYCLE_COUNT_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx"
+    )
+    def btn_dl_pil_data_scan():
+        buf = io.BytesIO()
+        df = getattr(state, "_raw_df_pil_sync_scan", pd.DataFrame(columns=["BIN", "SKU", "QTY SCAN"]))
+        with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+            df.to_excel(writer, sheet_name="DATA_SCAN", index=False)
+        buf.seek(0)
+        yield buf.getvalue()
+    
             # ==========================================================================
     # VALIDATION BARCODE SKU CONTROLLER & HANDLERS
     # ==========================================================================

@@ -822,7 +822,16 @@ class AppState:
 
         self._pil_sync_seed = 42
         self._pil_cache = {}
-        self._pil_real_found_map = {}  # {(level_type, row_key): int_val}
+        
+        # --- PIL SYNC TO DATA SCAN MODEL STATE ---
+        self.pil_sync_scan_done = reactive.Value(False)
+        self.pil_sync_total_bin = reactive.Value(0)
+        self.pil_sync_total_sku = reactive.Value(0)
+        self.pil_sync_total_qty = reactive.Value(0)
+        self.pil_sync_source_info = reactive.Value("")
+        self.df_pil_sync_scan_headers = reactive.Value([])
+        self.df_pil_sync_scan_rows = reactive.Value([])
+        self._raw_df_pil_sync_scan = pd.DataFrame()
 
         # --- PUTAWAY & PICKING AUDIT (SKU LEVEL) STATE ---
         self.ppa_sku_processed = reactive.Value(False)
@@ -1861,6 +1870,10 @@ class AppState:
         self.df_cc_headers.set(display_df.columns.tolist() if not display_df.empty else [])
         self.df_cc_rows.set(display_df.fillna("").astype(str).values.tolist() if not display_df.empty else [])
 
+        cols_asli = [c for c in cols["cols_asli"] if c in df.columns]
+        display_df = df[cols_asli].copy()
+        if "REAL DITEMUKAN" not in [str(c).strip().upper() for c in display_df.columns]:
+            display_df["REAL DITEMUKAN"] = ""
      # ==========================================================================
     # PUTAWAY & PICKING AUDIT ALGORITHM (DONE -> PICKING, INSTOCK -> PUTAWAY)
     # ==========================================================================
@@ -3216,23 +3229,14 @@ class AppState:
         df_pick_det = df_pick[df_pick["PAIR_KEY"].isin(sel_pick_keys)].copy() if not df_pick.empty else df_pick
         df_put_det = df_put[df_put["PAIR_KEY"].isin(sel_put_keys)].copy() if not df_put.empty else df_put
 
+        # Di attach_real_found_sku (dalam _recompute_pil_audit_views):
         def attach_real_found_sku(df_in: pd.DataFrame) -> pd.DataFrame:
             cols = ["BIN", "SKU", "BRAND", "SUB KATEGORI", "ITEM NAME", "SOH (STOCK ON HAND)", "REAL DITEMUKAN", "SELISIH"]
             if df_in.empty:
                 return pd.DataFrame(columns=cols)
             out = df_in[["BIN", "SKU", "BRAND", "SUB KATEGORI", "ITEM NAME", "SOH (STOCK ON HAND)"]].sort_values(by=["BIN", "SKU"]).reset_index(drop=True)
-            reals, diffs = [], []
-            for _, r in out.iterrows():
-                rk = f"{r['BIN']}|{r['SKU']}"
-                rv = self._pil_real_found_map.get(("SKU", rk), "")
-                if rv != "":
-                    reals.append(str(rv))
-                    diffs.append(str(safe_int(rv, 0) - safe_int(r["SOH (STOCK ON HAND)"], 0)))
-                else:
-                    reals.append("")
-                    diffs.append("-")
-            out["REAL DITEMUKAN"] = reals
-            out["SELISIH"] = diffs
+            out["REAL DITEMUKAN"] = ""
+            out["SELISIH"] = ""
             return out
 
         df_sku_upick = attach_real_found_sku(u_pick_sel)
@@ -3290,6 +3294,7 @@ class AppState:
                 continue
             bin_soh_map[b_v] = bin_soh_map.get(b_v, 0) + q_v
 
+        # Di agg_bin_table (dalam _recompute_pil_audit_views):
         def agg_bin_table(df_u_sku: pd.DataFrame) -> pd.DataFrame:
             cols = ["BIN", "BRAND", "SUB KATEGORI", "SOH (TOTAL BIN)", "REAL DITEMUKAN", "SELISIH"]
             if df_u_sku.empty:
@@ -3299,20 +3304,13 @@ class AppState:
                 brands_str = ", ".join(sorted({x for x in grp["BRAND"] if x and x != "-"})) or "-"
                 subs_str = ", ".join(sorted({x for x in grp["SUB KATEGORI"] if x and x != "-"})) or "-"
                 soh_bin = int(bin_soh_map.get(bn, grp["SOH (STOCK ON HAND)"].sum()))
-                rv = self._pil_real_found_map.get(("BIN", bn), "")
-                if rv != "":
-                    real_s = str(rv)
-                    diff_s = str(safe_int(rv, 0) - soh_bin)
-                else:
-                    real_s = ""
-                    diff_s = "-"
                 rows_b.append({
                     "BIN": bn,
                     "BRAND": brands_str,
                     "SUB KATEGORI": subs_str,
                     "SOH (TOTAL BIN)": soh_bin,
-                    "REAL DITEMUKAN": real_s,
-                    "SELISIH": diff_s
+                    "REAL DITEMUKAN": "",
+                    "SELISIH": ""
                 })
             return pd.DataFrame(rows_b)
 
@@ -3394,6 +3392,159 @@ class AppState:
                         s_int = safe_int(r[soh_col], 0)
                         df_t.at[idx, "REAL DITEMUKAN"] = str(r_int)
                         df_t.at[idx, "SELISIH"] = str(r_int - s_int)
+    
+    def process_pil_sync_to_data_scan(self, file_info):
+        """Konversi file hasil Physical Inventory (kolom REAL DITEMUKAN) ke format Data Scan Cycle Count: BIN | SKU | QTY SCAN."""
+        try:
+            if not file_info:
+                return False, "Upload file hasil Physical Inventory terlebih dahulu!"
+
+            path = file_info[0]["datapath"]
+            fname = file_info[0]["name"]
+            fname_low = fname.lower()
+
+            sheets_dict = {}
+            if fname_low.endswith((".xlsx", ".xls", ".xlsm")):
+                try:
+                    xl = pd.ExcelFile(path, engine="openpyxl")
+                    for s_name in xl.sheet_names:
+                        sheets_dict[s_name] = pd.read_excel(xl, sheet_name=s_name, dtype=str)
+                except Exception:
+                    xl = pd.ExcelFile(path)
+                    for s_name in xl.sheet_names:
+                        sheets_dict[s_name] = pd.read_excel(xl, sheet_name=s_name, dtype=str)
+            else:
+                try:
+                    df_csv = pd.read_csv(path, sep=None, engine="python", dtype=str)
+                except Exception:
+                    try:
+                        df_csv = pd.read_csv(path, sep=";", dtype=str)
+                    except Exception:
+                        df_csv = pd.read_csv(path, dtype=str)
+                sheets_dict["CSV_DATA"] = df_csv
+
+            if not sheets_dict:
+                return False, "File yang diupload kosong atau tidak dapat dibaca!"
+
+            def clean_bin_s(val) -> str:
+                if pd.isna(val) or val is None:
+                    return ""
+                s = str(val).replace("[", "").replace("]", "").strip().upper()
+                return "" if s in ("NAN", "NONE", "-", "BIN", "") else s
+
+            def clean_sku_s(val) -> str:
+                if pd.isna(val) or val is None:
+                    return ""
+                s = str(val).strip().upper()
+                if s.endswith(".0") and s[:-2].replace(".", "", 1).isdigit():
+                    s = s[:-2]
+                return "" if s in ("NAN", "NONE", "-", "SKU", "") else s
+
+            def find_col_name(df_target: pd.DataFrame, exact_list: list, contains_list: list):
+                col_map = {str(c).strip().upper(): c for c in df_target.columns}
+                for ex in exact_list:
+                    if ex.upper() in col_map:
+                        return col_map[ex.upper()]
+                for kw in contains_list:
+                    for c_up, orig_c in col_map.items():
+                        if kw.upper() in c_up:
+                            return orig_c
+                return None
+
+            # Urutkan prioritas sheet agar tidak double-count antara FINAL_MATCH dan UNIQUE_PICKING/PUTAWAY
+            def sheet_priority(name: str):
+                u = name.upper()
+                if "FINAL" in u:
+                    return (0, u)
+                if "PICKING" in u and "DETAIL" not in u:
+                    return (1, u)
+                if "PUTAWAY" in u and "DETAIL" not in u:
+                    return (2, u)
+                return (3, u)
+
+            has_any_sku_col = False
+            has_any_qty_col = False
+            final_map = {}       # {(BIN, SKU): int_qty}
+            sheets_used = []
+
+            for s_name in sorted(sheets_dict.keys(), key=sheet_priority):
+                df_sh = sheets_dict[s_name]
+                if df_sh is None or df_sh.empty:
+                    continue
+
+                col_bin = find_col_name(df_sh, ["BIN", "BIN LOCATION", "LOKASI"], ["BIN"])
+                col_sku = find_col_name(df_sh, ["SKU", "BARCODE", "ITEM CODE"], ["SKU", "BARCODE"])
+                col_qty = find_col_name(
+                    df_sh,
+                    ["REAL DITEMUKAN", "QTY SCAN", "QTY_SCAN", "PHYSICAL COUNT", "QTY SO", "QTY_SO"],
+                    ["REAL DITEMUKAN", "REAL FOUND", "QTY SCAN", "QTY_SCAN", "PHYSICAL COUNT", "QTY SO"]
+                )
+
+                if col_sku is not None:
+                    has_any_sku_col = True
+                if col_qty is not None:
+                    has_any_qty_col = True
+
+                if col_bin is None or col_sku is None or col_qty is None:
+                    continue
+
+                sheet_pair_sum = {}
+                for b_raw, s_raw, q_raw in zip(df_sh[col_bin], df_sh[col_sku], df_sh[col_qty]):
+                    b_val = clean_bin_s(b_raw)
+                    s_val = clean_sku_s(s_raw)
+                    if not b_val or not s_val:
+                        continue
+
+                    if pd.isna(q_raw) or q_raw is None:
+                        continue
+                    q_str = str(q_raw).strip().replace(",", ".")
+                    if q_str == "" or q_str.upper() in ("NAN", "NONE", "-"):
+                        continue
+
+                    q_num = pd.to_numeric(q_str, errors="coerce")
+                    if pd.isna(q_num) or q_num < 0:
+                        continue
+
+                    q_int = int(round(float(q_num)))
+                    pair = (b_val, s_val)
+                    sheet_pair_sum[pair] = sheet_pair_sum.get(pair, 0) + q_int
+
+                if sheet_pair_sum:
+                    sheets_used.append(s_name)
+                    for pair, q_val in sheet_pair_sum.items():
+                        if pair not in final_map:
+                            final_map[pair] = q_val
+
+            if not has_any_sku_col:
+                return False, "File yang diupload tidak memiliki kolom 'SKU' (Format BIN Level). Gunakan file hasil SKU LEVEL atau Non Audit yang memiliki kolom BIN, SKU, dan REAL DITEMUKAN."
+
+            if not has_any_qty_col:
+                return False, "Kolom 'REAL DITEMUKAN' (atau 'QTY SCAN') tidak ditemukan pada file yang diupload!"
+
+            if not final_map:
+                return False, "Kolom 'REAL DITEMUKAN' masih kosong semua atau tidak ada angka valid! Isi hasil hitung fisik di Excel terlebih dahulu sebelum Sync to Data Scan Model."
+
+            rows_out = [
+                {"BIN": b, "SKU": s, "QTY SCAN": int(q)}
+                for (b, s), q in sorted(final_map.items(), key=lambda x: (x[0][0], x[0][1]))
+            ]
+            df_out = pd.DataFrame(rows_out, columns=["BIN", "SKU", "QTY SCAN"])
+
+            self.pil_sync_total_bin.set(int(df_out["BIN"].nunique()))
+            self.pil_sync_total_sku.set(int(df_out["SKU"].nunique()))
+            self.pil_sync_total_qty.set(int(df_out["QTY SCAN"].sum()))
+            self.pil_sync_source_info.set(f"{fname} • Sheet diproses: {', '.join(sheets_used)}")
+
+            self._raw_df_pil_sync_scan = df_out.copy()
+            self.df_pil_sync_scan_headers.set(["BIN", "SKU", "QTY SCAN"])
+            self.df_pil_sync_scan_rows.set(df_out.fillna("").astype(str).values.tolist())
+            self.pil_sync_scan_done.set(True)
+
+            return True, f"Berhasil Sync to Data Scan Model! ({len(df_out):,} baris, {int(df_out['QTY SCAN'].sum()):,} PCS siap di-compare di Cycle Count)"
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            return False, f"Gagal memproses Sync to Data Scan Model: {e}"
 
 # ==========================================================================
     # CYCLE COUNT ANALYZER - STEP 1 (SANITIZED & ANTI-CORRUPT)
