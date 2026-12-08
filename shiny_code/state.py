@@ -2695,81 +2695,77 @@ class AppState:
         q3 = sort_bucket(df_pool[(~df_pool["IS_TOKO"]) & (~df_pool["IS_FW"])])
         q4 = sort_bucket(df_pool[(~df_pool["IS_TOKO"]) & df_pool["IS_FW"]])
 
-        n1, n2, n3, n4 = len(q1), len(q2), len(q3), len(q4)
-        total_avail = n1 + n2 + n3 + n4
+        buckets = [q1, q2, q3, q4]
+        counts = [len(b) for b in buckets]
+        total_avail = sum(counts)
         if total_avail == 0:
             return df_pool
 
-        has_toko = (n1 + n2) > 0
-        has_other = (n3 + n4) > 0
-        has_nonfw = (n1 + n3) > 0
-        has_fw = (n2 + n4) > 0
+        prio_counts = [
+            int(b[key_col].isin(priority_keys).sum()) if not b.empty else 0
+            for b in buckets
+        ]
 
-        # 1. Coba solver eksak (80/20 TOKO & 60/40 Sub Kategori)
-        best_alloc = None
-        best_n = 0
-        for n_cand in range(total_avail, 0, -1):
-            t_nonfw = int(round(0.60 * n_cand)) if (has_nonfw and has_fw) else (n_cand if has_nonfw else 0)
-            t_fw = n_cand - t_nonfw
-            if t_nonfw > (n1 + n3) or t_fw > (n2 + n4):
-                continue
+        has_toko = (counts[0] + counts[1]) > 0
+        has_other = (counts[2] + counts[3]) > 0
+        has_nonfw = (counts[0] + counts[2]) > 0
+        has_fw = (counts[1] + counts[3]) > 0
 
-            t_toko = int(round(0.80 * n_cand)) if (has_toko and has_other) else (n_cand if has_toko else 0)
-            max_toko = min(n1, t_nonfw) + min(n2, t_fw)
-            if max_toko < t_toko:
-                continue
+        target_toko = 0.80 if (has_toko and has_other) else (1.0 if has_toko else 0.0)
+        target_nonfw = 0.60 if (has_nonfw and has_fw) else (1.0 if has_nonfw else 0.0)
 
-            min_toko_needed = max(0, t_nonfw - n3) + max(0, t_fw - n4)
-            if min_toko_needed > max_toko:
-                continue
+        def calc_err(x):
+            tot = sum(x)
+            if tot <= 0:
+                return 999.0
+            r_toko = (x[0] + x[1]) / tot
+            r_nonfw = (x[0] + x[2]) / tot
+            return abs(r_toko - target_toko) + abs(r_nonfw - target_nonfw)
 
-            actual_toko = max(t_toko, min_toko_needed)
-            ideal_x1 = int(round(actual_toko * (t_nonfw / n_cand))) if n_cand > 0 else 0
-            low_x1 = max(0, actual_toko - min(n2, t_fw))
-            high_x1 = min(n1, t_nonfw, actual_toko)
-            x1 = max(low_x1, min(high_x1, ideal_x1))
-            x2 = actual_toko - x1
-            x3 = t_nonfw - x1
-            x4 = t_fw - x2
+        # Batas maksimal item yang boleh dibuang: 10% dari total normal (minimal 90% masuk list)
+        max_drop = int(0.10 * total_avail)
+        x = list(counts)
 
-            if 0 <= x1 <= n1 and 0 <= x2 <= n2 and 0 <= x3 <= n3 and 0 <= x4 <= n4:
-                best_alloc = (x1, x2, x3, x4)
-                best_n = n_cand
+        for _ in range(max_drop):
+            cur_err = calc_err(x)
+            best_idx = -1
+            best_err = cur_err
+
+            # Tahap 1: Utamakan membuang item non-Final Match terlebih dahulu
+            # Tahap 2: Baru jatuh ke semua item jika tidak ada lagi non-Final Match yang mengurangi bias
+            for protect_prio in (True, False):
+                for idx in range(4):
+                    if x[idx] <= 0:
+                        continue
+                    if protect_prio and x[idx] <= prio_counts[idx]:
+                        continue
+                    # Jaga agar perwakilan masing-masing sisi tidak habis menjadi 0
+                    if idx in (0, 1) and has_toko and (x[0] + x[1]) <= 1:
+                        continue
+                    if idx in (2, 3) and has_other and (x[2] + x[3]) <= 1:
+                        continue
+                    if idx in (0, 2) and has_nonfw and (x[0] + x[2]) <= 1:
+                        continue
+                    if idx in (1, 3) and has_fw and (x[1] + x[3]) <= 1:
+                        continue
+
+                    cand = list(x)
+                    cand[idx] -= 1
+                    cand_err = calc_err(cand)
+                    if cand_err < best_err - 1e-9:
+                        best_err = cand_err
+                        best_idx = idx
+
+                if best_idx != -1:
+                    break
+
+            if best_idx == -1:
                 break
+            x[best_idx] -= 1
 
-        # 2. Cegah list menciut ekstrem kalau salah satu Sub Kategori (mis. Shoes/Sandals) sedikit
-        toko_avail = n1 + n2
-        other_avail = n3 + n4
-        if has_toko and has_other:
-            natural_n = min(total_avail, int(toko_avail / 0.80))
-        else:
-            natural_n = total_avail
-
-        if best_alloc is None or (natural_n >= 15 and best_n < int(0.50 * natural_n)):
-            if has_toko and has_other:
-                t_toko = min(toko_avail, max(1, int(round(0.80 * natural_n))))
-                t_other = min(other_avail, natural_n - t_toko)
-            elif has_toko:
-                t_toko, t_other = toko_avail, 0
-            else:
-                t_toko, t_other = 0, other_avail
-
-            x2 = min(n2, max(1 if n2 > 0 else 0, int(round(0.40 * t_toko))))
-            x1 = min(n1, t_toko - x2)
-            if x1 + x2 < t_toko:
-                x2 += min(n2 - x2, t_toko - (x1 + x2))
-
-            x4 = min(n4, max(1 if n4 > 0 else 0, int(round(0.40 * t_other))))
-            x3 = min(n3, t_other - x4)
-            if x3 + x4 < t_other:
-                x4 += min(n4 - x4, t_other - (x3 + x4))
-
-            best_alloc = (x1, x2, x3, x4)
-
-        x1, x2, x3, x4 = best_alloc
-        parts = [q1.iloc[:x1], q2.iloc[:x2], q3.iloc[:x3], q4.iloc[:x4]]
-        return pd.concat([p for p in parts if not p.empty], ignore_index=True) if any(not p.empty for p in parts) else df_pool.iloc[:0].copy()
-
+        parts = [buckets[i].iloc[:x[i]] for i in range(4) if x[i] > 0]
+        return pd.concat(parts, ignore_index=True) if parts else df_pool.iloc[:0].copy()
+        
     def process_ppa_audit(self, f_sales, f_rto, f_mutasi, f_stock=None):
         return self._run_ppa_from_files(f_sales, f_rto, f_mutasi, f_stock)
 
