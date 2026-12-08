@@ -4092,11 +4092,21 @@ def server(input: Inputs, output: Outputs, session: Session):
             ),
             ui.div(
                 ui.download_button(
-                    "btn_dl_ppa_sku_all",
-                    ui.tags.span(ui.tags.i(class_="fa-solid fa-download", style="margin-right: 6px; font-size: 14px;"), "DOWNLOAD ALL SKU LEVEL AUDIT REPORT (.xlsx)"),
-                    style="background-color: #10B981; color: white; font-weight: bold; border-radius: 6px; border: none; padding: 8px 16px; cursor: pointer;"
+                    "btn_dl_ppa_sku_combined",
+                    ui.tags.span(ui.tags.i(class_="fa-solid fa-download", style="margin-right: 6px; font-size: 13px;"), "UNIQUE PICKING & PUTAWAY (.xlsx)"),
+                    style="background-color: #3182CE; color: white; font-weight: bold; border-radius: 6px; border: none; padding: 8px 14px; cursor: pointer; font-size: 12px;"
                 ),
-                style="display: flex; justify-content: flex-end; width: 100%; margin-bottom: 0.75rem;"
+                ui.download_button(
+                    "btn_dl_ppa_sku_final",
+                    ui.tags.span(ui.tags.i(class_="fa-solid fa-download", style="margin-right: 6px; font-size: 13px;"), "FINAL MATCH (.xlsx)"),
+                    style="background-color: #E50914; color: white; font-weight: bold; border-radius: 6px; border: none; padding: 8px 14px; cursor: pointer; font-size: 12px;"
+                ),
+                ui.download_button(
+                    "btn_dl_ppa_sku_all",
+                    ui.tags.span(ui.tags.i(class_="fa-solid fa-file-excel", style="margin-right: 6px; font-size: 13px;"), "ALL REPORT (.xlsx)"),
+                    style="background-color: #10B981; color: white; font-weight: bold; border-radius: 6px; border: none; padding: 8px 14px; cursor: pointer; font-size: 12px;"
+                ),
+                style="display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; width: 100%; margin-bottom: 0.75rem;"
             ),
             ui.navset_card_tab(
                 ui.nav_panel("📋 DETAIL PICKING AUDIT", ui.div(render_clean_table(state.df_ppa_sku_picking_headers(), state.df_ppa_sku_picking_rows(), "tbl_ppa_sku_picking"), style="padding: 0.75rem 0;")),
@@ -4109,15 +4119,39 @@ def server(input: Inputs, output: Outputs, session: Session):
         )
 
     @render.download(
-        filename=lambda: f"REPORT_PUTAWAY_PICKING_SKU_LEVEL_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx"
+        filename=lambda: f"UNIQUE_PICKING_PUTAWAY_SKU_LEVEL_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx"
+    )
+    def btn_dl_ppa_sku_combined():
+        df_upick = getattr(state, "_raw_df_ppa_sku_upicking", pd.DataFrame())
+        df_uput = getattr(state, "_raw_df_ppa_sku_uputaway", pd.DataFrame())
+        df_comb = pd.concat([df_upick, df_uput], ignore_index=True)
+        if not df_comb.empty:
+            df_comb = df_comb.drop_duplicates(subset=["BIN", "SKU"]).sort_values(by=["BIN", "SKU"]).reset_index(drop=True)
+        yield build_full_report_bytes([("UNIQUE_PICKING_PUTAWAY", df_comb)])
+
+    @render.download(
+        filename=lambda: f"FINAL_MATCH_SKU_LEVEL_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx"
+    )
+    def btn_dl_ppa_sku_final():
+        yield build_full_report_bytes([("FINAL_MATCH_BIN_SKU", getattr(state, "_raw_df_ppa_sku_final", pd.DataFrame()))])
+
+    @render.download(
+        filename=lambda: f"ALL_REPORT_SKU_LEVEL_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx"
     )
     def btn_dl_ppa_sku_all():
+        df_upick = getattr(state, "_raw_df_ppa_sku_upicking", pd.DataFrame())
+        df_uput = getattr(state, "_raw_df_ppa_sku_uputaway", pd.DataFrame())
+        df_comb = pd.concat([df_upick, df_uput], ignore_index=True)
+        if not df_comb.empty:
+            df_comb = df_comb.drop_duplicates(subset=["BIN", "SKU"]).sort_values(by=["BIN", "SKU"]).reset_index(drop=True)
+
         sheets_list = [
+            ("UNIQUE_PICKING_PUTAWAY", df_comb),
             ("FINAL_MATCH_BIN_SKU", getattr(state, "_raw_df_ppa_sku_final", pd.DataFrame())),
+            ("UNIQUE_BIN_SKU_PICKING", df_upick),
+            ("UNIQUE_BIN_SKU_PUTAWAY", df_uput),
             ("PICKING_DETAIL", getattr(state, "_raw_df_ppa_sku_picking", pd.DataFrame())),
-            ("UNIQUE_BIN_SKU_PICKING", getattr(state, "_raw_df_ppa_sku_upicking", pd.DataFrame())),
             ("PUTAWAY_DETAIL", getattr(state, "_raw_df_ppa_sku_putaway", pd.DataFrame())),
-            ("UNIQUE_BIN_SKU_PUTAWAY", getattr(state, "_raw_df_ppa_sku_uputaway", pd.DataFrame())),
         ]
         yield build_full_report_bytes(sheets_list)
         
@@ -4151,7 +4185,7 @@ def server(input: Inputs, output: Outputs, session: Session):
             ui.output_ui("pil_sync_scan_results_ui"),
             style="background: white; padding: 1.5rem; border-radius: 12px; border: 1px solid #E2E8F0; margin-top: 1.25rem; box-shadow: 0 2px 8px rgba(0,0,0,0.02);"
         )
-        
+
     @render.ui
     def pil_sync_scan_action_btn_ui():
         f = input.uploader_pil_sync_scan() if "uploader_pil_sync_scan" in input else None

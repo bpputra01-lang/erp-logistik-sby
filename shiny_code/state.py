@@ -3231,12 +3231,11 @@ class AppState:
 
         # Di attach_real_found_sku (dalam _recompute_pil_audit_views):
         def attach_real_found_sku(df_in: pd.DataFrame) -> pd.DataFrame:
-            cols = ["BIN", "SKU", "BRAND", "SUB KATEGORI", "ITEM NAME", "SOH (STOCK ON HAND)", "REAL DITEMUKAN", "SELISIH"]
+            cols = ["BIN", "SKU", "BRAND", "SUB KATEGORI", "ITEM NAME", "SOH (STOCK ON HAND)", "REAL DITEMUKAN"]
             if df_in.empty:
                 return pd.DataFrame(columns=cols)
             out = df_in[["BIN", "SKU", "BRAND", "SUB KATEGORI", "ITEM NAME", "SOH (STOCK ON HAND)"]].sort_values(by=["BIN", "SKU"]).reset_index(drop=True)
             out["REAL DITEMUKAN"] = ""
-            out["SELISIH"] = ""
             return out
 
         df_sku_upick = attach_real_found_sku(u_pick_sel)
@@ -3296,7 +3295,7 @@ class AppState:
 
         # Di agg_bin_table (dalam _recompute_pil_audit_views):
         def agg_bin_table(df_u_sku: pd.DataFrame) -> pd.DataFrame:
-            cols = ["BIN", "BRAND", "SUB KATEGORI", "SOH (TOTAL BIN)", "REAL DITEMUKAN", "SELISIH"]
+            cols = ["BIN", "BRAND", "SUB KATEGORI", "SOH (TOTAL BIN)", "REAL DITEMUKAN"]
             if df_u_sku.empty:
                 return pd.DataFrame(columns=cols)
             rows_b = []
@@ -3309,8 +3308,7 @@ class AppState:
                     "BRAND": brands_str,
                     "SUB KATEGORI": subs_str,
                     "SOH (TOTAL BIN)": soh_bin,
-                    "REAL DITEMUKAN": "",
-                    "SELISIH": ""
+                    "REAL DITEMUKAN": ""
                 })
             return pd.DataFrame(rows_b)
 
@@ -3454,13 +3452,15 @@ class AppState:
             # Urutkan prioritas sheet agar tidak double-count antara FINAL_MATCH dan UNIQUE_PICKING/PUTAWAY
             def sheet_priority(name: str):
                 u = name.upper()
-                if "FINAL" in u:
+                if "UNIQUE_PICKING_PUTAWAY" in u or "ALL_UNIQUE" in u:
                     return (0, u)
-                if "PICKING" in u and "DETAIL" not in u:
+                if "FINAL" in u:
                     return (1, u)
-                if "PUTAWAY" in u and "DETAIL" not in u:
+                if "PICKING" in u and "DETAIL" not in u:
                     return (2, u)
-                return (3, u)
+                if "PUTAWAY" in u and "DETAIL" not in u:
+                    return (3, u)
+                return (4, u)
 
             has_any_sku_col = False
             has_any_qty_col = False
