@@ -4125,6 +4125,34 @@ def server(input: Inputs, output: Outputs, session: Session):
     # PHYSICAL INVENTORY LIST: UPLOAD & SYNC TO DATA SCAN MODEL (CYCLE COUNT)
     # ==========================================================================
     @render.ui
+    def pil_sync_scan_card_ui():
+        mode = state.pil_mode()
+        lvl = state.pil_ppa_level()
+
+        show_card = False
+        if mode == "PUTAWAY & PICKING AUDIT" and lvl == "SKU LEVEL" and state.ppa_sku_processed():
+            show_card = True
+        elif mode == "NON AUDIT (MULTIPLE ADJ)" and state.cc_processed():
+            show_card = True
+
+        if not show_card:
+            return ui.div()
+
+        return ui.div(
+            ui.div(
+                ui.h4("🔄 Upload Hasil Hitung Fisik & Sync to Data Scan Model", style="font-size: 15px; font-weight: 800; color: #1A202C; margin: 0 0 4px 0;"),
+                ui.p(
+                    "Download list hasil di atas terlebih dahulu, isi kolom REAL DITEMUKAN di Excel, lalu upload kembali di sini untuk dikonversi menjadi format Data Scan Cycle Count (BIN | SKU | QTY SCAN).",
+                    style="color: #718096; font-size: 12.5px; margin: 0 0 1rem 0;"
+                ),
+            ),
+            custom_uploader_box("uploader_pil_sync_scan", "📥 Upload File Physical Inventory yang Sudah Diisi (.xlsx / .csv)"),
+            ui.output_ui("pil_sync_scan_action_btn_ui"),
+            ui.output_ui("pil_sync_scan_results_ui"),
+            style="background: white; padding: 1.5rem; border-radius: 12px; border: 1px solid #E2E8F0; margin-top: 1.25rem; box-shadow: 0 2px 8px rgba(0,0,0,0.02);"
+        )
+        
+    @render.ui
     def pil_sync_scan_action_btn_ui():
         f = input.uploader_pil_sync_scan() if "uploader_pil_sync_scan" in input else None
         if f and len(f) > 0:
