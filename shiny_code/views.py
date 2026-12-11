@@ -1358,7 +1358,7 @@ def balancing_stock_view(state: AppState):
     )
 
 # ==============================================================================
-# VIEW: PHYSICAL INVENTORY LIST (UNIFIED 2-IN-1 MODE)
+# VIEW: PHYSICAL INVENTORY LIST (UNIFIED 2-MODE: PUTAWAY & PICKING vs NON AUDIT)
 # ==============================================================================
 def physical_inventory_list_view(state: AppState):
     mode_selector = ui.div(
@@ -1367,7 +1367,7 @@ def physical_inventory_list_view(state: AppState):
             ui.tags.select(
                 ui.tags.option("-- Pilih Metode Penarikan Data Physical Inventory --", value="", selected=(state.pil_mode() == "")),
                 ui.tags.option("1. TARIK BY PUTAWAY & PICKING AUDIT", value="PUTAWAY & PICKING AUDIT", selected=(state.pil_mode() == "PUTAWAY & PICKING AUDIT")),
-                ui.tags.option("2. TARIK BY NON PUTAWAY &PICKING AUDIT ", value="NON AUDIT (MULTIPLE ADJ)", selected=(state.pil_mode() == "NON AUDIT (MULTIPLE ADJ)")),
+                ui.tags.option("2. TARIK BY NON PUTAWAY & PICKING AUDIT", value="NON AUDIT (MULTIPLE ADJ)", selected=(state.pil_mode() == "NON AUDIT (MULTIPLE ADJ)")),
                 id="select_pil_mode_input",
                 onchange="Shiny.setInputValue('change_pil_mode', this.value, {priority: 'event'})",
                 style="width: 100%; padding: 10px 14px; background-color: #FFFFFF; color: #1A202C; font-weight: 800; font-size: 14px; border: 2px solid #CBD5E0; border-radius: 8px; outline: none; cursor: pointer;"
