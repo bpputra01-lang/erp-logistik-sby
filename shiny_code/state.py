@@ -3080,12 +3080,17 @@ class AppState:
                     "TIPE AUDIT": "PICKING",
                     "BIN": bn,
                     "BIN AWAL": "-",
+                    "TOTAL PERJALANAN": "-",
+                    "ALUR MUTASI": "-",
                     "QTY": q,
                     "SUMBER": str(r["SOURCE"])
                 })
 
         if not df_put_nt.empty:
-            grp_pt = df_put_nt.groupby(["BIN", "BIN AWAL", "SOURCE"], as_index=False)["QTY"].sum()
+            df_put_nt["BIN AWAL"] = df_put_nt["BIN AWAL"].fillna("-").astype(str)
+            df_put_nt["ALUR MUTASI"] = df_put_nt["ALUR MUTASI"].fillna("-").astype(str)
+            df_put_nt["TOTAL PERJALANAN"] = pd.to_numeric(df_put_nt["TOTAL PERJALANAN"], errors="coerce").fillna(1).astype(int)
+            grp_pt = df_put_nt.groupby(["BIN", "BIN AWAL", "TOTAL PERJALANAN", "ALUR MUTASI", "SOURCE"], as_index=False)["QTY"].sum()
             for _, r in grp_pt.iterrows():
                 bn = str(r["BIN"])
                 q = int(r["QTY"])
@@ -3094,13 +3099,14 @@ class AppState:
                     "TIPE AUDIT": "PUTAWAY",
                     "BIN": bn,
                     "BIN AWAL": str(r["BIN AWAL"]),
+                    "TOTAL PERJALANAN": str(int(r["TOTAL PERJALANAN"])),
+                    "ALUR MUTASI": str(r["ALUR MUTASI"]),
                     "QTY": q,
                     "SUMBER": str(r["SOURCE"])
                 })
 
-        nt_detail_cols = ["TIPE AUDIT", "BIN", "BIN AWAL", "QTY", "SUMBER"]
+        nt_detail_cols = ["TIPE AUDIT", "BIN", "BIN AWAL", "TOTAL PERJALANAN", "ALUR MUTASI", "QTY", "SUMBER"]
         df_nt_detail = pd.DataFrame(nt_detail_rows).sort_values(by=["BIN", "TIPE AUDIT"]).reset_index(drop=True) if nt_detail_rows else pd.DataFrame(columns=nt_detail_cols)
-
         # TAB 2: PICK & PUTAWAY LIST (BY BIN NON TOKO)
         set_pk_nt = set(pick_bin_qty.keys())
         set_pt_nt = set(put_bin_qty.keys())
