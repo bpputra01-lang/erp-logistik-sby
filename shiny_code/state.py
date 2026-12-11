@@ -3545,6 +3545,9 @@ class AppState:
 # ==========================================================================
     # CYCLE COUNT ANALYZER - STEP 1 (SANITIZED & ANTI-CORRUPT)
     # ==========================================================================
+    # ==========================================================================
+    # CYCLE COUNT ANALYZER - STEP 1 (SANITIZED & ANTI-CORRUPT)
+    # ==========================================================================
     def run_cca_step1(self, f_scan, f_stock, sub_sel, brand_sel, bin_sys_sel):
         try:
             import re
@@ -3579,6 +3582,25 @@ class AppState:
             def clean_text_series(series):
                 return series.fillna('').astype(str).str.strip().str.upper().str.replace(r'\.0$', '', regex=True)
 
+            # [BARU] Helper untuk menyamakan SPE1010120 <-> 1010120 & nol di depan
+            def get_sku_match_key(s):
+                s_work = str(s).strip().upper()
+                if s_work.endswith('.0') and s_work[:-2].replace('.', '', 1).isdigit():
+                    s_work = s_work[:-2]
+                if s_work in ('', 'NAN', 'NONE'):
+                    return ''
+                if s_work.startswith("SPE"):
+                    s_work = s_work[3:].strip()
+                if re.match(r'^\d+(\.\d+)?$', s_work):
+                    if '.' in s_work:
+                        depan, belakang = s_work.split('.', 1)
+                        depan_clean = depan.lstrip('0')
+                        return f"{depan_clean if depan_clean != '' else '0'}.{belakang}"
+                    else:
+                        s_clean = s_work.lstrip('0')
+                        return s_clean if s_clean != "" else "0"
+                return s_work
+
             # 🌟 EKSTRAK MAPPING ITEM NAME DARI KOLOM E (INDEX 4) DARI FILE ASLI SEBELUM DROP!
             map_dict = {}
             col_sku_raw = df_t_raw.columns[2] if df_t_raw.shape[1] > 2 else df_t_raw.columns[0]
@@ -3598,18 +3620,7 @@ class AppState:
                 map_df = pd.DataFrame({'SKU': s_vals, 'NAME': n_vals}).drop_duplicates('SKU')
                 map_dict = dict(zip(map_df['SKU'], map_df['NAME']))
 
-            # 1. Bersihkan Data Scan
-            b_scan = clean_text_series(df_s_raw.iloc[:, 0])
-            s_scan = clean_text_series(df_s_raw.iloc[:, 1])
-            q_scan = pd.to_numeric(df_s_raw.iloc[:, 2], errors='coerce').fillna(0)
-
-            ds = pd.DataFrame({'BIN': b_scan, 'SKU': s_scan, 'QTY_SCAN': q_scan})
-            ds = ds[(ds['SKU'] != '') & (ds['SKU'] != 'NAN') & (ds['BIN'] != '')]
-            ds_grouped = ds.groupby(['BIN', 'SKU'], as_index=False)['QTY_SCAN'].sum()
-
-            self._cca_scanned_bins = sorted(list(ds['BIN'].dropna().unique()))
-
-            # 2. Bersihkan Kolom Overlap (JANGAN HAPUS 'ITEM NAME' LAGI!)
+            # 1. [DIPINDAH KE ATAS] Bersihkan Kolom Overlap & Stock System DULU sebagai acuan SKU
             dt = df_t_raw.copy()
             overlap_cols = [c for c in dt.columns if str(c).strip().upper() in ['QTY SO', 'QTY_SO', 'DIFF', 'NOTE']]
             if overlap_cols:
@@ -3642,6 +3653,34 @@ class AppState:
             dt['BIN_CLEAN'] = clean_text_series(dt[col_b])
             dt['SKU_CLEAN'] = clean_text_series(dt[col_s])
             dt['QTY_SYS_NUM'] = pd.to_numeric(dt[col_q_sys], errors='coerce').fillna(0)
+
+            # [BARU] Kamus penyelarasan SKU Data Scan -> Stock System
+            system_skus_set = set(dt['SKU_CLEAN'].unique())
+            base_to_system_sku = {}
+            for s_sys in system_skus_set:
+                if s_sys and s_sys != 'NAN':
+                    k = get_sku_match_key(s_sys)
+                    if k and k not in base_to_system_sku:
+                        base_to_system_sku[k] = s_sys
+
+            def align_scan_sku_to_stock(scan_sku):
+                if scan_sku in system_skus_set:
+                    return scan_sku
+                base_k = get_sku_match_key(scan_sku)
+                if base_k in base_to_system_sku:
+                    return base_to_system_sku[base_k]
+                return scan_sku
+
+            # 2. Bersihkan Data Scan & selaraskan SKU-nya ke Stock System
+            b_scan = clean_text_series(df_s_raw.iloc[:, 0])
+            s_scan = clean_text_series(df_s_raw.iloc[:, 1]).apply(align_scan_sku_to_stock)
+            q_scan = pd.to_numeric(df_s_raw.iloc[:, 2], errors='coerce').fillna(0)
+
+            ds = pd.DataFrame({'BIN': b_scan, 'SKU': s_scan, 'QTY_SCAN': q_scan})
+            ds = ds[(ds['SKU'] != '') & (ds['SKU'] != 'NAN') & (ds['BIN'] != '')]
+            ds_grouped = ds.groupby(['BIN', 'SKU'], as_index=False)['QTY_SCAN'].sum()
+
+            self._cca_scanned_bins = sorted(list(ds['BIN'].dropna().unique()))
 
             dt_agg = dt.groupby(['BIN_CLEAN', 'SKU_CLEAN'], as_index=False)['QTY_SYS_NUM'].sum()
             dt_agg.columns = ['BIN', 'SKU', 'QTY_SYSTEM']
@@ -3712,9 +3751,7 @@ class AppState:
             self.df_cca_sys_rows.set(system_plus.head(300).fillna("").astype(str).values.tolist())
 
             self.cca_step1_done.set(True)
-            # Tambahkan baris ini:
             self.update_cca_master_file("Step 1 (Scan & Stock)")
-            self.cca_step1_done.set(True)
             return True, "Compare Step 1 Berhasil!"
         except Exception as e:
             import traceback
@@ -4095,41 +4132,58 @@ class AppState:
                 self.cca_step5_done.set(True)
                 return True, "File System + Recon kosong / tidak ada selisih."
 
-            def clean_val(x):
-                if pd.isna(x): return ""
+            def clean_display(x):
+                if pd.isna(x) or x is None:
+                    return ""
                 s = str(x).strip().upper()
-                if s.startswith("SPE"): s = s[3:].strip()
-                if s.endswith('.0'): s = s[:-2]
+                if s.endswith('.0') and s[:-2].replace('.', '', 1).isdigit():
+                    s = s[:-2]
+                return "" if s in ("NAN", "NONE") else s
+
+            def clean_key(x):
+                s = clean_display(x)
+                if s.startswith("SPE"):
+                    s = s[3:].strip()
                 return s
 
             audit_results, karantina_results = [], []
 
             # 1. Mode Dual File (Ada File Cek Adjustment Kedua)
             if not df_recon_adj.empty:
-                sys_map = {}
+                sys_exact_map, sys_key_map = {}, {}
                 for _, row in df_recon_adj.iterrows():
                     try:
-                        k_sys = f"{clean_val(row.iloc[1])}|{clean_val(row.iloc[2])}"
+                        b_s = clean_display(row.iloc[1])
+                        s_s = clean_display(row.iloc[2])
                         val_sys = pd.to_numeric(row.iloc[9], errors='coerce')
-                        sys_map[k_sys] = val_sys if not pd.isna(val_sys) else 0
-                    except: continue
+                        val_sys = val_sys if not pd.isna(val_sys) else 0
+                        sys_exact_map[f"{b_s}|{s_s}"] = val_sys
+                        sys_key_map[f"{clean_key(b_s)}|{clean_key(s_s)}"] = val_sys
+                    except Exception:
+                        continue
 
-                recon_map = {}
+                recon_exact_map, recon_key_map = {}, {}
                 for _, row in df_outstanding.iterrows():
                     try:
-                        k_rec = f"{clean_val(row.iloc[1])}|{clean_val(row.iloc[2])}"
+                        b_r = clean_display(row.iloc[1])
+                        s_r = clean_display(row.iloc[2])
                         val_rec = pd.to_numeric(row.iloc[13], errors='coerce') if df_outstanding.shape[1] > 13 else pd.to_numeric(row.iloc[-1], errors='coerce')
-                        recon_map[k_rec] = val_rec if not pd.isna(val_rec) else 0
-                    except: continue
+                        val_rec = val_rec if not pd.isna(val_rec) else 0
+                        recon_exact_map[f"{b_r}|{s_r}"] = val_rec
+                        recon_key_map[f"{clean_key(b_r)}|{clean_key(s_r)}"] = val_rec
+                    except Exception:
+                        continue
 
                 for _, row in df_outstanding.iterrows():
-                    bin_val = clean_val(row.iloc[1])
-                    sku_val = clean_val(row.iloc[2])
-                    key = f"{bin_val}|{sku_val}"
-                    q_sys = sys_map.get(key, 0)
-                    q_rec = recon_map.get(key, 0)
+                    bin_val = clean_display(row.iloc[1])
+                    sku_val = clean_display(row.iloc[2])  # <-- SPE tetap utuh
+                    exact_k = f"{bin_val}|{sku_val}"
+                    norm_k = f"{clean_key(bin_val)}|{clean_key(sku_val)}"
+
+                    q_sys = sys_exact_map.get(exact_k, sys_key_map.get(norm_k, 0))
+                    q_rec = recon_exact_map.get(exact_k, recon_key_map.get(norm_k, 0))
                     diff = q_sys - q_rec
-                    item_name = self._cca_map_dict.get(sku_val, "-")
+                    item_name = self._cca_map_dict.get(sku_val, self._cca_map_dict.get(clean_key(sku_val), "-"))
 
                     if diff != 0:
                         audit_results.append({
@@ -4137,7 +4191,6 @@ class AppState:
                             'QTY_SYSTEM_J': int(q_sys), 'QTY_RECON_N': int(q_rec), 'SELISIH': int(diff)
                         })
                         if diff > 0:
-                            # HILANGKAN 'ITEM NAME' DI SINI (MURNI 5 KOLOM)
                             karantina_results.append({
                                 "BIN AWAL": bin_val, "BIN TUJUAN": "KARANTINA", "SKU": sku_val,
                                 "QUANTITY": int(diff), "NOTES": "NOT FOUND"
@@ -4147,14 +4200,15 @@ class AppState:
                 df_outstanding.columns = df_outstanding.columns.astype(str).str.strip().str.upper()
                 for _, row in df_outstanding.iterrows():
                     try:
-                        bin_val = clean_val(row.get('BIN'))
-                        sku_val = clean_val(row.get('SKU'))
-                        if not bin_val and not sku_val: continue
+                        bin_val = clean_display(row.get('BIN'))
+                        sku_val = clean_display(row.get('SKU'))  # <-- SPE tetap utuh
+                        if not bin_val and not sku_val:
+                            continue
 
                         q_sys_num = pd.to_numeric(row.get('QTY SYSTEM', '0'), errors='coerce') or 0
                         q_rec_num = pd.to_numeric(row.get('HASIL REKONSILIASI', '0'), errors='coerce') or 0
                         diff = q_sys_num - q_rec_num
-                        item_name = self._cca_map_dict.get(sku_val, "-")
+                        item_name = self._cca_map_dict.get(sku_val, self._cca_map_dict.get(clean_key(sku_val), "-"))
 
                         if diff != 0:
                             audit_results.append({
@@ -4162,12 +4216,12 @@ class AppState:
                                 'QTY_SYSTEM_J': int(q_sys_num), 'QTY_RECON_N': int(q_rec_num), 'SELISIH': int(diff)
                             })
                             if diff > 0:
-                                # HILANGKAN 'ITEM NAME' DI SINI (MURNI 5 KOLOM)
                                 karantina_results.append({
                                     "BIN AWAL": bin_val, "BIN TUJUAN": "KARANTINA", "SKU": sku_val,
                                     "QUANTITY": int(abs(diff)), "NOTES": "NOT FOUND"
                                 })
-                    except: continue
+                    except Exception:
+                        continue
 
             df_karantina = pd.DataFrame(karantina_results) if karantina_results else pd.DataFrame(columns=['BIN AWAL', 'BIN TUJUAN', 'SKU', 'QUANTITY', 'NOTES'])
             df_check = pd.DataFrame(audit_results) if audit_results else pd.DataFrame(columns=['BIN', 'SKU', 'ITEM NAME', 'QTY_SYSTEM_J', 'QTY_RECON_N', 'SELISIH'])
@@ -5165,15 +5219,18 @@ class AppState:
                 return s
 
             def get_base_numeric_key(s):
-                if re.match(r'^\d+(\.\d+)?$', s):
-                    if '.' in s:
-                        depan, belakang = s.split('.', 1)
+                s_work = str(s).strip().upper()
+                if s_work.startswith("SPE"):
+                    s_work = s_work[3:].strip()
+                if re.match(r'^\d+(\.\d+)?$', s_work):
+                    if '.' in s_work:
+                        depan, belakang = s_work.split('.', 1)
                         depan_clean = depan.lstrip('0')
                         return f"{depan_clean if depan_clean != '' else '0'}.{belakang}"
                     else:
-                        s_clean = s.lstrip('0')
+                        s_clean = s_work.lstrip('0')
                         return s_clean if s_clean != "" else "0"
-                return s
+                return s_work
 
             # 🌟 1. EKSTRAK MAPPING ITEM NAME DARI KOLOM E (INDEX 4) LANGSUNG DARI FILE ASLI!
             map_dict = {}
@@ -5516,6 +5573,8 @@ class AppState:
     # --- SO STEP 4: FINAL ADJUSTMENT (TOLERAN JIKA REAL + RECON KOSONG) ---
     def run_so_step4(self, f_r4, f_s4, f_m5):
         try:
+            import re
+
             def fast_read(file_info):
                 if not file_info: return pd.DataFrame()
                 path = file_info[0]["datapath"]
@@ -5542,13 +5601,33 @@ class AppState:
             def clean_series(series):
                 return series.fillna('').astype(str).str.strip().str.upper().str.replace(r'\.0$', '', regex=True)
 
+            # [BARU] Helper penyelarasan SKU untuk key pivot/lookup (SPE1010120 <-> 1010120 & nol di depan)
+            def get_sku_match_key(val):
+                if pd.isna(val) or val is None:
+                    return ""
+                s = str(val).strip().upper()
+                if s.endswith('.0') and s[:-2].replace('.', '', 1).isdigit():
+                    s = s[:-2]
+                if s in ("", "NAN", "NONE"):
+                    return ""
+                if s.startswith("SPE"):
+                    s = s[3:].strip()
+                if re.match(r'^\d+(\.\d+)?$', s):
+                    if '.' in s:
+                        depan, belakang = s.split('.', 1)
+                        depan_clean = depan.lstrip('0')
+                        return f"{depan_clean if depan_clean != '' else '0'}.{belakang}"
+                    s_clean = s.lstrip('0')
+                    return s_clean if s_clean != "" else "0"
+                return s
+
             b_s = clean_series(df_s.iloc[:, 1])
-            s_s = clean_series(df_s.iloc[:, 2])
+            s_s = df_s.iloc[:, 2].apply(get_sku_match_key)
             df_s['JOIN_KEY'] = b_s + "|" + s_s
 
             if df_r.shape[1] >= 2 and len(df_r) > 0:
                 b_r = clean_series(df_r.iloc[:, 0])
-                s_r = clean_series(df_r.iloc[:, 1])
+                s_r = df_r.iloc[:, 1].apply(get_sku_match_key)
                 df_r['JOIN_KEY'] = b_r + "|" + s_r
                 q_r_val = pd.to_numeric(df_r.iloc[:, 6], errors='coerce').fillna(0.0) if df_r.shape[1] > 6 else pd.Series(0.0, index=df_r.index)
                 mask_r_valid = (b_r != "") & (s_r != "")
@@ -5606,50 +5685,66 @@ class AppState:
             pivot_dfs, setup_records = [], []
             if mask_plus.any():
                 df_plus = df_final_stock[mask_plus]
-                sku_clean_p = clean_series(df_plus[col_sku_stock])
+                sku_disp_p = clean_series(df_plus[col_sku_stock])
+                sku_key_p = df_plus[col_sku_stock].apply(get_sku_match_key)
                 diff_clean_p = pd.to_numeric(df_plus["DIFF"], errors='coerce').fillna(0.0)
                 bin_dest_p = df_plus[col_bin_stock].fillna('').astype(str).str.strip().str.upper()
 
-                pivot_dfs.append(pd.DataFrame({'SKU_KEY_TEMP': sku_clean_p.tolist(), 'QTY_TOTAL': diff_clean_p.tolist()}))
-                for b_tgt, s_val, q_val in zip(bin_dest_p, sku_clean_p, diff_clean_p.round().astype(int)):
+                pivot_dfs.append(pd.DataFrame({'SKU_KEY_TEMP': sku_key_p.tolist(), 'QTY_TOTAL': diff_clean_p.tolist()}))
+                for b_tgt, s_val, q_val in zip(bin_dest_p, sku_disp_p, diff_clean_p.round().astype(int)):
                     if b_tgt not in ['STAGING INBOUND', ''] and q_val > 0 and s_val != "":
                         setup_records.append({'BIN AWAL': 'STAGING INBOUND', 'BIN TUJUAN': b_tgt, 'SKU': s_val, 'QUANTITY': q_val, 'NOTES': 'SET UP REAL +'})
 
+            # [BARU] Pivot & Sum file Staging Inbound (df_m5) per SKU (bukan drop_duplicates)
+            orig_inb_cols = [c for c in df_m5.columns]
             inbound_master = df_m5.copy()
             col_sku_inb = next((c for c in inbound_master.columns if 'SKU' in str(c).upper()), inbound_master.columns[2])
-            inbound_master['SKU_JOIN'] = clean_series(inbound_master[col_sku_inb])
-            m_clean = inbound_master.drop_duplicates(subset=['SKU_JOIN'])
+            inbound_master[col_sku_inb] = clean_series(inbound_master[col_sku_inb])
+            inbound_master['SKU_JOIN'] = inbound_master[col_sku_inb].apply(get_sku_match_key)
+            inbound_master = inbound_master[inbound_master['SKU_JOIN'] != ''].copy()
+
+            qty_inb_cols = [
+                c for c in orig_inb_cols
+                if any(k in str(c).strip().upper() for k in ['QTY SYSTEM', 'QTY SYS', 'SYSTEM QTY', 'QTY_SYSTEM', 'QTY SO', 'QTY_SO'])
+            ]
+            for qc in qty_inb_cols:
+                inbound_master[qc] = pd.to_numeric(inbound_master[qc], errors='coerce').fillna(0)
+
+            agg_rules = {c: ('sum' if c in qty_inb_cols else 'first') for c in orig_inb_cols}
+            m_clean = inbound_master.groupby('SKU_JOIN', as_index=False, sort=False).agg(agg_rules)
             inbound_skus_set = set(m_clean['SKU_JOIN'].unique())
 
             single_list = []
             if not df_missing.empty and len(df_missing) > 0:
                 col_b_m = df_missing.columns[0]
                 col_s_m = df_missing.columns[1]
-                s_rec_series = clean_series(df_missing[col_s_m])
+                s_rec_disp = clean_series(df_missing[col_s_m])
+                s_rec_key = df_missing[col_s_m].apply(get_sku_match_key)
                 q_r_series = pd.to_numeric(df_missing['FINAL_RECON_QTY'], errors='coerce').fillna(0.0)
                 q_s_series = pd.to_numeric(df_missing['QTY_SYSTEM'], errors='coerce').fillna(0.0)
                 q_calc_series = pd.Series(np.where(q_s_series < 0, np.abs(q_s_series) + q_r_series, q_r_series - q_s_series), index=df_missing.index)
-                mask_calc_valid = (q_calc_series > 0) & (s_rec_series != "")
+                mask_calc_valid = (q_calc_series > 0) & (s_rec_key != "")
 
                 if mask_calc_valid.any():
                     df_miss_sub = df_missing[mask_calc_valid].copy()
-                    s_valid_series = s_rec_series[mask_calc_valid]
+                    s_valid_disp = s_rec_disp[mask_calc_valid]
+                    s_valid_key = s_rec_key[mask_calc_valid]
                     q_valid_series = q_calc_series[mask_calc_valid]
                     b_targets_m = df_miss_sub[col_b_m].fillna('').astype(str).str.strip().str.upper()
-                    is_in_inbound = s_valid_series.isin(inbound_skus_set)
+                    is_in_inbound = s_valid_key.isin(inbound_skus_set)
 
                     if is_in_inbound.any():
-                        pivot_dfs.append(pd.DataFrame({'SKU_KEY_TEMP': s_valid_series[is_in_inbound].tolist(), 'QTY_TOTAL': q_valid_series[is_in_inbound].tolist()}))
+                        pivot_dfs.append(pd.DataFrame({'SKU_KEY_TEMP': s_valid_key[is_in_inbound].tolist(), 'QTY_TOTAL': q_valid_series[is_in_inbound].tolist()}))
                     not_in_inbound = ~is_in_inbound
                     if not_in_inbound.any():
                         df_single_add = df_miss_sub[not_in_inbound]
                         b_vals = df_single_add[col_b_m].fillna('').astype(str).tolist()
-                        s_vals = df_single_add[col_s_m].fillna('').astype(str).tolist()
+                        s_vals = s_valid_disp[not_in_inbound].tolist()
                         q_vals = q_valid_series[not_in_inbound].round().astype(int).tolist()
                         for b_val, s_val, q_val in zip(b_vals, s_vals, q_vals):
                             single_list.append({'BIN': b_val, 'SKU': s_val, 'QTY ADJ': q_val})
 
-                    for b_tgt, s_val, q_val in zip(b_targets_m, s_valid_series, q_valid_series.round().astype(int)):
+                    for b_tgt, s_val, q_val in zip(b_targets_m, s_valid_disp, q_valid_series.round().astype(int)):
                         if b_tgt != 'STAGING INBOUND' and q_val > 0 and s_val != "":
                             setup_records.append({'BIN AWAL': 'STAGING INBOUND', 'BIN TUJUAN': b_tgt, 'SKU': s_val, 'QUANTITY': q_val, 'NOTES': 'SET UP REAL +'})
 
@@ -5665,10 +5760,17 @@ class AppState:
                 df_p_val = df_p_g[mask_has_m]
                 if not df_p_val.empty:
                     df_mult_res = df_p_val.merge(m_clean, left_on='SKU_KEY_TEMP', right_on='SKU_JOIN', how='inner')
-                    col_t_so = next((c for c in df_mult_res.columns if 'QTY SO' in str(c).upper() or 'SO' in str(c).upper()), None)
+                    col_t_so = next(
+                        (c for c in df_mult_res.columns if str(c).strip().upper() in ['QTY SO', 'QTY_SO']),
+                        next((c for c in df_mult_res.columns if 'QTY SO' in str(c).upper()), None)
+                    )
                     if col_t_so: df_mult_res[col_t_so] = df_mult_res['QTY_TOTAL']
                     else: df_mult_res['QTY SO'] = df_mult_res['QTY_TOTAL']
                     df_mult_res.drop(columns=['SKU_KEY_TEMP', 'QTY_TOTAL', 'SKU_JOIN'], errors='ignore', inplace=True)
+                    ordered_cols = [c for c in orig_inb_cols if c in df_mult_res.columns]
+                    if 'QTY SO' in df_mult_res.columns and 'QTY SO' not in ordered_cols:
+                        ordered_cols.append('QTY SO')
+                    df_mult_res = df_mult_res[ordered_cols].copy()
 
             df_sing_res = pd.DataFrame(single_list) if single_list else pd.DataFrame(columns=['BIN', 'SKU', 'QTY ADJ'])
             df_setup4 = pd.DataFrame(setup_records).groupby(['BIN AWAL', 'BIN TUJUAN', 'SKU', 'NOTES'], as_index=False)['QUANTITY'].sum() if setup_records else pd.DataFrame(columns=['BIN AWAL', 'BIN TUJUAN', 'SKU', 'QUANTITY', 'NOTES'])
