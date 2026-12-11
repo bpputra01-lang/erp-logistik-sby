@@ -3988,13 +3988,13 @@ def server(input: Inputs, output: Outputs, session: Session):
             ),
             ui.div(
                 ui.download_button(
-                    "btn_dl_ppa_tk_list",
-                    ui.tags.span(ui.tags.i(class_="fa-solid fa-download", style="margin-right: 6px; font-size: 13px;"), "DOWNLOAD LIST TOKO (.xlsx)"),
+                    "btn_dl_ppa_nontoko",
+                    ui.tags.span(ui.tags.i(class_="fa-solid fa-download", style="margin-right: 6px; font-size: 13px;"), "DOWNLOAD NON TOKO (3 SHEETS) (.xlsx)"),
                     style="background-color: #3182CE; color: white; font-weight: bold; border-radius: 6px; border: none; padding: 8px 14px; cursor: pointer; font-size: 12px;"
                 ),
                 ui.download_button(
-                    "btn_dl_ppa_tk_final",
-                    ui.tags.span(ui.tags.i(class_="fa-solid fa-download", style="margin-right: 6px; font-size: 13px;"), "DOWNLOAD FINAL MATCH TOKO (.xlsx)"),
+                    "btn_dl_ppa_toko",
+                    ui.tags.span(ui.tags.i(class_="fa-solid fa-download", style="margin-right: 6px; font-size: 13px;"), "DOWNLOAD TOKO (3 SHEETS) (.xlsx)"),
                     style="background-color: #E50914; color: white; font-weight: bold; border-radius: 6px; border: none; padding: 8px 14px; cursor: pointer; font-size: 12px;"
                 ),
                 ui.download_button(
@@ -4034,16 +4034,26 @@ def server(input: Inputs, output: Outputs, session: Session):
         )
 
     @render.download(
-        filename=lambda: f"LIST_BY_SKU_TOKO_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx"
+        filename=lambda: f"PHYSICAL_INVENTORY_NON_TOKO_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx"
     )
-    def btn_dl_ppa_tk_list():
-        yield build_full_report_bytes([("5_LIST_BY_SKU_TOKO", getattr(state, "_raw_df_ppa_tk_list", pd.DataFrame()))])
+    def btn_dl_ppa_nontoko():
+        sheets_list = [
+            ("1_DETAIL_BY_BIN_NON_TOKO", getattr(state, "_raw_df_ppa_nt_detail", pd.DataFrame())),
+            ("2_LIST_BY_BIN_NON_TOKO", getattr(state, "_raw_df_ppa_nt_list", pd.DataFrame())),
+            ("3_FINAL_MATCH_NON_TOKO", getattr(state, "_raw_df_ppa_nt_final", pd.DataFrame())),
+        ]
+        yield build_full_report_bytes(sheets_list)
 
     @render.download(
-        filename=lambda: f"FINAL_MATCH_TOKO_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx"
+        filename=lambda: f"PHYSICAL_INVENTORY_TOKO_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx"
     )
-    def btn_dl_ppa_tk_final():
-        yield build_full_report_bytes([("6_FINAL_MATCH_TOKO", getattr(state, "_raw_df_ppa_tk_final", pd.DataFrame()))])
+    def btn_dl_ppa_toko():
+        sheets_list = [
+            ("4_DETAIL_BY_SKU_TOKO", getattr(state, "_raw_df_ppa_tk_detail", pd.DataFrame())),
+            ("5_LIST_BY_SKU_TOKO", getattr(state, "_raw_df_ppa_tk_list", pd.DataFrame())),
+            ("6_FINAL_MATCH_TOKO", getattr(state, "_raw_df_ppa_tk_final", pd.DataFrame())),
+        ]
+        yield build_full_report_bytes(sheets_list)
 
     @render.download(
         filename=lambda: f"REPORT_PHYSICAL_INVENTORY_AUDIT_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx"
@@ -4074,7 +4084,7 @@ def server(input: Inputs, output: Outputs, session: Session):
 
         if not show_card:
             return ui.div()
-            
+
         return ui.div(
             ui.div(
                 ui.h4("🔄 Upload Hasil Hitung Fisik & Sync to Data Scan Model", style="font-size: 15px; font-weight: 800; color: #1A202C; margin: 0 0 4px 0;"),
