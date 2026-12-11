@@ -252,6 +252,19 @@ CUSTOM_HEAD = ui.head_content(
             });
         }
 
+        // --- 7. KEEPALIVE RINGAN (Mencegah Browser Memutus WebSocket Saat Tab Ditinggal) ---
+        setInterval(function() {
+            if (!document.hidden && window.Shiny && window.Shiny.setInputValue) {
+                Shiny.setInputValue('_app_keepalive', Date.now());
+            }
+        }, 20000);
+    """),
+
+    # --- 3. FONT AWESOME ICONS ---
+    ui.tags.link(rel="stylesheet", href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css"),
+
+    # --- 4. CSS STYLING LENGKAP ASLI (DILENGKAPI ANTI-REDUP RECONNECT) ---
+    ui.tags.style("""
         /* BATAS KOTAK & HIGHLIGHT TAB PHYSICAL INVENTORY */
         .ppa-tabset-styled .card-header {
             background-color: #F1F5F9 !important;
@@ -288,19 +301,6 @@ CUSTOM_HEAD = ui.head_content(
             box-shadow: 0 3px 10px rgba(229, 9, 20, 0.28) !important;
         }
 
-        // --- 7. KEEPALIVE RINGAN (Mencegah Browser Memutus WebSocket Saat Tab Ditinggal) ---
-        setInterval(function() {
-            if (!document.hidden && window.Shiny && window.Shiny.setInputValue) {
-                Shiny.setInputValue('_app_keepalive', Date.now());
-            }
-        }, 20000);
-    """),
-
-    # --- 3. FONT AWESOME ICONS ---
-    ui.tags.link(rel="stylesheet", href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css"),
-
-    # --- 4. CSS STYLING LENGKAP ASLI (DILENGKAPI ANTI-REDUP RECONNECT) ---
-    ui.tags.style("""
         * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
         body, html { height: 100%; width: 100%; overflow-x: hidden; background-color: #111318; margin: 0; padding: 0; }
         

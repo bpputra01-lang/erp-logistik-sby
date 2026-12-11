@@ -1405,7 +1405,6 @@ def server(input: Inputs, output: Outputs, session: Session):
             state.error_modal_message.set(msg)
             state.show_error_modal.set(True)
 
-    # Handler Download Excel
     @render.download(filename="List_Bin_Cycle_Count.xlsx")
     def btn_dl_cycle_count():
         buf = io.BytesIO()
@@ -1413,114 +1412,6 @@ def server(input: Inputs, output: Outputs, session: Session):
             state._raw_df_cc_filtered.to_excel(writer, sheet_name='CYCLE_COUNT', index=False)
         buf.seek(0)
         yield buf.getvalue()
-
-# --- PUTAWAY & PICKING AUDIT BUTTON & HASIL ---
-    @render.ui
-    def ppa_action_btn_ui():
-        f1 = input.uploader_ppa_sales() if "uploader_ppa_sales" in input else None
-        f2 = input.uploader_ppa_rto() if "uploader_ppa_rto" in input else None
-        f3 = input.uploader_ppa_mutasi() if "uploader_ppa_mutasi" in input else None
-
-        if (f1 and len(f1) > 0) or (f2 and len(f2) > 0) or (f3 and len(f3) > 0):
-            return ui.div(
-                ui.tags.button(
-                    ui.tags.span(ui.tags.i(class_="fa-solid fa-play", style="margin-right: 6px; font-size: 14px;"), "RUN AUDIT PROCESS"),
-                    onclick="window.showGlobalSpinner(); Shiny.setInputValue('btn_process_ppa_audit', Math.random(), {priority: 'event'});",
-                    class_="btn-red-gradient"
-                ),
-                style="display: flex; justify-content: flex-end; width: 100%; margin-top: 0.5rem;"
-            )
-        return ui.div(
-            ui.tags.button(
-                ui.tags.i(class_="fa-solid fa-lock", style="margin-right: 6px; font-size: 14px;"),
-                "UPLOAD SETIDAKNYA 1 FILE UNTUK MEMULAI", disabled=True, class_="btn-locked"
-            ),
-            style="display: flex; justify-content: flex-end; width: 100%; margin-top: 0.5rem;"
-        )
-
-    @render.ui
-    def ppa_results_container():
-        if not state.ppa_processed():
-            return ui.div()
-
-        from views import render_pil_editable_table
-
-        if state.ppa_final_matching_bin() > 0:
-            final_content = render_clean_table(
-                state.df_ppa_final_headers(), state.df_ppa_final_rows(),
-                "tbl_ppa_bin_final"
-            )
-        else:
-            final_content = ui.div(
-                "⚠️ Tidak ada BIN yang sama/cocok antara hasil Picking Audit dan Putaway Audit.",
-                style="background: #FFF5F5; color: #E53E3E; font-weight: bold; padding: 1.25rem; border-radius: 8px; text-align: center;"
-            )
-
-        bn_pk, bn_pt, bn_mt = state.pil_bin_norm_pick(), state.pil_bin_norm_put(), state.pil_bin_norm_match()
-        bp_pk, bp_pt, bp_mt = state.ppa_unique_picking_bin(), state.ppa_unique_putaway_bin(), state.ppa_final_matching_bin()
-        bd_pk, bd_pt, bd_mt = state.pil_bin_drop_pick(), state.pil_bin_drop_put(), state.pil_bin_drop_match()
-
-        def _cmp_card(title, main_val, sub_val, color, icon_cls):
-            return ui.div(
-                ui.div(
-                    ui.span(title, style="color: #A0AEC0; font-size: 11px; font-weight: 800; letter-spacing: 0.4px;"),
-                    ui.tags.i(class_=icon_cls, style=f"color: {color}; font-size: 15px;"),
-                    style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;"
-                ),
-                ui.div(main_val, style=f"color: {color}; font-size: 22px; font-weight: 900; line-height: 1.1; margin-bottom: 4px;"),
-                ui.div(sub_val, style="color: #CBD5E0; font-size: 11.5px; font-weight: 600;"),
-                style=f"background: #1A1A1A; padding: 1rem 1.2rem; border-radius: 8px; border-left: 4px solid {color}; width: 100%;"
-            )
-
-        comparison_cards = ui.div(
-            _cmp_card("📊 TOTAL NORMAL (TANPA PROPORSI)", f"{bn_pk + bn_pt:,} BIN", f"Pick: {bn_pk:,} • Put: {bn_pt:,} • Final Match: {bn_mt:,}", "#38BDF8", "fa-solid fa-layer-group"),
-            _cmp_card("✅ MASUK LIST (SETELAH PROPORSI)", f"{bp_pk + bp_pt:,} BIN", f"Pick: {bp_pk:,} • Put: {bp_pt:,} • Final Match: {bp_mt:,}", "#10B981", "fa-solid fa-filter-circle-dollar"),
-            _cmp_card("🗑️ DIBUANG OLEH PROPORSI", f"{bd_pk + bd_pt:,} BIN", f"Pick: -{bd_pk:,} • Put: -{bd_pt:,} • Match: -{bd_mt:,}", "#E53E3E", "fa-solid fa-trash-can"),
-            style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 1rem; width: 100%; margin-bottom: 1rem;"
-        )
-
-        return ui.div(
-            ui.hr(style="margin: 1.5rem 0; border-color: #CBD5E0;"),
-            ui.h4("📋 RINGKASAN DETAIL AUDIT (BIN LEVEL)", style="font-size: 16px; color: #010B13; font-weight: 800; margin-bottom: 0.5rem;"),
-            ui.p(state.pil_bin_prop_info(), style="font-size: 12px; font-weight: 700; color: #2B6CB0; background: #EBF8FF; padding: 8px 12px; border-radius: 6px; margin-bottom: 1rem;"),
-            comparison_cards,
-            ui.div(
-                dark_metric_box("🔢 Total QTY Picking", f"{state.ppa_total_picking_qty():,} PCS", "#C5A059"),
-                dark_metric_box("🎯 Unique BIN Picking", f"{bp_pk:,} BIN", "#3182CE"),
-                dark_metric_box("🎯 Unique BIN Putaway", f"{bp_pt:,} BIN", "#10B981"),
-                dark_metric_box("✅ Final Match BIN Audit", f"{bp_mt:,} BIN", "#E50914"),
-                dark_metric_box("🏭 Total SOH (Final Match)", f"{state.ppa_final_matching_soh():,} PCS", "#38BDF8"),
-                style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1rem; width: 100%; margin-bottom: 1.25rem;"
-            ),
-            ui.div(
-                ui.download_button(
-                    "btn_dl_ppa_all",
-                    ui.tags.span(ui.tags.i(class_="fa-solid fa-download", style="margin-right: 6px; font-size: 14px;"), "DOWNLOAD ALL BIN LEVEL AUDIT REPORT (.xlsx)"),
-                    style="background-color: #10B981; color: white; font-weight: bold; border-radius: 6px; border: none; padding: 8px 16px; cursor: pointer;"
-                ),
-                style="display: flex; justify-content: flex-end; width: 100%; margin-bottom: 0.75rem;"
-            ),
-            ui.navset_card_tab(
-                ui.nav_panel("📋 DETAIL PICKING AUDIT", ui.div(render_clean_table(state.df_ppa_picking_headers(), state.df_ppa_picking_rows(), "tbl_ppa_bin_pick_det"), style="padding: 0.75rem 0;")),
-                ui.nav_panel("🎯 UNIQUE BIN PICKING", ui.div(render_clean_table(state.df_ppa_upicking_headers(), state.df_ppa_upicking_rows(), "tbl_ppa_bin_upick"), style="padding: 0.75rem 0;")),
-                ui.nav_panel("📋 DETAIL PUTAWAY AUDIT", ui.div(render_clean_table(state.df_ppa_putaway_headers(), state.df_ppa_putaway_rows(), "tbl_ppa_bin_put_det"), style="padding: 0.75rem 0;")),
-                ui.nav_panel("🎯 UNIQUE LAST BIN PUTAWAY", ui.div(render_clean_table(state.df_ppa_uputaway_headers(), state.df_ppa_uputaway_rows(), "tbl_ppa_bin_uput"), style="padding: 0.75rem 0;")),
-                ui.nav_panel("✅ FINAL LIST (MATCH BIN)", ui.div(final_content, style="padding: 0.75rem 0;"))
-            ),
-            style="width: 100%; background: white; padding: 1.5rem; border-radius: 12px; border: 1px solid #E2E8F0;"
-        )
-    @render.download(
-        filename=lambda: f"REPORT_PUTAWAY_PICKING_BIN_LEVEL_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx"
-    )
-    def btn_dl_ppa_all():
-        sheets_list = [
-            ("FINAL_MATCH_BIN", getattr(state, "_raw_df_ppa_final", pd.DataFrame())),
-            ("PICKING_DETAIL", getattr(state, "_raw_df_ppa_picking", pd.DataFrame())),
-            ("UNIQUE_BIN_PICKING", getattr(state, "_raw_df_ppa_upicking", pd.DataFrame())),
-            ("PUTAWAY_DETAIL", getattr(state, "_raw_df_ppa_putaway", pd.DataFrame())),
-            ("UNIQUE_LAST_BIN", getattr(state, "_raw_df_ppa_uputaway", pd.DataFrame())),
-        ]
-        yield build_full_report_bytes(sheets_list)
 
 # ==========================================================================
     # CYCLE COUNT ANALYZER CONTROLLER (KARTU MANDIRI ANTI-LONCAT)
