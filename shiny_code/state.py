@@ -3310,8 +3310,66 @@ class AppState:
                         s_int = safe_int(r[soh_col], 0)
                         df_t.at[idx, "REAL DITEMUKAN"] = str(r_int)
                         df_t.at[idx, "SELISIH"] = str(r_int - s_int)
-    
-    def sheet_priority(name: str):
+    def process_pil_sync_to_data_scan(self, file_info):
+        """Konversi file hasil Physical Inventory (kolom REAL DITEMUKAN) ke format Data Scan Cycle Count: BIN | SKU | QTY SCAN."""
+        try:
+            if not file_info:
+                return False, "Upload file hasil Physical Inventory terlebih dahulu!"
+
+            path = file_info[0]["datapath"]
+            fname = file_info[0]["name"]
+            fname_low = fname.lower()
+
+            sheets_dict = {}
+            if fname_low.endswith((".xlsx", ".xls", ".xlsm")):
+                try:
+                    xl = pd.ExcelFile(path, engine="openpyxl")
+                    for s_name in xl.sheet_names:
+                        sheets_dict[s_name] = pd.read_excel(xl, sheet_name=s_name, dtype=str)
+                except Exception:
+                    xl = pd.ExcelFile(path)
+                    for s_name in xl.sheet_names:
+                        sheets_dict[s_name] = pd.read_excel(xl, sheet_name=s_name, dtype=str)
+            else:
+                try:
+                    df_csv = pd.read_csv(path, sep=None, engine="python", dtype=str)
+                except Exception:
+                    try:
+                        df_csv = pd.read_csv(path, sep=";", dtype=str)
+                    except Exception:
+                        df_csv = pd.read_csv(path, dtype=str)
+                sheets_dict["CSV_DATA"] = df_csv
+
+            if not sheets_dict:
+                return False, "File yang diupload kosong atau tidak dapat dibaca!"
+
+            def clean_bin_s(val) -> str:
+                if pd.isna(val) or val is None:
+                    return ""
+                s = str(val).replace("[", "").replace("]", "").strip().upper()
+                return "" if s in ("NAN", "NONE", "-", "BIN", "") else s
+
+            def clean_sku_s(val) -> str:
+                if pd.isna(val) or val is None:
+                    return ""
+                s = str(val).strip().upper()
+                if s.endswith(".0") and s[:-2].replace(".", "", 1).isdigit():
+                    s = s[:-2]
+                return "" if s in ("NAN", "NONE", "-", "SKU", "") else s
+
+            def find_col_name(df_target: pd.DataFrame, exact_list: list, contains_list: list):
+                col_map = {str(c).strip().upper(): c for c in df_target.columns}
+                for ex in exact_list:
+                    if ex.upper() in col_map:
+                        return col_map[ex.upper()]
+                for kw in contains_list:
+                    for c_up, orig_c in col_map.items():
+                        if kw.upper() in c_up:
+                            return orig_c
+                return None
+
+            # Urutkan prioritas sheet agar tidak double-count antara LIST_BY_SKU dan FINAL_MATCH
+            def sheet_priority(name: str):
                 u = name.upper()
                 if "LIST_BY_SKU" in u or "UNIQUE_PICKING_PUTAWAY" in u or "ALL_UNIQUE" in u:
                     return (0, u)
