@@ -2978,7 +2978,7 @@ class AppState:
                 df_pick["BRAND"] = df_pick["SKU_NORM"].map(brand_map).fillna("-")
                 df_pick["SUB KATEGORI"] = df_pick["SKU_NORM"].map(sub_map).fillna("-")
                 df_pick["ITEM NAME"] = df_pick["SKU_NORM"].map(item_name_map).fillna("-")
-                df_pick["IS_TOKO"] = df_pick["BIN"].str.contains("TOKO", case=False, na=False)
+                df_pick["IS_TOKO"] = df_pick["BIN"].str.contains(r"TOKO|RSN", case=False, na=False, regex=True)
                 df_pick["CURRENT QTY"] = [lookup_soh(b, s) if is_tk else 0 for b, s, is_tk in zip(df_pick["BIN"], df_pick["SKU"], df_pick["IS_TOKO"])]
                 df_pick["PAIR_KEY"] = df_pick["BIN"] + "|" + df_pick["SKU_NORM"]
 
@@ -2998,7 +2998,7 @@ class AppState:
                 df_put["BRAND"] = df_put["SKU_NORM"].map(brand_map).fillna("-")
                 df_put["SUB KATEGORI"] = df_put["SKU_NORM"].map(sub_map).fillna("-")
                 df_put["ITEM NAME"] = df_put["SKU_NORM"].map(item_name_map).fillna("-")
-                df_put["IS_TOKO"] = df_put["BIN"].str.contains("TOKO", case=False, na=False)
+                df_put["IS_TOKO"] = df_put["BIN"].str.contains(r"TOKO|RSN", case=False, na=False, regex=True)
                 df_put["CURRENT QTY"] = [lookup_soh(b, s) if is_tk else 0 for b, s, is_tk in zip(df_put["BIN"], df_put["SKU"], df_put["IS_TOKO"])]
                 df_put["PAIR_KEY"] = df_put["BIN"] + "|" + df_put["SKU_NORM"]
 

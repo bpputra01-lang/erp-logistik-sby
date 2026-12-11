@@ -3884,8 +3884,8 @@ def server(input: Inputs, output: Outputs, session: Session):
                 ui.div(
                     ui.h4("📥 Upload Dokumen Audit (Sales/Tracking, RTO, Mutasi, & Data Stock)", style="font-size: 15px; font-weight: 800; color: #1A202C; margin-bottom: 0.4rem;"),
                     ui.p(
-                        "BIN selain TOKO otomatis dikelompokkan BY BIN (Unique BIN tanpa SKU & tanpa lookup stock). "
-                        "BIN TOKO otomatis dikelompokkan BY SKU lengkap dengan Item Name, Brand, Sub Kategori & Current Qty dari Data Stock.",
+                        "BIN selain TOKO/RSN otomatis dikelompokkan BY BIN (Unique BIN tanpa SKU & tanpa lookup stock). "
+                        "BIN TOKO & RSN otomatis dikelompokkan BY SKU lengkap dengan Item Name, Brand, Sub Kategori & Current Qty dari Data Stock.",
                         style="color: #718096; font-size: 12px; margin-bottom: 1rem;"
                     ),
                     ui.div(
