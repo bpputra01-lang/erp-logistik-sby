@@ -4004,31 +4004,35 @@ def server(input: Inputs, output: Outputs, session: Session):
                 ),
                 style="display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; width: 100%; margin-bottom: 0.75rem;"
             ),
-            ui.navset_card_tab(
-                ui.nav_panel(
-                    f"DETAIL PICK & PUTAWAY LIST (BY BIN NON TOKO) ({state.ppa_nt_detail_cnt()})",
-                    ui.div(render_clean_table(state.df_ppa_nt_detail_headers(), state.df_ppa_nt_detail_rows(), "tbl_ppa_nt_detail"), style="padding: 0.75rem 0;")
+            ui.div(
+                ui.navset_card_tab(
+                    ui.nav_panel(
+                        f"DETAIL PICK & PUTAWAY LIST (BY BIN NON TOKO) ({state.ppa_nt_detail_cnt()})",
+                        ui.div(render_clean_table(state.df_ppa_nt_detail_headers(), state.df_ppa_nt_detail_rows(), "tbl_ppa_nt_detail"), style="padding: 0.75rem 0;")
+                    ),
+                    ui.nav_panel(
+                        f"PICK & PUTAWAY LIST (BY BIN NON TOKO) ({state.ppa_nt_unique_bin()})",
+                        ui.div(render_clean_table(state.df_ppa_nt_list_headers(), state.df_ppa_nt_list_rows(), "tbl_ppa_nt_list"), style="padding: 0.75rem 0;")
+                    ),
+                    ui.nav_panel(
+                        f"FINAL MATCH (NON TOKO) ({state.ppa_nt_final_bin()})",
+                        ui.div(nt_final_ui, style="padding: 0.75rem 0;")
+                    ),
+                    ui.nav_panel(
+                        f"DETAIL PICK & PUTAWAY LIST (BY SKU --> BIN TOKO) ({state.ppa_tk_detail_cnt()})",
+                        ui.div(render_clean_table(state.df_ppa_tk_detail_headers(), state.df_ppa_tk_detail_rows(), "tbl_ppa_tk_detail"), style="padding: 0.75rem 0;")
+                    ),
+                    ui.nav_panel(
+                        f"PICK & PUTAWAY LIST (BY SKU --> BIN TOKO) ({state.ppa_tk_unique_cnt()})",
+                        ui.div(render_clean_table(state.df_ppa_tk_list_headers(), state.df_ppa_tk_list_rows(), "tbl_ppa_tk_list"), style="padding: 0.75rem 0;")
+                    ),
+                    ui.nav_panel(
+                        f"FINAL MATCH (TOKO) ({state.ppa_tk_final_cnt()})",
+                        ui.div(tk_final_ui, style="padding: 0.75rem 0;")
+                    ),
                 ),
-                ui.nav_panel(
-                    f"PICK & PUTAWAY LIST (BY BIN NON TOKO) ({state.ppa_nt_unique_bin()})",
-                    ui.div(render_clean_table(state.df_ppa_nt_list_headers(), state.df_ppa_nt_list_rows(), "tbl_ppa_nt_list"), style="padding: 0.75rem 0;")
-                ),
-                ui.nav_panel(
-                    f"FINAL MATCH (NON TOKO) ({state.ppa_nt_final_bin()})",
-                    ui.div(nt_final_ui, style="padding: 0.75rem 0;")
-                ),
-                ui.nav_panel(
-                    f"DETAIL PICK & PUTAWAY LIST (BY SKU --> BIN TOKO) ({state.ppa_tk_detail_cnt()})",
-                    ui.div(render_clean_table(state.df_ppa_tk_detail_headers(), state.df_ppa_tk_detail_rows(), "tbl_ppa_tk_detail"), style="padding: 0.75rem 0;")
-                ),
-                ui.nav_panel(
-                    f"PICK & PUTAWAY LIST (BY SKU --> BIN TOKO) ({state.ppa_tk_unique_cnt()})",
-                    ui.div(render_clean_table(state.df_ppa_tk_list_headers(), state.df_ppa_tk_list_rows(), "tbl_ppa_tk_list"), style="padding: 0.75rem 0;")
-                ),
-                ui.nav_panel(
-                    f"FINAL MATCH (TOKO) ({state.ppa_tk_final_cnt()})",
-                    ui.div(tk_final_ui, style="padding: 0.75rem 0;")
-                ),
+                class_="ppa-tabset-styled",
+                style="width: 100%;"
             ),
             style="width: 100%; background: white; padding: 1.5rem; border-radius: 12px; border: 1px solid #E2E8F0;"
         )

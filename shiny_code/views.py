@@ -252,6 +252,42 @@ CUSTOM_HEAD = ui.head_content(
             });
         }
 
+        /* BATAS KOTAK & HIGHLIGHT TAB PHYSICAL INVENTORY */
+        .ppa-tabset-styled .card-header {
+            background-color: #F1F5F9 !important;
+            border-bottom: 2px solid #CBD5E0 !important;
+            padding: 10px 12px !important;
+        }
+        .ppa-tabset-styled .card-header-tabs {
+            margin: 0 !important;
+            border-bottom: none !important;
+            display: flex !important;
+            flex-wrap: wrap !important;
+            gap: 8px !important;
+        }
+        .ppa-tabset-styled .nav-tabs .nav-link {
+            background-color: #FFFFFF !important;
+            color: #334155 !important;
+            border: 1.5px solid #CBD5E0 !important;
+            border-radius: 8px !important;
+            padding: 7px 12px !important;
+            font-size: 12px !important;
+            font-weight: 700 !important;
+            transition: all 0.15s ease !important;
+        }
+        .ppa-tabset-styled .nav-tabs .nav-link:hover {
+            background-color: #E2E8F0 !important;
+            border-color: #94A3B8 !important;
+            color: #0F172A !important;
+        }
+        .ppa-tabset-styled .nav-tabs .nav-link.active {
+            background: linear-gradient(135deg, #E50914 0%, #B20710 100%) !important;
+            color: #FFFFFF !important;
+            border-color: #B20710 !important;
+            font-weight: 800 !important;
+            box-shadow: 0 3px 10px rgba(229, 9, 20, 0.28) !important;
+        }
+
         // --- 7. KEEPALIVE RINGAN (Mencegah Browser Memutus WebSocket Saat Tab Ditinggal) ---
         setInterval(function() {
             if (!document.hidden && window.Shiny && window.Shiny.setInputValue) {
