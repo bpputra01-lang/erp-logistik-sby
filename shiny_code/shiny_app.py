@@ -1044,7 +1044,7 @@ def server(input: Inputs, output: Outputs, session: Session):
                 ui.div(
                     ui.div(
                         ui.span("⚠️ Daftar Item Benar-Benar Selisih (Perlu Dicari Manual):", style="font-weight: bold; color: #C53030; font-size: 13.5px; display: block;"),
-                        ui.span("Hanya menampilkan status MISSMATCH, NO HISTORY, dan NO SALES (PERLU CEK ADJ). Yang sudah DONE otomatis disembunyikan.", style="color: #718096; font-size: 12px;")
+                        ui.span("Hanya menampilkan status MISSMATCH, NO HISTORY. Yang sudah DONE otomatis disembunyikan.", style="color: #718096; font-size: 12px;")
                     ),
                     ui.download_button(
                         "btn_dl_cs_manual",
@@ -1171,7 +1171,7 @@ def server(input: Inputs, output: Outputs, session: Session):
             ("PERLU_CEK_MANUAL", getattr(state, "_raw_df_cs_manual", pd.DataFrame())),
         ]
         yield build_full_report_bytes(sheets_list)
-        
+
     @reactive.Effect
     @reactive.event(input.btn_save_ongkir_manual)
     def _save_manual():
