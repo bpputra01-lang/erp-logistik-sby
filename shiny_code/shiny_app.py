@@ -1104,10 +1104,10 @@ def server(input: Inputs, output: Outputs, session: Session):
 
     @reactive.Effect
     @reactive.event(input.btn_update_compare_system)
-    def _proc_compare_system():
+    async def _proc_compare_system():
         br = state.cs_selected_branch()
         dt = state.cs_selected_date()
-        succ, msg = state.run_compare_system_from_gsheet(branch_name=br, target_date=dt, force_refresh=True)
+        succ, msg = await state.run_compare_system_from_gsheet_async(branch_name=br, target_date=dt, force_refresh=True)
         ui.insert_ui(ui.tags.script("if (window.hideGlobalSpinner) window.hideGlobalSpinner();"), selector="head", where="beforeEnd")
         if succ:
             state.show_success_modal.set(True)

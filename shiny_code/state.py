@@ -1594,7 +1594,7 @@ class AppState:
             return True, "Compare Putaway berhasil diproses!"
         except Exception as e: return False, f"Gagal memproses file Putaway: {e}"
 
-    # --- Compare System Otomatis dari Google Spreadsheet (06.00 vs 23.00 H-1) ---
+    # --- Compare System Otomatis dari Google Spreadsheet (Anti-CORS & Anti-31-Char Truncate) ---
     def _get_cs_workbook_xlsx(self, force_refresh: bool = True):
         sheet_id = self.cs_spreadsheet_id
         xlsx_bytes = None
@@ -1614,30 +1614,196 @@ class AppState:
             return None
         return pd.ExcelFile(io.BytesIO(xlsx_bytes), engine="openpyxl")
 
-    def _read_cs_tab_df(self, xl, tab_name: str) -> pd.DataFrame:
+    def _fetch_cs_gid_map_sync(self, sheet_id: str) -> dict:
+        """Ambil mapping {NAMA_TAB_UPPER: gid} dari halaman htmlview agar export CSV pakai gid (bebas batas 31 char & lossless)."""
+        import re
+        import urllib.request
+
+        gid_map = {}
+        try:
+            url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/htmlview"
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                html_txt = resp.read().decode("utf-8", errors="replace")
+
+            for raw_name, gid in re.findall(r'items\.push\(\{name:\s*"([^"]+)"[^}]*?gid:\s*"(\d+)"', html_txt):
+                try:
+                    clean_name = json.loads(f'"{raw_name}"')
+                except Exception:
+                    clean_name = raw_name
+                gid_map[clean_name.strip().upper()] = gid
+        except Exception as e_hv:
+            print("CS htmlview gid map error:", e_hv)
+        return gid_map
+
+    def _read_cs_tab_sync(self, sheet_id: str, tab_name: str, gid_map: dict, xl, is_log_tab: bool = False) -> pd.DataFrame:
         if not tab_name:
             return pd.DataFrame()
+        tab_up = tab_name.strip().upper()
+
+        # 1. Prioritas Utama (Server/Lokal): export?format=csv&gid=... (Nama tab utuh & angka/teks tidak hilang)
+        if gid_map and tab_up in gid_map:
+            try:
+                import urllib.request
+                gid = gid_map[tab_up]
+                csv_url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/export?format=csv&gid={gid}"
+                req = urllib.request.Request(csv_url, headers={"User-Agent": "Mozilla/5.0"})
+                with urllib.request.urlopen(req, timeout=45) as resp:
+                    text = resp.read().decode("utf-8-sig", errors="replace").strip()
+                if text and not text.lstrip().startswith("<"):
+                    return pd.read_csv(io.StringIO(text), dtype=str)
+            except Exception as e_gid:
+                print(f"CS export CSV gid error ({tab_name}):", e_gid)
+
+        # 2. Fallback XLSX dengan pencocokan eksak + 31-karakter prefix
         if xl is not None:
-            matched = next((s for s in xl.sheet_names if s.strip().upper() == tab_name.strip().upper()), None)
+            matched = next((s for s in xl.sheet_names if s.strip().upper() == tab_up), None)
+            if not matched and len(tab_up) > 31:
+                pref31 = tab_up[:31]
+                cands = [s for s in xl.sheet_names if s.strip().upper().startswith(pref31[:29])]
+                exact31 = [s for s in xl.sheet_names if s.strip().upper() == pref31]
+                if len(exact31) == 1:
+                    matched = exact31[0]
+                elif len(cands) == 1:
+                    matched = cands[0]
             if matched:
                 return pd.read_excel(xl, sheet_name=matched, dtype=str)
-            return pd.DataFrame()
+
+        # 3. Fallback gviz CSV
         try:
-            df_csv = self._fetch_gsheet_tab_csv(self.cs_spreadsheet_id, tab_name)
+            df_csv = self._fetch_gsheet_tab_csv(sheet_id, tab_name)
             if df_csv is not None:
+                if not is_log_tab:
+                    cols_low = {str(c).strip().lower() for c in df_csv.columns}
+                    if {"id", "st_id", "branch", "phase", "snapshot_date", "sheet_name"}.issubset(cols_low):
+                        return pd.DataFrame()
                 return df_csv
         except Exception:
             pass
+
         try:
-            df_gs = self._fetch_gsheet_tab_gspread_fallback(self.cs_spreadsheet_id, tab_name)
+            df_gs = self._fetch_gsheet_tab_gspread_fallback(sheet_id, tab_name)
             return df_gs if df_gs is not None else pd.DataFrame()
         except Exception:
             return pd.DataFrame()
 
-    def run_compare_system_from_gsheet(self, branch_name: str = None, target_date: str = None, force_refresh: bool = True):
+    async def _fetch_cs_tab_browser(self, sheet_id: str, tab_name: str, is_log_tab: bool = False) -> tuple[pd.DataFrame, str]:
+        """Khusus Shinylive/Pyodide di browser: pyfetch CSV lalu fallback <script> JSONP (anti-CORS)."""
+        encoded_tab = urllib.parse.quote(tab_name)
+        csv_url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/gviz/tq?tqx=out:csv&sheet={encoded_tab}&headers=1"
+        err_notes = []
+
+        # 1. Coba pyfetch tanpa header User-Agent
+        try:
+            from pyodide.http import pyfetch
+            resp = await pyfetch(csv_url)
+            if resp.ok:
+                text = (await resp.string()).strip()
+                if text and not text.lstrip().startswith("<"):
+                    df_res = pd.read_csv(io.StringIO(text), dtype=str)
+                    if not is_log_tab:
+                        cols_low = {str(c).strip().lower() for c in df_res.columns}
+                        if {"id", "st_id", "branch", "phase", "snapshot_date", "sheet_name"}.issubset(cols_low):
+                            return pd.DataFrame(), ""
+                    return df_res, ""
+                err_notes.append("pyfetch: respons HTML/kosong (cek permission Share)")
+            else:
+                err_notes.append(f"pyfetch HTTP {resp.status}")
+        except Exception as e_pf:
+            err_notes.append(f"pyfetch: {e_pf}")
+
+        # 2. Fallback Anti-CORS: JSONP via <script> tag
+        try:
+            import js
+            cb_name = f"_gs_cb_{int(time.time() * 1000)}_{random.randint(1000, 9999)}"
+            jsonp_url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/gviz/tq?tqx=out:json;responseHandler:{cb_name}&sheet={encoded_tab}&headers=1"
+
+            js.eval("""
+            if (!window._fetchGvizJsonp) {
+                window._fetchGvizJsonp = function(url, cbName) {
+                    return new Promise(function(resolve, reject) {
+                        let scriptEl = null;
+                        let timer = setTimeout(function() {
+                            try { delete window[cbName]; } catch(e) {}
+                            if (scriptEl && scriptEl.parentNode) scriptEl.parentNode.removeChild(scriptEl);
+                            reject(new Error("Timeout JSONP 30 detik"));
+                        }, 30000);
+                        window[cbName] = function(data) {
+                            clearTimeout(timer);
+                            try { delete window[cbName]; } catch(e) {}
+                            if (scriptEl && scriptEl.parentNode) scriptEl.parentNode.removeChild(scriptEl);
+                            resolve(JSON.stringify(data));
+                        };
+                        scriptEl = document.createElement("script");
+                        scriptEl.src = url;
+                        scriptEl.onerror = function() {
+                            clearTimeout(timer);
+                            try { delete window[cbName]; } catch(e) {}
+                            if (scriptEl && scriptEl.parentNode) scriptEl.parentNode.removeChild(scriptEl);
+                            reject(new Error("Script JSONP gagal dimuat (Pastikan Share Anyone with the link - Viewer)"));
+                        };
+                        document.head.appendChild(scriptEl);
+                    });
+                };
+            }
+            """)
+
+            raw_json_str = await js.window._fetchGvizJsonp(jsonp_url, cb_name)
+            payload = json.loads(raw_json_str)
+            if payload.get("status") == "error":
+                return pd.DataFrame(), f"Google Sheet error: {payload.get('errors')}"
+
+            table = payload.get("table", {})
+            cols_meta = table.get("cols", [])
+            rows_meta = table.get("rows", [])
+
+            headers = []
+            for idx_c, cm in enumerate(cols_meta):
+                lbl = str(cm.get("label") or "").strip()
+                if not lbl:
+                    lbl = str(cm.get("id") or f"COL_{idx_c}").strip()
+                headers.append(lbl)
+
+            if not is_log_tab:
+                cols_low = {str(c).strip().lower() for c in headers}
+                if {"id", "st_id", "branch", "phase", "snapshot_date", "sheet_name"}.issubset(cols_low):
+                    return pd.DataFrame(), ""
+
+            parsed_rows = []
+            for rm in rows_meta:
+                cells = rm.get("c", [])
+                row_out = []
+                for idx_c in range(len(headers)):
+                    c_obj = cells[idx_c] if idx_c < len(cells) else None
+                    if c_obj is None:
+                        row_out.append("")
+                    else:
+                        v = c_obj.get("v")
+                        f = c_obj.get("f")
+                        if v is None:
+                            row_out.append(str(f) if f is not None else "")
+                        elif isinstance(v, str) and v.startswith("Date("):
+                            row_out.append(str(f) if f is not None else v)
+                        elif isinstance(v, float) and v.is_integer():
+                            if f is not None and str(f).strip().isdigit() and str(f).strip().startswith("0"):
+                                row_out.append(str(f).strip())
+                            else:
+                                row_out.append(str(int(v)))
+                        else:
+                            row_out.append(str(v))
+                parsed_rows.append(row_out)
+
+            return pd.DataFrame(parsed_rows, columns=headers), ""
+        except Exception as e_jp:
+            err_notes.append(f"JSONP: {e_jp}")
+            return pd.DataFrame(), " | ".join(err_notes)
+
+    async def run_compare_system_from_gsheet_async(self, branch_name: str = None, target_date: str = None, force_refresh: bool = True):
         try:
             import re
+            import sys
 
+            is_browser = (sys.platform == "emscripten")
             branch = str(branch_name or self.cs_selected_branch() or "JEZ SURABAYA").strip().upper()
             t_date_raw = str(target_date or self.cs_selected_date() or (datetime.now(WIB) - timedelta(days=1)).strftime("%Y-%m-%d")).strip()
 
@@ -1650,13 +1816,23 @@ class AppState:
             self.cs_selected_branch.set(branch)
             self.cs_selected_date.set(t_date)
 
-            xl = self._get_cs_workbook_xlsx(force_refresh=force_refresh)
-            df_log = self._read_cs_tab_df(xl, "SNAPSHOT_LOG")
+            gid_map = {}
+            xl = None
+            err_log = ""
+
+            if is_browser:
+                df_log, err_log = await self._fetch_cs_tab_browser(self.cs_spreadsheet_id, "SNAPSHOT_LOG", is_log_tab=True)
+            else:
+                gid_map = self._fetch_cs_gid_map_sync(self.cs_spreadsheet_id)
+                if not gid_map:
+                    xl = self._get_cs_workbook_xlsx(force_refresh=force_refresh)
+                df_log = self._read_cs_tab_sync(self.cs_spreadsheet_id, "SNAPSHOT_LOG", gid_map, xl, is_log_tab=True)
 
             if df_log is None or df_log.empty:
+                detail = f" Detail: {err_log}" if err_log else ""
                 return False, (
-                    "Gagal membaca tab 'SNAPSHOT_LOG' dari Google Spreadsheet! "
-                    "Pastikan akses Share Spreadsheet 'Anyone with the link (Viewer)' aktif."
+                    f"Gagal membaca tab 'SNAPSHOT_LOG' dari Google Spreadsheet! "
+                    f"Pastikan akses Share Spreadsheet 'Anyone with the link (Viewer)' aktif.{detail}"
                 )
 
             df_log = df_log.copy()
@@ -1687,7 +1863,7 @@ class AppState:
             }
             br_title = BRANCH_TITLE_MAP.get(branch, branch.replace("JEZ ", "").title())
 
-            def fetch_phase(phase_code: str, preferred_time: str = ""):
+            async def fetch_phase(phase_code: str, preferred_time: str = ""):
                 sub = df_log_filtered[df_log_filtered["_phase_up"] == phase_code]
                 if not sub.empty and preferred_time:
                     sub_t = sub[sub["_sched"].str.contains(preferred_time, na=False)]
@@ -1700,21 +1876,22 @@ class AppState:
                     tot_rows = safe_int(row_l.get("total_rows", -1), -1)
                     if tot_rows == 0:
                         return pd.DataFrame(), sh_name, 0
-                    df_p = self._read_cs_tab_df(xl, sh_name)
-                    return df_p, sh_name, len(df_p)
-
-                # Fallback bila baris phase tidak tercatat di log
-                if phase_code == "BEFORE":
-                    cand_sh = f"{t_dmy} {br_title} 06.00"
-                elif phase_code == "AFTER":
-                    cand_sh = f"{t_dmy} {br_title} 23.00"
                 else:
-                    cand_sh = f"{t_dmy} {br_title} {phase_code.replace('_', ' ')} 23.00"
-                df_p = self._read_cs_tab_df(xl, cand_sh)
-                return df_p, cand_sh, len(df_p)
+                    if phase_code == "BEFORE":
+                        sh_name = f"{t_dmy} {br_title} 06.00"
+                    elif phase_code == "AFTER":
+                        sh_name = f"{t_dmy} {br_title} 23.00"
+                    else:
+                        sh_name = f"{t_dmy} {br_title} {phase_code.replace('_', ' ')} 23.00"
 
-            df1, sh_before, cnt_before = fetch_phase("BEFORE", "06")
-            df2, sh_after, cnt_after = fetch_phase("AFTER", "23")
+                if is_browser:
+                    df_p, _ = await self._fetch_cs_tab_browser(self.cs_spreadsheet_id, sh_name, is_log_tab=False)
+                else:
+                    df_p = self._read_cs_tab_sync(self.cs_spreadsheet_id, sh_name, gid_map, xl, is_log_tab=False)
+                return df_p, sh_name, len(df_p)
+
+            df1, sh_before, cnt_before = await fetch_phase("BEFORE", "06")
+            df2, sh_after, cnt_after = await fetch_phase("AFTER", "23")
 
             if df1.empty or df2.empty:
                 return False, (
@@ -1722,20 +1899,25 @@ class AppState:
                     f"kosong atau tidak ditemukan! (BEFORE: '{sh_before}' = {cnt_before} baris, AFTER: '{sh_after}' = {cnt_after} baris)"
                 )
 
-            df_track_raw, sh_track, cnt_track = fetch_phase("TRACKING", "23")
-            df_po_raw, sh_po, cnt_po = fetch_phase("PO", "23")
-            df_tfin_raw, sh_tfin, cnt_tfin = fetch_phase("TF_IN", "23")
-            df_tfout_raw, sh_tfout, cnt_tfout = fetch_phase("TF_OUT", "23")
-            df_mut_raw, sh_mut, cnt_mut = fetch_phase("MUTASI", "23")
-            df_adj_raw, sh_adj, cnt_adj = fetch_phase("ADJ", "23")
+            df_track_raw, sh_track, cnt_track = await fetch_phase("TRACKING", "23")
+            df_po_raw, sh_po, cnt_po = await fetch_phase("PO", "23")
+            df_tfin_raw, sh_tfin, cnt_tfin = await fetch_phase("TF_IN", "23")
+            df_tfout_raw, sh_tfout, cnt_tfout = await fetch_phase("TF_OUT", "23")
+            df_mut_raw, sh_mut, cnt_mut = await fetch_phase("MUTASI", "23")
+            df_adj_raw, sh_adj, cnt_adj = await fetch_phase("ADJ", "23")
 
             # --- Helper Bersih Data & Pencarian Kolom Dinamis ---
             def clean_sku_val(val) -> str:
                 if pd.isna(val) or val is None:
                     return ""
-                s = str(val).strip().upper()
+                s = re.sub(r'[\s\u200b\ufeff\xa0]+', '', str(val)).upper()
                 if s.endswith(".0") and s[:-2].replace(".", "", 1).isdigit():
                     s = s[:-2]
+                if re.match(r'^\d+(\.\d+)?[eE][+\-]?\d+$', s):
+                    try:
+                        s = str(int(round(float(s))))
+                    except Exception:
+                        pass
                 return "" if s in ("", "NAN", "NONE", "-") else s
 
             def norm_sku_key(val) -> str:
@@ -1791,14 +1973,11 @@ class AppState:
                 if df_stk.empty:
                     return pd.DataFrame(columns=["SKU_KEY", "QTY"])
                 s_ser = get_col_flex(df_stk, ["SKU", "BARCODE"], ["SKU", "BARCODE"], 2).apply(clean_sku_val)
-                # Cari QTY SYSTEM secara presisi (hindari tertukar dengan QTY SO)
                 qty_col_name = next(
                     (c for c in df_stk.columns if str(c).strip().upper() in ["QTY SYSTEM", "QTY SYS", "SYSTEM QTY"]),
                     next((c for c in df_stk.columns if "QTY" in str(c).strip().upper() and "SO" not in str(c).strip().upper()), None)
                 )
-                q_raw = df_stk[qty_col_name] if qty_col_name else (
-                    df_stk.iloc[:, 9] if df_stk.shape[1] > 9 else pd.Series(0, index=df_stk.index)
-                )
+                q_raw = df_stk[qty_col_name] if qty_col_name else df_stk.iloc[:, 9]
                 q_ser = to_num_series(q_raw)
 
                 nm_ser = get_col_flex(df_stk, ["ITEM NAME", "ARTIKEL"], ["ITEM NAME", "ARTIKEL"], 4).fillna("").astype(str).str.strip()
@@ -1822,7 +2001,6 @@ class AppState:
 
             comparison = pd.merge(data1, data2, on="SKU_KEY", how="outer", suffixes=("_Before", "_After")).fillna(0)
             comparison = comparison[(comparison["QTY_Before"] >= 0) & (comparison["QTY_After"] >= 0)].copy()
-            # DIFF = AFTER (23.00) - BEFORE (06.00): (+) = Penambahan Stock, (-) = Pengurangan Stock
             comparison["DIFF"] = comparison["QTY_After"] - comparison["QTY_Before"]
             comparison["SKU"] = comparison["SKU_KEY"].map(preferred_sku_map).fillna(comparison["SKU_KEY"])
             comparison["ITEM_NAME"] = comparison["SKU_KEY"].map(item_name_map).fillna("-")
@@ -1830,7 +2008,6 @@ class AppState:
             discrepancies = comparison[comparison["DIFF"] != 0].copy()
 
             # --- Siapkan 6 DataFrame Pendukung ---
-            # 1. PO (Penambahan: pakai QTY RECEIVE)
             df_po_clean = pd.DataFrame(columns=["NO_PO", "SKU_KEY", "QTY"])
             if df_po_raw is not None and not df_po_raw.empty and not discrepancies.empty:
                 p_no = get_col_flex(df_po_raw, ["NO PO"], ["NO PO"], 0).fillna("-").astype(str).str.strip()
@@ -1839,7 +2016,6 @@ class AppState:
                 df_po_clean = pd.DataFrame({"NO_PO": p_no, "SKU_KEY": p_sku, "QTY": p_qty})
                 df_po_clean = df_po_clean[(df_po_clean["SKU_KEY"] != "") & (df_po_clean["QTY"] > 0)]
 
-            # 2. TF IN (Penambahan: cek semua, pakai QTY TF)
             df_tfin_clean = pd.DataFrame(columns=["NO_TF", "SKU_KEY", "BIN", "QTY"])
             if df_tfin_raw is not None and not df_tfin_raw.empty and not discrepancies.empty:
                 ti_no = get_col_flex(df_tfin_raw, ["NO TF"], ["NO TF"], 0).fillna("-").astype(str).str.strip()
@@ -1849,7 +2025,6 @@ class AppState:
                 df_tfin_clean = pd.DataFrame({"NO_TF": ti_no, "SKU_KEY": ti_sku, "BIN": ti_bin, "QTY": ti_qty})
                 df_tfin_clean = df_tfin_clean[(df_tfin_clean["SKU_KEY"] != "") & (df_tfin_clean["QTY"] > 0)]
 
-            # 3. MUTASI (Penambahan: tanpa filter, pakai QTY MTS)
             df_mut_clean = pd.DataFrame(columns=["SKU_KEY", "BIN", "CATATAN", "QTY"])
             if df_mut_raw is not None and not df_mut_raw.empty and not discrepancies.empty:
                 m_sku = get_col_flex(df_mut_raw, ["SKU"], ["SKU", "BARCODE"], 3).apply(norm_sku_key)
@@ -1859,7 +2034,6 @@ class AppState:
                 df_mut_clean = pd.DataFrame({"SKU_KEY": m_sku, "BIN": m_bin, "CATATAN": m_cat, "QTY": m_qty})
                 df_mut_clean = df_mut_clean[(df_mut_clean["SKU_KEY"] != "") & (df_mut_clean["QTY"] > 0)]
 
-            # 4. TRACKING (Pengurangan: STATUS == DONE, DONE ONLINE, atau mengandung WAITING)
             df_track_clean = pd.DataFrame(columns=["INVOICE", "SKU_KEY", "BIN", "STATUS", "QTY"])
             if df_track_raw is not None and not df_track_raw.empty and not discrepancies.empty:
                 tr_sku = get_col_flex(df_track_raw, ["SKU"], ["SKU", "BARCODE"], 2).apply(norm_sku_key)
@@ -1874,7 +2048,6 @@ class AppState:
                 })
                 df_track_clean = df_track_clean[mask_st & (df_track_clean["SKU_KEY"] != "") & (df_track_clean["QTY"] > 0)]
 
-            # 5. TF OUT (Pengurangan: cek semua, pakai QTY TF)
             df_tfout_clean = pd.DataFrame(columns=["NO_TF", "SKU_KEY", "BIN", "QTY"])
             if df_tfout_raw is not None and not df_tfout_raw.empty and not discrepancies.empty:
                 to_no = get_col_flex(df_tfout_raw, ["NO TF"], ["NO TF"], 0).fillna("-").astype(str).str.strip()
@@ -1884,7 +2057,6 @@ class AppState:
                 df_tfout_clean = pd.DataFrame({"NO_TF": to_no, "SKU_KEY": to_sku, "BIN": to_bin, "QTY": to_qty})
                 df_tfout_clean = df_tfout_clean[(df_tfout_clean["SKU_KEY"] != "") & (df_tfout_clean["QTY"] > 0)]
 
-            # 6. ADJ (QTY SO - QTY SYS: (+) untuk Penambahan, (-) untuk Pengurangan)
             df_adj_plus = pd.DataFrame(columns=["NO_ADJ", "SKU_KEY", "BIN", "QTY"])
             df_adj_minus = pd.DataFrame(columns=["NO_ADJ", "SKU_KEY", "BIN", "QTY"])
             if df_adj_raw is not None and not df_adj_raw.empty and not discrepancies.empty:
@@ -1914,7 +2086,6 @@ class AppState:
                 docs_found, bins_found, accumulated_qty = [], [], 0.0
 
                 if actual_diff > 0:
-                    # ROUTE PENAMBAHAN STOCK: 1. PO -> 2. TF IN -> 3. MUTASI -> 4. BARU ADJUSTMENT (+)
                     if not df_po_clean.empty:
                         m_po = df_po_clean[df_po_clean["SKU_KEY"] == target_sku]
                         if not m_po.empty:
@@ -1957,9 +2128,7 @@ class AppState:
                         final_status = "DONE MASUK (ADJ +)" if used_adj_only else "DONE MASUK"
                     else:
                         final_status = "MASUK QTY MISSMATCH"
-
                 else:
-                    # ROUTE PENGURANGAN STOCK: 1. TRACKING -> 2. TF OUT -> 3. BARU ADJUSTMENT (-)
                     if not df_track_clean.empty:
                         m_tr = df_track_clean[df_track_clean["SKU_KEY"] == target_sku]
                         if not m_tr.empty:
