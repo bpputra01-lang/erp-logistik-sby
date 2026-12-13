@@ -1013,39 +1013,76 @@ def server(input: Inputs, output: Outputs, session: Session):
         # Result Views
     @render.ui
     def compare_system_results_container():
-        if not state.compare_sys_processed(): return ui.div()
+        if not state.compare_sys_processed():
+            return ui.div()
+
         diff_rows = state.df_cs_rows()
+        manual_rows = state.df_cs_manual_rows()
+
         if diff_rows and len(diff_rows) > 0:
-            table_display = ui.div(
+            tab_all_ui = ui.div(
                 ui.div(
-                    ui.span("⚠️ Daftar Perbedaan Stok Berdasarkan Compare In & Out:", style="font-weight: bold; color: #DD6B20; font-size: 14px;"),
-                    ui.download_button("btn_dl_compare_system", ui.tags.span(ui.tags.i(class_="fa-solid fa-download", style="margin-right: 6px; font-size: 14px;"), "Download Hasil Selisih (.xlsx)"), style="background-color: #10B981; color: white; font-weight: bold; border-radius: 6px; border: none; padding: 8px 16px; cursor: pointer;"),
-                    style="display: flex; justify-content: space-between; align-items: center; width: 100%; margin-bottom: 0.75rem;"
+                    ui.span("📋 Seluruh Item yang Mengalami Perubahan Stok (06.00 vs 23.00):", style="font-weight: bold; color: #1A202C; font-size: 13.5px;"),
+                    ui.download_button(
+                        "btn_dl_compare_system",
+                        ui.tags.span(ui.tags.i(class_="fa-solid fa-download", style="margin-right: 6px; font-size: 14px;"), "Download All Compare (.xlsx)"),
+                        style="background-color: #10B981; color: white; font-weight: bold; border-radius: 6px; border: none; padding: 8px 16px; cursor: pointer;"
+                    ),
+                    style="display: flex; justify-content: space-between; align-items: center; width: 100%; margin-bottom: 0.75rem; flex-wrap: wrap; gap: 8px;"
                 ),
-                render_clean_table(state.df_cs_headers(), state.df_cs_rows())
+                render_clean_table(state.df_cs_headers(), diff_rows, "tbl_cs_all_compare"),
+                style="padding: 0.75rem 0;"
             )
         else:
-            table_display = ui.div("✅ Tidak ada perbedaan stok! Semua data match.", style="background: #C6F6D5; color: #276749; font-weight: bold; padding: 1.25rem; border-radius: 8px; text-align: center; font-size: 15px;")
+            tab_all_ui = ui.div(
+                "✅ Tidak ada perbedaan stok! Semua data match.",
+                style="background: #C6F6D5; color: #276749; font-weight: bold; padding: 1.25rem; border-radius: 8px; text-align: center; font-size: 15px; margin-top: 0.5rem;"
+            )
+
+        if manual_rows and len(manual_rows) > 0:
+            tab_manual_ui = ui.div(
+                ui.div(
+                    ui.div(
+                        ui.span("⚠️ Daftar Item Benar-Benar Selisih (Perlu Dicari Manual):", style="font-weight: bold; color: #C53030; font-size: 13.5px; display: block;"),
+                        ui.span("Hanya menampilkan status MISSMATCH, NO HISTORY, dan NO SALES (PERLU CEK ADJ). Yang sudah DONE otomatis disembunyikan.", style="color: #718096; font-size: 12px;")
+                    ),
+                    ui.download_button(
+                        "btn_dl_cs_manual",
+                        ui.tags.span(ui.tags.i(class_="fa-solid fa-download", style="margin-right: 6px; font-size: 14px;"), f"Download Selisih Manual ({len(manual_rows):,} SKU) (.xlsx)"),
+                        style="background: linear-gradient(135deg, #E50914 0%, #B20710 100%); color: white; font-weight: bold; border-radius: 6px; border: none; padding: 8px 16px; cursor: pointer;"
+                    ),
+                    style="display: flex; justify-content: space-between; align-items: center; width: 100%; margin-bottom: 0.75rem; flex-wrap: wrap; gap: 8px;"
+                ),
+                render_clean_table(state.df_cs_manual_headers(), manual_rows, "tbl_cs_manual_only"),
+                style="padding: 0.75rem 0;"
+            )
+        else:
+            tab_manual_ui = ui.div(
+                "✅ Tidak ada item yang perlu dicari manual! Semua selisih sudah Match / Done.",
+                style="background: #C6F6D5; color: #276749; font-weight: bold; padding: 1.25rem; border-radius: 8px; text-align: center; font-size: 15px; margin-top: 0.5rem;"
+            )
+
+        tabs_ui = ui.navset_card_tab(
+            ui.nav_panel(f"📋 ALL COMPARE ({len(diff_rows):,})", tab_all_ui),
+            ui.nav_panel(f"⚠️ PERLU CEK MANUAL ({len(manual_rows):,})", tab_manual_ui),
+            id="cs_results_navset"
+        )
 
         return ui.div(
             ui.hr(style="margin: 1.5rem 0; border-color: #CBD5E0;"),
             ui.h4("📋 RINGKASAN PERBANDINGAN STOK", style="font-size: 16px; color: #010B13; font-weight: 800; margin-bottom: 1rem;"),
-            
-            # --- 2 KOTAK ATAS: SEKARANG WARNA GELAP SAMA DENGAN BAWAH ---
             ui.div(
                 dark_metric_box("📦 TOTAL ITEM DICEK", f"{state.cs_total_checked():,} ROW", "#3182CE"),
                 dark_metric_box("⚠️ TOTAL ITEM SELISIH", f"{state.cs_total_diff():,} SKU", "#E53E3E"),
                 style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; width: 100%; margin-bottom: 1rem;"
             ),
-            
-            # --- 3 KOTAK BAWAH ---
             ui.div(
                 dark_metric_box("✅ SELISIH MATCH (DONE)", f"{state.cs_match_count()} SKU", "#C5A059"),
                 dark_metric_box("⚠️ QTY SELISIH ≠ QTY FOUND", f"{state.cs_unmatch_count()} SKU", "#E53E3E"),
                 dark_metric_box("🔍 SELISIH (NO HISTORY)", f"{state.cs_no_sales_count()} SKU", "#ECC94B"),
                 style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 1rem; width: 100%; margin-bottom: 1.5rem;"
             ),
-            table_display,
+            tabs_ui,
             style="width: 100%; background: white; padding: 1.5rem; border-radius: 12px; border: 1px solid #E2E8F0;"
         )
 
@@ -1126,6 +1163,15 @@ def server(input: Inputs, output: Outputs, session: Session):
         ]
         yield build_full_report_bytes(sheets_list)
 
+    @render.download(
+        filename=lambda: f"Selisih_Perlu_Cek_Manual_{state.cs_selected_branch().replace(' ', '_')}_{state.cs_selected_date()}.xlsx"
+    )
+    def btn_dl_cs_manual():
+        sheets_list = [
+            ("PERLU_CEK_MANUAL", getattr(state, "_raw_df_cs_manual", pd.DataFrame())),
+        ]
+        yield build_full_report_bytes(sheets_list)
+        
     @reactive.Effect
     @reactive.event(input.btn_save_ongkir_manual)
     def _save_manual():

@@ -114,8 +114,11 @@ class AppState:
         self.cs_no_sales_count = reactive.Value(0)
         self.df_cs_headers = reactive.Value([])
         self.df_cs_rows = reactive.Value([])
+        self.df_cs_manual_headers = reactive.Value([])
+        self.df_cs_manual_rows = reactive.Value([])
         self._raw_df_cs_all = pd.DataFrame()
         self._raw_df_cs_diff = pd.DataFrame()
+        self._raw_df_cs_manual = pd.DataFrame()
 
         #list bin cycle count
         # --- CYCLE COUNT STATE ---
@@ -2226,10 +2229,44 @@ class AppState:
             if "DIFF" in display_df.columns:
                 display_df["DIFF"] = display_df["DIFF"].apply(lambda x: format_smart_num(x, True))
 
+            # --- Filter Khusus Tab 2: Hanya Item Benar-Benar Selisih (Perlu Cari Manual) ---
+            if not raw_diff_df.empty:
+                raw_manual_df = raw_diff_df[~raw_diff_df["STATUS_CHECK"].isin(match_statuses)].copy()
+            else:
+                raw_manual_df = pd.DataFrame(columns=raw_diff_df.columns)
+
+            if not raw_manual_df.empty:
+                d_num = pd.to_numeric(raw_manual_df["DIFF"], errors="coerce").fillna(0)
+                t_num = pd.to_numeric(raw_manual_df["TRACK_QTY"], errors="coerce").fillna(0)
+                gap_ser = np.where(d_num > 0, d_num - t_num, d_num + t_num)
+                raw_manual_df.insert(
+                    raw_manual_df.columns.get_loc("TRACK_QTY") + 1,
+                    "SISA_BELUM_MATCH",
+                    gap_ser
+                )
+            else:
+                raw_manual_df = pd.DataFrame(columns=[
+                    "SKU", "ITEM_NAME", "QTY_BEFORE (06.00)", "QTY_AFTER (23.00)", "DIFF",
+                    "TRACK_INVOICE", "TRACK_BIN", "TRACK_QTY", "SISA_BELUM_MATCH", "STATUS_CHECK"
+                ])
+
+            disp_manual_df = raw_manual_df.copy()
+            for col in ["QTY_BEFORE (06.00)", "QTY_AFTER (23.00)", "TRACK_QTY"]:
+                if col in disp_manual_df.columns:
+                    disp_manual_df[col] = disp_manual_df[col].apply(lambda x: format_smart_num(x, False))
+            for col in ["DIFF", "SISA_BELUM_MATCH"]:
+                if col in disp_manual_df.columns:
+                    disp_manual_df[col] = disp_manual_df[col].apply(lambda x: format_smart_num(x, True))
+
             self._raw_df_cs_all = raw_all_df
             self._raw_df_cs_diff = raw_diff_df
+            self._raw_df_cs_manual = raw_manual_df
+
             self.df_cs_headers.set(display_df.columns.tolist())
             self.df_cs_rows.set(display_df.fillna("").astype(str).values.tolist() if not display_df.empty else [])
+
+            self.df_cs_manual_headers.set(disp_manual_df.columns.tolist())
+            self.df_cs_manual_rows.set(disp_manual_df.fillna("").astype(str).values.tolist() if not disp_manual_df.empty else [])
 
             now_wib_str = datetime.now(WIB).strftime("%d-%m-%Y %H:%M:%S WIB")
             self.cs_last_sync_time.set(now_wib_str)
