@@ -290,9 +290,6 @@ class AppState:
         self._raw_df_rto_ds = pd.DataFrame()
         self._raw_df_rto_selisih = pd.DataFrame()
         self._raw_df_rto_app = pd.DataFrame()
-        self._raw_df_rto_ds = pd.DataFrame()
-        self._raw_df_rto_selisih = pd.DataFrame()
-        self._raw_df_rto_app = pd.DataFrame()
         self._rto_preferred_sku_map = {}
 
         # Step 2 & 3: Draft Compared
@@ -722,10 +719,6 @@ class AppState:
         self.memo_filter_tgl_start = reactive.Value("")
         self.memo_filter_tgl_end = reactive.Value("")   # [BARU] Waktu sync terakhir
 
-        # Tambahkan 2 baris ini di dalam def __init__(self):
-        self.pd_selected_branch = reactive.Value("JEZ SURABAYA")
-        self.pd_last_sync_time = reactive.Value("-")
-        self.pd_data_source = reactive.Value("Belum ada data")
 
     # --- WAREHOUSE ACTIVITY MONITOR (LL01) STATE ---
         self.ll01_spreadsheet_id = "1Opa_iKGKJuVio-PV0eraRW-hYcyCueHL38UWeCdI7NM"
@@ -1788,7 +1781,9 @@ class AppState:
                     (c for c in df_stk.columns if str(c).strip().upper() in ["QTY SYSTEM", "QTY SYS", "SYSTEM QTY"]),
                     next((c for c in df_stk.columns if "QTY" in str(c).strip().upper() and "SO" not in str(c).strip().upper()), None)
                 )
-                q_raw = df_stk[qty_col_name] if qty_col_name else df_stk.iloc[:, 9]
+                q_raw = df_stk[qty_col_name] if qty_col_name else (
+                    df_stk.iloc[:, 9] if df_stk.shape[1] > 9 else pd.Series(0, index=df_stk.index)
+                )
                 q_ser = to_num_series(q_raw)
 
                 nm_ser = get_col_flex(df_stk, ["ITEM NAME", "ARTIKEL"], ["ITEM NAME", "ARTIKEL"], 4).fillna("").astype(str).str.strip()

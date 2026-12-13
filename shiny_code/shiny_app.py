@@ -1125,7 +1125,7 @@ def server(input: Inputs, output: Outputs, session: Session):
             ("ALL_COMPARISON", getattr(state, "_raw_df_cs_all", pd.DataFrame())),
         ]
         yield build_full_report_bytes(sheets_list)
-        
+
     @reactive.Effect
     @reactive.event(input.btn_save_ongkir_manual)
     def _save_manual():
@@ -1253,19 +1253,27 @@ def server(input: Inputs, output: Outputs, session: Session):
     # 1. Main Root Container (Hanya dibuat sekali & tidak akan hancur-bangun saat ganti menu)
     @render.ui
     def main_root_container():
-        if not state.logged_in(): 
-            return login_page()
+        try:
+            if not state.logged_in():
+                return login_page()
 
-        return ui.div(
-            sidebar(state),
-            ui.div(
-                global_header(state),
-                ui.output_ui("dynamic_page_content_area"),  # 👈 Sub-renderer terisolasi di sini!
-                id="main-scroll-container",
-                style="flex: 1; height: 100vh; overflow-y: auto; padding: 1.5rem; background-color: #F7FAFC;"
-            ),
-            style="display: flex; width: 100vw; height: 100vh; overflow: hidden; background-color: #111318;"
-        )
+            return ui.div(
+                sidebar(state),
+                ui.div(
+                    global_header(state),
+                    ui.output_ui("dynamic_page_content_area"),
+                    id="main-scroll-container",
+                    style="flex: 1; height: 100vh; overflow-y: auto; padding: 1.5rem; background-color: #F7FAFC;"
+                ),
+                style="display: flex; width: 100vw; height: 100vh; overflow: hidden; background-color: #111318;"
+            )
+        except Exception as e:
+            import traceback
+            return ui.div(
+                ui.h3("⚠️ Terjadi Error Saat Render Halaman", style="color: #FCA5A5; margin-bottom: 8px;"),
+                ui.pre(traceback.format_exc(), style="color: #F8FAFC; background: #1E293B; padding: 1rem; border-radius: 8px; overflow-x: auto; font-size: 12px;"),
+                style="padding: 2rem; color: white;"
+            )
 
     # 2. Sub-Renderer (Hanya bagian dalam ini saja yang berganti saat menu dipilih)
     @render.ui
@@ -4248,20 +4256,6 @@ def server(input: Inputs, output: Outputs, session: Session):
     # CONTROLLER PERCENTAGE DISPLAY (GOOGLE SPREADSHEET: STOCK SBY, SDA, SMG)
     # ==========================================================================
 
-    @render.ui
-    def pd_header_status_ui():
-        return ui.div(
-            ui.h4("Percentage Display & Refill Toko", style="font-size: 16px; font-weight: 800; color: #1A202C; margin: 0 0 4px 0;"),
-            ui.span(
-                f"Cabang Terpilih: {state.pd_selected_branch()} • Sumber: {state.pd_data_source()}",
-                style="color: #2B6CB0; font-weight: 700; font-size: 12px; display: block; margin-bottom: 2px;"
-            ),
-            ui.span(
-                "Pengecualian BIN: EVENT, REJECT, DEFECT, KARANTINA, PERBAIKAN, RESELLER • Refill: Khusus LOWER BODY (Target 10 pcs).",
-                style="color: #4A5568; font-weight: 600; font-size: 12px;"
-            )
-        )
-
     @reactive.Effect
     @reactive.event(input.pd_branch_selector)
     def _on_pd_branch_change():
@@ -4420,14 +4414,17 @@ def server(input: Inputs, output: Outputs, session: Session):
             style="width: 100%; background: white; padding: 1.5rem; border-radius: 12px; border: 1px solid #E2E8F0;"
         )
 
-    @render.download(filename="DELTA_DISPLAY_REFILL.xlsx")
-    def btn_dl_pd_delta():
+    @render.download(filename="LIST_NEED_DISPLAY.xlsx")
+    def btn_dl_display_refill():
         buf = io.BytesIO()
-        df_d = getattr(state, "_raw_df_pd_delta", pd.DataFrame())
-        if df_d is None or df_d.empty:
-            df_d = pd.DataFrame(columns=["KATEGORI", "STATUS PERUBAHAN", "ARTICLE / SKU", "KETERANGAN"])
+        df_disp = getattr(state, "_raw_df_pd_display", pd.DataFrame())
+        if df_disp is None or df_disp.empty:
+            df_disp = pd.DataFrame(columns=[
+                "Article", "SKU", "Deskripsi Barang", "Size Display",
+                "Qty di Toko", "Asal Area", "Bin Lokasi", "Qty In Bin"
+            ])
         with pd.ExcelWriter(buf, engine='openpyxl') as writer:
-            df_d.to_excel(writer, sheet_name='DELTA_VS_PREV', index=False)
+            df_disp.to_excel(writer, sheet_name='NEED_DISPLAY', index=False)
         buf.seek(0)
         yield buf.getvalue()
 
@@ -4907,24 +4904,6 @@ def server(input: Inputs, output: Outputs, session: Session):
 
         return ui.div(*cards)
 
-    # TAB 5: PASTIKAN MEMANGGIL OUTPUT UI REAKTIF
-    tab5_history = ui.div(
-        ui.div(
-            ui.div(
-                ui.h4("📂 Riwayat & Arsip Audit Pack (Tersimpan di Supabase)", style="font-size: 15px; font-weight: 800; color: #1A202C; margin: 0 0 4px 0;"),
-                ui.p("Auditor dapat meninjau hasil stock opname terdahulu dan mengunduh laporan PDF resmi.", style="color: #718096; font-size: 13px; margin: 0;"),
-            ),
-            ui.tags.button(
-                ui.tags.i(class_="fa-solid fa-arrows-rotate", style="margin-right: 6px;"), "Refresh History",
-                onclick="Shiny.setInputValue('btn_refresh_audit_history', Math.random(), {priority: 'event'})",
-                style="background: #EDF2F7; color: #2D3748; border: 1.5px solid #CBD5E0; padding: 6px 14px; border-radius: 6px; font-weight: 700; font-size: 12px; cursor: pointer;"
-            ),
-            style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.25rem; flex-wrap: wrap; gap: 8px;"
-        ),
-        ui.output_ui("auditor_history_cards_ui"),
-        ui.output_ui("auditor_pdf_downloader_container_ui"),  # <-- Kotak hijau ini sekarang reaktif & bisa hilang otomatis
-        style="padding: 0.5rem 0;"
-    )
     # --------------------------------------------------------------------------
     # POP-UP DETAIL HASIL AUDIT DI WEB
     # --------------------------------------------------------------------------

@@ -535,17 +535,6 @@ BRANCH_BIN_MAPPING = {
     "ONLINE HUB MALANG": ["HUB"]
 }
 
-
-# Helper membaca gambar otomatis agar tidak pernah broken/gagal load
-def get_image_base64(filename):
-    try:
-        if os.path.exists(filename):
-            with open(filename, "rb") as f:
-                encoded = base64.b64encode(f.read()).decode("utf-8")
-                return f"data:image/png;base64,{encoded}"
-    except Exception:
-        pass
-    return f"./{filename}"
 # Helper UI Components
 def metric_box(title: str, val_str: str, text_color: str, bg_gradient: str):
     return ui.div(
@@ -973,7 +962,7 @@ def compare_system_view(state: AppState):
         ui.output_ui("compare_system_results_container"),
         style="width: 100%; padding: 1rem;"
     )
-        
+
 # ==============================================================================
 # VIEW 2: STOCK MINUS (BERSIH & KEMBALI KE ASLI)
 # ==============================================================================
@@ -4021,7 +4010,6 @@ def cycle_count_monitoring_view(state: AppState):
             ),
             style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.75rem; flex-wrap: wrap; gap: 8px;"
         ),
-        ui.output_ui("ccm_schedule_table_ui"),
         ui.output_ui("ccm_schedule_table_ui"),
         style="padding: 0.5rem 0;"
     )
