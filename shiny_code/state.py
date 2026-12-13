@@ -12029,6 +12029,8 @@ class AppState:
         try:
             if not file_info:
                 return False, "File manifest/order FDR wajib diupload!"
+            if not file_stock_tracking or len(file_stock_tracking) == 0:
+                return False, "Silahkan Input File Stock Tracking"
 
             df_raw = load_data_from_info(file_info)
             if df_raw.empty:

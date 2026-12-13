@@ -3862,7 +3862,7 @@ def fdr_controller_view(state: AppState):
         ),
         ui.div(
             custom_uploader_box("uploader_fdr_file", "1. Upload File Manifest FDR (Wajib)"),
-            custom_uploader_box("uploader_fdr_stock_tracking", "2. Upload File Stock Tracking (Opsional - Cek Done vs Done Online)"),
+            custom_uploader_box("uploader_fdr_stock_tracking", "2. Upload File Stock Tracking (Wajib - Cek Done vs Done Online)"),
             style="display: flex; gap: 1rem; width: 100%; flex-wrap: wrap;"
         ),
         ui.output_ui("fdr_action_btn_ui"),

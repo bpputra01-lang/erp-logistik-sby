@@ -7866,6 +7866,12 @@ def server(input: Inputs, output: Outputs, session: Session):
             state.show_error_modal.set(True)
             return
 
+        if not f_st or len(f_st) == 0:
+            ui.insert_ui(ui.tags.script("if (window.hideGlobalSpinner) window.hideGlobalSpinner();"), selector="head", where="beforeEnd")
+            state.error_modal_message.set("Silahkan Input File Stock Tracking")
+            state.show_error_modal.set(True)
+            return
+
         succ, msg = state.process_fdr_controller(f, f_st)
         ui.insert_ui(ui.tags.script("if (window.hideGlobalSpinner) window.hideGlobalSpinner();"), selector="head", where="beforeEnd")
         if succ:
