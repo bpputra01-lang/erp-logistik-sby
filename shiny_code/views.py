@@ -903,34 +903,77 @@ def custom_uploader_box(id_str: str, title: str, placeholder: str = "200MB per f
     )
 
 # ==============================================================================
-# VIEW 1: COMPARE SYSTEM
+# VIEW 1: COMPARE SYSTEM (OTOMATIS DARI GOOGLE SPREADSHEET 06.00 vs 23.00)
 # ==============================================================================
 def compare_system_view(state: AppState):
-    upload_section = ui.div(
-        ui.h4("📥 1. Upload File Utama Stock System", style="font-size: 15px; font-weight: 800; color: #1A202C; margin-bottom: 0.5rem;"),
+    branch_choices = [
+        "JEZ SURABAYA",
+        "JEZ SIDOARJO",
+        "JEZ SEMARANG",
+        "ONLINE HUB SURABAYA"
+    ]
+
+    with reactive.isolate():
+        cur_branch = state.cs_selected_branch()
+        if cur_branch not in branch_choices:
+            cur_branch = "JEZ SURABAYA"
+        cur_date = state.cs_selected_date()
+
+    control_section = ui.div(
         ui.div(
-            custom_uploader_box("uploader_sys1", "Stock System Start Shift"),
-            custom_uploader_box("uploader_sys2", "Stock System End Shift"),
-            style="display: flex; gap: 1rem; width: 100%; margin-bottom: 1.25rem; flex-wrap: wrap;"
+            ui.div(
+                ui.h4("🔄 Compare System Otomatis (Stock 06.00 vs 23.00)", style="font-size: 16px; font-weight: 800; color: #1A202C; margin: 0 0 4px 0;"),
+                ui.p(
+                    "Penarikan otomatis dari Google Spreadsheet (BEFORE 06.00 vs AFTER 23.00). "
+                    "Route (+): PO ➔ TF IN ➔ MUTASI ➔ ADJ (+) | Route (-): TRACKING (DONE, DONE ONLINE, WAITING) ➔ TF OUT ➔ ADJ (-).",
+                    style="color: #718096; font-size: 12.5px; margin: 0;"
+                ),
+            ),
+            ui.tags.button(
+                ui.tags.span(
+                    ui.tags.i(class_="fa-solid fa-arrows-rotate", style="margin-right: 6px; font-size: 14px;"),
+                    "UPDATE (COMPARE DATA KEMARIN)"
+                ),
+                onclick="window.showGlobalSpinner(); Shiny.setInputValue('btn_update_compare_system', Math.random(), {priority: 'event'});",
+                class_="btn-red-gradient",
+                style="padding: 10px 20px; font-size: 13px; white-space: nowrap;"
+            ),
+            style="display: flex; justify-content: space-between; align-items: center; width: 100%; flex-wrap: wrap; gap: 12px; margin-bottom: 1rem;"
         ),
-        ui.h4("📤 2. Upload Dokumen Pendukung (Stok Berkurang)", style="font-size: 15px; font-weight: 800; color: #1A202C; margin-bottom: 0.5rem;"),
         ui.div(
-            custom_uploader_box("uploader_track", "Upload Stock Tracking"),
-            custom_uploader_box("uploader_rto_out", "Upload RTO OUT"),
-            style="display: flex; gap: 1rem; width: 100%; margin-bottom: 1.25rem; flex-wrap: wrap;"
+            ui.div(
+                ui.span("🏢 Pilih Cabang:", style="font-size: 11px; font-weight: 800; color: #4A5568; margin-bottom: 3px; display: block;"),
+                ui.tags.select(
+                    *[ui.tags.option(b, value=b, selected=(b == cur_branch)) for b in branch_choices],
+                    id="cs_branch_select",
+                    onchange="Shiny.setInputValue('change_cs_branch', this.value, {priority: 'event'})",
+                    style="width: 100%; padding: 8px 12px; border-radius: 8px; border: 1.5px solid #CBD5E0; font-weight: 700; font-size: 13px; background: white; cursor: pointer;"
+                ),
+                style="flex: 1; min-width: 220px;"
+            ),
+            ui.div(
+                ui.span("📅 Tanggal Compare (Default Kemarin / H-1):", style="font-size: 11px; font-weight: 800; color: #4A5568; margin-bottom: 3px; display: block;"),
+                ui.tags.input(
+                    type="date",
+                    id="cs_date_input",
+                    value=cur_date,
+                    onchange="Shiny.setInputValue('change_cs_date', this.value, {priority: 'event'})",
+                    style="width: 100%; padding: 7px 12px; border-radius: 8px; border: 1.5px solid #CBD5E0; font-weight: 700; font-size: 13px; background: white;"
+                ),
+                style="flex: 1; min-width: 220px;"
+            ),
+            style="display: flex; gap: 1rem; flex-wrap: wrap; width: 100%; margin-bottom: 0.75rem;"
         ),
-        ui.h4("📥 3. Upload Dokumen Pendukung (Stok Bertambah)", style="font-size: 15px; font-weight: 800; color: #1A202C; margin-bottom: 0.5rem;"),
-        ui.div(
-            custom_uploader_box("uploader_po", "Upload Purchase Order (PO)"),
-            custom_uploader_box("uploader_rto_in", "Upload RTO IN"),
-            custom_uploader_box("uploader_refund", "Upload Mutasi REFUND"),
-            style="display: flex; gap: 1rem; width: 100%; margin-bottom: 1.25rem; flex-wrap: wrap;"
-        ),
-        ui.output_ui("compare_system_action_btn_ui"),
-        style="width: 100%; background: white; padding: 1.5rem; border-radius: 12px; border: 1px solid #E2E8F0; margin-bottom: 1.5rem;"
+        ui.output_ui("cs_sync_status_ui"),
+        style="width: 100%; background: white; padding: 1.5rem; border-radius: 12px; border: 1px solid #E2E8F0; margin-bottom: 1.5rem; box-shadow: 0 2px 8px rgba(0,0,0,0.02);"
     )
-    return ui.div(upload_section, ui.output_ui("compare_system_results_container"), style="width: 100%; padding: 1rem;")
-    
+
+    return ui.div(
+        control_section,
+        ui.output_ui("compare_system_results_container"),
+        style="width: 100%; padding: 1rem;"
+    )
+        
 # ==============================================================================
 # VIEW 2: STOCK MINUS (BERSIH & KEMBALI KE ASLI)
 # ==============================================================================

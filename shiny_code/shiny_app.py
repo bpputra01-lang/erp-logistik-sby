@@ -317,18 +317,25 @@ def server(input: Inputs, output: Outputs, session: Session):
         elif cur == "Compare System":
             guide_body = ui.div(
                 ui.tags.details(
-                    ui.tags.summary("📋 Informasi Format File & Mapping"),
+                    ui.tags.summary("📋 Sumber Data Otomatis (Google Spreadsheet)"),
                     ui.div(
-                        ui.tags.strong("Kondisi Stok Berkurang (Sys1 > Sys2):"),
                         ui.tags.ul(
-                            ui.tags.li(ui.strong("Stock Tracking:"), " Kolom A=Invoice, Kolom B=SKU, Kolom G=BIN, Kolom K=Qty (Index 10)."),
-                            ui.tags.li(ui.strong("RTO Out:"), " Kolom A=No TF, Kolom D=SKU (Index 3), Kolom H=Qty (Index 7).")
+                            ui.tags.li(ui.strong("Stock BEFORE vs AFTER:"), " Membandingkan total QTY SYSTEM per SKU pada H-1 jam 06.00 (BEFORE) vs H-1 jam 23.00 (AFTER)."),
+                            ui.tags.li(ui.strong("PO:"), " Menggunakan kolom QTY RECEIVE."),
+                            ui.tags.li(ui.strong("TRACKING:"), " Menghitung status DONE, DONE ONLINE, dan yang mengandung WAITING."),
+                            ui.tags.li(ui.strong("TF IN & TF OUT:"), " Menghitung seluruh baris menggunakan kolom QTY TF."),
+                            ui.tags.li(ui.strong("MUTASI:"), " Menghitung seluruh baris menggunakan kolom QTY MTS."),
+                            ui.tags.li(ui.strong("ADJ:"), " Menghitung QTY SO - QTY SYS (+ untuk penambahan stok, - untuk pengurangan stok).")
                         ),
-                        ui.tags.strong("Kondisi Stok Bertambah (Sys2 > Sys1):"),
+                        class_="accordion-content"
+                    ), open=True
+                ),
+                ui.tags.details(
+                    ui.tags.summary("💡 Route Pengecekan Selisih"),
+                    ui.div(
                         ui.tags.ul(
-                            ui.tags.li(ui.strong("Purchase Order:"), " Kolom A=No PO, Kolom E=SKU (Index 4), Kolom M=Qty (Index 12)."),
-                            ui.tags.li(ui.strong("RTO In:"), " Kolom A=No TF, Kolom D=SKU (Index 3), Kolom H=Qty (Index 7)."),
-                            ui.tags.li(ui.strong("Mutasi Refund:"), " Kolom D=SKU (Index 3), Kolom K=Qty (Index 10).")
+                            ui.tags.li(ui.strong("Jika Penambahan Stock (+):"), " Cek PO ➔ TF IN ➔ MUTASI ➔ baru ADJUSTMENT (+)."),
+                            ui.tags.li(ui.strong("Jika Pengurangan Stock (-):"), " Cek TRACKING ➔ TF OUT ➔ baru ADJUSTMENT (-).")
                         ),
                         class_="accordion-content"
                     ), open=True
@@ -1003,13 +1010,7 @@ def server(input: Inputs, output: Outputs, session: Session):
             return ui.div(ui.tags.button(ui.tags.span(ui.tags.i(class_="fa-solid fa-play", style="margin-right: 6px; font-size: 14px;"), "COMPARE PUTAWAY"), onclick="window.showGlobalSpinner(); Shiny.setInputValue('btn_compare_putaway', Math.random(), {priority: 'event'});", class_="btn-red-gradient"), style="display: flex; justify-content: flex-end; width: 100%; margin-top: 0.5rem;")
         return ui.div(ui.tags.button(ui.tags.i(class_="fa-solid fa-lock", style="margin-right: 6px; font-size: 14px;"), "PILIH KEDUA FILE UNTUK MEMULAI", disabled=True, class_="btn-locked"), style="display: flex; justify-content: flex-end; width: 100%; margin-top: 0.5rem;")
 
-    @render.ui
-    def compare_system_action_btn_ui():
-        f1, f2 = input.uploader_sys1() if "uploader_sys1" in input else None, input.uploader_sys2() if "uploader_sys2" in input else None
-        if (f1 and len(f1) > 0) and (f2 and len(f2) > 0):
-            return ui.div(ui.tags.button(ui.tags.span(ui.tags.i(class_="fa-solid fa-play", style="margin-right: 6px; font-size: 14px;"), "RUN COMPARE"), onclick="window.showGlobalSpinner(); Shiny.setInputValue('btn_run_compare_system', Math.random(), {priority: 'event'});", class_="btn-red-gradient"), style="display: flex; justify-content: flex-end; width: 100%; margin-top: 0.5rem;")
-        return ui.div(ui.tags.button(ui.tags.i(class_="fa-solid fa-lock", style="margin-right: 6px; font-size: 14px;"), "PILIH FILE UTAMA (SYS 1 & SYS 2) UNTUK MEMULAI", disabled=True, class_="btn-locked"), style="display: flex; justify-content: flex-end; width: 100%; margin-top: 0.5rem;")
-    # Result Views
+        # Result Views
     @render.ui
     def compare_system_results_container():
         if not state.compare_sys_processed(): return ui.div()
@@ -1077,30 +1078,54 @@ def server(input: Inputs, output: Outputs, session: Session):
             style="width: 100%;"
         )
 
-    # Process Action Listeners
     @reactive.Effect
-    @reactive.event(input.btn_run_compare_system)
+    @reactive.event(input.change_cs_branch)
+    def _on_change_cs_branch():
+        val = input.change_cs_branch()
+        if val:
+            state.cs_selected_branch.set(val)
+
+    @reactive.Effect
+    @reactive.event(input.change_cs_date)
+    def _on_change_cs_date():
+        val = input.change_cs_date()
+        if val:
+            state.cs_selected_date.set(val)
+
+    @render.ui
+    def cs_sync_status_ui():
+        info_txt = state.cs_sync_info_text()
+        last_ts = state.cs_last_sync_time()
+        return ui.div(
+            ui.span(info_txt, style="font-size: 12px; font-weight: 700; color: #2B6CB0;"),
+            ui.span(f"Last Sync: {last_ts}", style="font-size: 11px; font-weight: 700; color: #718096;") if last_ts != "-" else ui.div(),
+            style="background: #F8FAFC; border: 1px solid #CBD5E0; border-radius: 8px; padding: 8px 12px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px;"
+        )
+
+    @reactive.Effect
+    @reactive.event(input.btn_update_compare_system)
     def _proc_compare_system():
-        f1, f2 = input.uploader_sys1(), input.uploader_sys2()
-        if not f1 or not f2:
-            state.error_modal_message.set("Pilih kedua file Stock System Start Shift & End Shift terlebih dahulu!")
-            state.show_error_modal.set(True)
-            return
-        succ, msg = state.process_compare_system(f1, f2, input.uploader_track(), input.uploader_po(), input.uploader_rto_in(), input.uploader_rto_out(), input.uploader_refund())
-        if succ: state.show_success_modal.set(True)
+        br = input.cs_branch_select() if "cs_branch_select" in input else state.cs_selected_branch()
+        dt = input.cs_date_input() if "cs_date_input" in input else state.cs_selected_date()
+        succ, msg = state.run_compare_system_from_gsheet(branch_name=br, target_date=dt, force_refresh=True)
+        ui.insert_ui(ui.tags.script("if (window.hideGlobalSpinner) window.hideGlobalSpinner();"), selector="head", where="beforeEnd")
+        if succ:
+            state.show_success_modal.set(True)
+            ui.notification_show(f"✅ {msg}", type="message", duration=4)
         else:
             state.error_modal_message.set(msg)
             state.show_error_modal.set(True)
 
-    @render.download(filename="selisih_stok_validated.xlsx")
+    @render.download(
+        filename=lambda: f"Compare_System_{state.cs_selected_branch().replace(' ', '_')}_{state.cs_selected_date()}.xlsx"
+    )
     def btn_dl_compare_system():
-        buf = io.BytesIO()
-        with pd.ExcelWriter(buf, engine='openpyxl') as writer:
-            state._raw_df_cs_diff.to_excel(writer, sheet_name='SELISIH_VALIDATED', index=False)
-            state._raw_df_cs_all.to_excel(writer, sheet_name='ALL_COMPARISON', index=False)
-        buf.seek(0)
-        yield buf.getvalue()
-
+        sheets_list = [
+            ("SELISIH_VALIDATED", getattr(state, "_raw_df_cs_diff", pd.DataFrame())),
+            ("ALL_COMPARISON", getattr(state, "_raw_df_cs_all", pd.DataFrame())),
+        ]
+        yield build_full_report_bytes(sheets_list)
+        
     @reactive.Effect
     @reactive.event(input.btn_save_ongkir_manual)
     def _save_manual():

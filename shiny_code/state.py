@@ -97,7 +97,15 @@ class AppState:
         self._raw_df_out = pd.DataFrame()
         self._raw_df_updated = pd.DataFrame()
 
-        # Compare System
+        # Compare System (Otomatis Google Spreadsheet)
+        self.cs_spreadsheet_id = "1CTV1zJnygGWoijRUnHaT28HbK2wKd6FlnAAtXSruML4"
+        self._cs_gsheet_xlsx_bytes = None
+        self._cs_gsheet_last_fetch = 0.0
+        self.cs_selected_branch = reactive.Value("JEZ SURABAYA")
+        self.cs_selected_date = reactive.Value((datetime.now(WIB) - timedelta(days=1)).strftime("%Y-%m-%d"))
+        self.cs_last_sync_time = reactive.Value("-")
+        self.cs_sync_info_text = reactive.Value("Pilih cabang & tanggal kemarin, lalu klik tombol UPDATE untuk menjalankan Compare System.")
+
         self.compare_sys_processed = reactive.Value(False)
         self.cs_total_checked = reactive.Value(0)
         self.cs_total_diff = reactive.Value(0)
@@ -108,22 +116,7 @@ class AppState:
         self.df_cs_rows = reactive.Value([])
         self._raw_df_cs_all = pd.DataFrame()
         self._raw_df_cs_diff = pd.DataFrame()
-
-        #list bin cycle count
-        # --- CYCLE COUNT STATE ---
-        self.cc_processed = reactive.Value(False)
-        self.cc_list_sub = reactive.Value([])
-        self.cc_list_brand = reactive.Value([])
-        self.cc_list_tier = reactive.Value([])
-        self.cc_total_bin = reactive.Value(0)
-        self.cc_total_sku = reactive.Value(0)
-        self.cc_total_qty = reactive.Value(0)
-        self.df_cc_headers = reactive.Value([])
-        self.df_cc_rows = reactive.Value([])
-        self._raw_df_cc_base = pd.DataFrame()
-        self._raw_df_cc_filtered = pd.DataFrame()
-        self._cc_col_mapping = {}
-
+        
         # --- PUTAWAY & PICKING AUDIT STATE ---
         self.ppa_processed = reactive.Value(False)
         self.ppa_total_picking_qty = reactive.Value(0)
@@ -1593,180 +1586,485 @@ class AppState:
             return True, "Compare Putaway berhasil diproses!"
         except Exception as e: return False, f"Gagal memproses file Putaway: {e}"
 
-    # --- Compare System Processing (Streamlit Logic) ---
-    def process_compare_system(self, f_sys1, f_sys2, f_track=None, f_po=None, f_rto_in=None, f_rto_out=None, f_refund=None):
+    # --- Compare System Otomatis dari Google Spreadsheet (06.00 vs 23.00 H-1) ---
+    def _get_cs_workbook_xlsx(self, force_refresh: bool = True):
+        sheet_id = self.cs_spreadsheet_id
+        xlsx_bytes = None
+        if (not force_refresh) and self._cs_gsheet_xlsx_bytes and (time.time() - self._cs_gsheet_last_fetch < 300):
+            xlsx_bytes = self._cs_gsheet_xlsx_bytes
+        else:
+            try:
+                xlsx_bytes = self._download_gsheet_xlsx(sheet_id)
+                if xlsx_bytes:
+                    self._cs_gsheet_xlsx_bytes = xlsx_bytes
+                    self._cs_gsheet_last_fetch = time.time()
+            except Exception as e_dl:
+                print("CS XLSX GSheet download error:", e_dl)
+                xlsx_bytes = None
+
+        if not xlsx_bytes:
+            return None
+        return pd.ExcelFile(io.BytesIO(xlsx_bytes), engine="openpyxl")
+
+    def _read_cs_tab_df(self, xl, tab_name: str) -> pd.DataFrame:
+        if not tab_name:
+            return pd.DataFrame()
+        if xl is not None:
+            matched = next((s for s in xl.sheet_names if s.strip().upper() == tab_name.strip().upper()), None)
+            if matched:
+                return pd.read_excel(xl, sheet_name=matched, dtype=str)
+            return pd.DataFrame()
         try:
-            df1, df2 = load_data_from_info(f_sys1), load_data_from_info(f_sys2)
-            if df1.empty or df2.empty: return False, "File Stock System Start Shift atau End Shift tidak boleh kosong!"
+            df_csv = self._fetch_gsheet_tab_csv(self.cs_spreadsheet_id, tab_name)
+            if df_csv is not None:
+                return df_csv
+        except Exception:
+            pass
+        try:
+            df_gs = self._fetch_gsheet_tab_gspread_fallback(self.cs_spreadsheet_id, tab_name)
+            return df_gs if df_gs is not None else pd.DataFrame()
+        except Exception:
+            return pd.DataFrame()
 
-            def prepare_sku_totals(df):
-                if df.empty: return pd.DataFrame(columns=['SKU', 'QTY'])
-                df_clean = df.copy()
-                if df_clean.shape[1] < 10: raise ValueError("File System kurang dari 10 kolom (Kolom J tidak ada).")
-                df_mapped = pd.DataFrame({
-                    'SKU': df_clean.iloc[:, 2].astype(str).str.strip().str.upper(),
-                    'QTY': pd.to_numeric(df_clean.iloc[:, 9], errors='coerce').fillna(0)
+    def run_compare_system_from_gsheet(self, branch_name: str = None, target_date: str = None, force_refresh: bool = True):
+        try:
+            import re
+
+            branch = str(branch_name or self.cs_selected_branch() or "JEZ SURABAYA").strip().upper()
+            t_date_raw = str(target_date or self.cs_selected_date() or (datetime.now(WIB) - timedelta(days=1)).strftime("%Y-%m-%d")).strip()
+
+            dt_parsed = pd.to_datetime(t_date_raw, errors="coerce")
+            if pd.isna(dt_parsed):
+                dt_parsed = pd.Timestamp.now(tz="Asia/Jakarta") - pd.Timedelta(days=1)
+            t_date = dt_parsed.strftime("%Y-%m-%d")
+            t_dmy = dt_parsed.strftime("%d-%m-%Y")
+
+            self.cs_selected_branch.set(branch)
+            self.cs_selected_date.set(t_date)
+
+            xl = self._get_cs_workbook_xlsx(force_refresh=force_refresh)
+            df_log = self._read_cs_tab_df(xl, "SNAPSHOT_LOG")
+
+            if df_log is None or df_log.empty:
+                return False, (
+                    "Gagal membaca tab 'SNAPSHOT_LOG' dari Google Spreadsheet! "
+                    "Pastikan akses Share Spreadsheet 'Anyone with the link (Viewer)' aktif."
+                )
+
+            df_log = df_log.copy()
+            df_log.columns = [str(c).strip().lower() for c in df_log.columns]
+
+            def norm_ymd(v):
+                s = str(v or "").strip()
+                if not s:
+                    return ""
+                m = re.match(r"^(\d{4})-(\d{2})-(\d{2})", s)
+                if m:
+                    return f"{m.group(1)}-{m.group(2)}-{m.group(3)}"
+                dt_v = pd.to_datetime(s, dayfirst=True, errors="coerce")
+                return dt_v.strftime("%Y-%m-%d") if pd.notna(dt_v) else ""
+
+            df_log["_branch_up"] = df_log["branch"].fillna("").astype(str).str.strip().str.upper()
+            df_log["_phase_up"] = df_log["phase"].fillna("").astype(str).str.strip().str.upper()
+            df_log["_date_ymd"] = df_log["snapshot_date"].apply(norm_ymd)
+            df_log["_sched"] = df_log["schedule_time"].fillna("").astype(str).str.strip() if "schedule_time" in df_log.columns else ""
+
+            df_log_filtered = df_log[(df_log["_branch_up"] == branch) & (df_log["_date_ymd"] == t_date)].copy()
+
+            BRANCH_TITLE_MAP = {
+                "JEZ SURABAYA": "Surabaya",
+                "JEZ SIDOARJO": "Sidoarjo",
+                "JEZ SEMARANG": "Semarang",
+                "ONLINE HUB SURABAYA": "Online Hub Surabaya",
+            }
+            br_title = BRANCH_TITLE_MAP.get(branch, branch.replace("JEZ ", "").title())
+
+            def fetch_phase(phase_code: str, preferred_time: str = ""):
+                sub = df_log_filtered[df_log_filtered["_phase_up"] == phase_code]
+                if not sub.empty and preferred_time:
+                    sub_t = sub[sub["_sched"].str.contains(preferred_time, na=False)]
+                    if not sub_t.empty:
+                        sub = sub_t
+
+                if not sub.empty:
+                    row_l = sub.iloc[0]
+                    sh_name = str(row_l.get("sheet_name", "")).strip()
+                    tot_rows = safe_int(row_l.get("total_rows", -1), -1)
+                    if tot_rows == 0:
+                        return pd.DataFrame(), sh_name, 0
+                    df_p = self._read_cs_tab_df(xl, sh_name)
+                    return df_p, sh_name, len(df_p)
+
+                # Fallback bila baris phase tidak tercatat di log
+                if phase_code == "BEFORE":
+                    cand_sh = f"{t_dmy} {br_title} 06.00"
+                elif phase_code == "AFTER":
+                    cand_sh = f"{t_dmy} {br_title} 23.00"
+                else:
+                    cand_sh = f"{t_dmy} {br_title} {phase_code.replace('_', ' ')} 23.00"
+                df_p = self._read_cs_tab_df(xl, cand_sh)
+                return df_p, cand_sh, len(df_p)
+
+            df1, sh_before, cnt_before = fetch_phase("BEFORE", "06")
+            df2, sh_after, cnt_after = fetch_phase("AFTER", "23")
+
+            if df1.empty or df2.empty:
+                return False, (
+                    f"Data Stock BEFORE (06.00) atau AFTER (23.00) untuk {branch} tanggal {t_date} "
+                    f"kosong atau tidak ditemukan! (BEFORE: '{sh_before}' = {cnt_before} baris, AFTER: '{sh_after}' = {cnt_after} baris)"
+                )
+
+            df_track_raw, sh_track, cnt_track = fetch_phase("TRACKING", "23")
+            df_po_raw, sh_po, cnt_po = fetch_phase("PO", "23")
+            df_tfin_raw, sh_tfin, cnt_tfin = fetch_phase("TF_IN", "23")
+            df_tfout_raw, sh_tfout, cnt_tfout = fetch_phase("TF_OUT", "23")
+            df_mut_raw, sh_mut, cnt_mut = fetch_phase("MUTASI", "23")
+            df_adj_raw, sh_adj, cnt_adj = fetch_phase("ADJ", "23")
+
+            # --- Helper Bersih Data & Pencarian Kolom Dinamis ---
+            def clean_sku_val(val) -> str:
+                if pd.isna(val) or val is None:
+                    return ""
+                s = str(val).strip().upper()
+                if s.endswith(".0") and s[:-2].replace(".", "", 1).isdigit():
+                    s = s[:-2]
+                return "" if s in ("", "NAN", "NONE", "-") else s
+
+            def norm_sku_key(val) -> str:
+                s = clean_sku_val(val)
+                if not s:
+                    return ""
+                if s.isdigit():
+                    s_lstrip = s.lstrip("0")
+                    return s_lstrip if s_lstrip else "0"
+                return s
+
+            def clean_bin_val(val) -> str:
+                if pd.isna(val) or val is None:
+                    return ""
+                s = str(val).replace("[", "").replace("]", "").strip().upper()
+                return "" if s in ("", "NAN", "NONE") else s
+
+            def to_num_series(ser) -> pd.Series:
+                return pd.to_numeric(
+                    ser.fillna("0").astype(str).str.strip().str.replace(",", "", regex=False),
+                    errors="coerce"
+                ).fillna(0)
+
+            def get_col_flex(df_in: pd.DataFrame, exact_names: list, contains_names: list, default_idx: int):
+                col_map = {str(c).strip().upper(): c for c in df_in.columns}
+                for nm in exact_names:
+                    if nm.upper() in col_map:
+                        return df_in[col_map[nm.upper()]]
+                for kw in contains_names:
+                    for c_up, orig_c in col_map.items():
+                        if kw.upper() in c_up:
+                            return df_in[orig_c]
+                if df_in.shape[1] > default_idx:
+                    return df_in.iloc[:, default_idx]
+                return pd.Series("", index=df_in.index)
+
+            preferred_sku_map = {}
+            item_name_map = {}
+
+            def register_sku_meta(sku_raw: str, name_val: str = ""):
+                s_c = clean_sku_val(sku_raw)
+                s_k = norm_sku_key(s_c)
+                if not s_k:
+                    return
+                prev = preferred_sku_map.get(s_k)
+                if prev is None or len(s_c) > len(prev):
+                    preferred_sku_map[s_k] = s_c
+                nm = str(name_val or "").strip()
+                if nm and nm not in ("-", "NAN", "NONE") and s_k not in item_name_map:
+                    item_name_map[s_k] = nm
+
+            def prepare_sku_totals(df_stk: pd.DataFrame) -> pd.DataFrame:
+                if df_stk.empty:
+                    return pd.DataFrame(columns=["SKU_KEY", "QTY"])
+                s_ser = get_col_flex(df_stk, ["SKU", "BARCODE"], ["SKU", "BARCODE"], 2).apply(clean_sku_val)
+                # Cari QTY SYSTEM secara presisi (hindari tertukar dengan QTY SO)
+                qty_col_name = next(
+                    (c for c in df_stk.columns if str(c).strip().upper() in ["QTY SYSTEM", "QTY SYS", "SYSTEM QTY"]),
+                    next((c for c in df_stk.columns if "QTY" in str(c).strip().upper() and "SO" not in str(c).strip().upper()), None)
+                )
+                q_raw = df_stk[qty_col_name] if qty_col_name else df_stk.iloc[:, 9]
+                q_ser = to_num_series(q_raw)
+
+                nm_ser = get_col_flex(df_stk, ["ITEM NAME", "ARTIKEL"], ["ITEM NAME", "ARTIKEL"], 4).fillna("").astype(str).str.strip()
+                vr_ser = get_col_flex(df_stk, ["VARIANT", "SIZE"], ["VARIANT", "SIZE"], 5).fillna("").astype(str).str.strip()
+
+                for s_v, nm_v, vr_v in zip(s_ser, nm_ser, vr_ser):
+                    if not s_v:
+                        continue
+                    full_nm = f"{nm_v} [{vr_v}]" if (vr_v and vr_v not in ("-", "NAN", "NONE")) else nm_v
+                    register_sku_meta(s_v, full_nm)
+
+                df_m = pd.DataFrame({"SKU_KEY": s_ser.apply(norm_sku_key), "QTY": q_ser})
+                df_m = df_m[df_m["SKU_KEY"] != ""]
+                return df_m.groupby("SKU_KEY", as_index=False)["QTY"].sum()
+
+            data1 = prepare_sku_totals(df1)
+            data2 = prepare_sku_totals(df2)
+
+            if data1.empty or data2.empty:
+                return False, "Data SKU di Stock BEFORE atau AFTER kosong setelah diparsing!"
+
+            comparison = pd.merge(data1, data2, on="SKU_KEY", how="outer", suffixes=("_Before", "_After")).fillna(0)
+            comparison = comparison[(comparison["QTY_Before"] >= 0) & (comparison["QTY_After"] >= 0)].copy()
+            # DIFF = AFTER (23.00) - BEFORE (06.00): (+) = Penambahan Stock, (-) = Pengurangan Stock
+            comparison["DIFF"] = comparison["QTY_After"] - comparison["QTY_Before"]
+            comparison["SKU"] = comparison["SKU_KEY"].map(preferred_sku_map).fillna(comparison["SKU_KEY"])
+            comparison["ITEM_NAME"] = comparison["SKU_KEY"].map(item_name_map).fillna("-")
+
+            discrepancies = comparison[comparison["DIFF"] != 0].copy()
+
+            # --- Siapkan 6 DataFrame Pendukung ---
+            # 1. PO (Penambahan: pakai QTY RECEIVE)
+            df_po_clean = pd.DataFrame(columns=["NO_PO", "SKU_KEY", "QTY"])
+            if df_po_raw is not None and not df_po_raw.empty and not discrepancies.empty:
+                p_no = get_col_flex(df_po_raw, ["NO PO"], ["NO PO"], 0).fillna("-").astype(str).str.strip()
+                p_sku = get_col_flex(df_po_raw, ["SKU"], ["SKU", "BARCODE"], 6).apply(norm_sku_key)
+                p_qty = to_num_series(get_col_flex(df_po_raw, ["QTY RECEIVE"], ["RECEIVE"], 12))
+                df_po_clean = pd.DataFrame({"NO_PO": p_no, "SKU_KEY": p_sku, "QTY": p_qty})
+                df_po_clean = df_po_clean[(df_po_clean["SKU_KEY"] != "") & (df_po_clean["QTY"] > 0)]
+
+            # 2. TF IN (Penambahan: cek semua, pakai QTY TF)
+            df_tfin_clean = pd.DataFrame(columns=["NO_TF", "SKU_KEY", "BIN", "QTY"])
+            if df_tfin_raw is not None and not df_tfin_raw.empty and not discrepancies.empty:
+                ti_no = get_col_flex(df_tfin_raw, ["NO TF"], ["NO TF"], 0).fillna("-").astype(str).str.strip()
+                ti_sku = get_col_flex(df_tfin_raw, ["SKU"], ["SKU", "BARCODE"], 3).apply(norm_sku_key)
+                ti_bin = get_col_flex(df_tfin_raw, ["BIN"], ["BIN"], 5).apply(clean_bin_val)
+                ti_qty = to_num_series(get_col_flex(df_tfin_raw, ["QTY TF"], ["QTY TF"], 6))
+                df_tfin_clean = pd.DataFrame({"NO_TF": ti_no, "SKU_KEY": ti_sku, "BIN": ti_bin, "QTY": ti_qty})
+                df_tfin_clean = df_tfin_clean[(df_tfin_clean["SKU_KEY"] != "") & (df_tfin_clean["QTY"] > 0)]
+
+            # 3. MUTASI (Penambahan: tanpa filter, pakai QTY MTS)
+            df_mut_clean = pd.DataFrame(columns=["SKU_KEY", "BIN", "CATATAN", "QTY"])
+            if df_mut_raw is not None and not df_mut_raw.empty and not discrepancies.empty:
+                m_sku = get_col_flex(df_mut_raw, ["SKU"], ["SKU", "BARCODE"], 3).apply(norm_sku_key)
+                m_qty = to_num_series(get_col_flex(df_mut_raw, ["QTY MTS"], ["QTY MTS", "QTY"], 7))
+                m_bin = get_col_flex(df_mut_raw, ["BIN TUJUAN"], ["BIN TUJUAN"], 9).apply(clean_bin_val)
+                m_cat = get_col_flex(df_mut_raw, ["CATATAN", "NOTE"], ["CATATAN", "NOTE"], 10).fillna("").astype(str).str.strip()
+                df_mut_clean = pd.DataFrame({"SKU_KEY": m_sku, "BIN": m_bin, "CATATAN": m_cat, "QTY": m_qty})
+                df_mut_clean = df_mut_clean[(df_mut_clean["SKU_KEY"] != "") & (df_mut_clean["QTY"] > 0)]
+
+            # 4. TRACKING (Pengurangan: STATUS == DONE, DONE ONLINE, atau mengandung WAITING)
+            df_track_clean = pd.DataFrame(columns=["INVOICE", "SKU_KEY", "BIN", "STATUS", "QTY"])
+            if df_track_raw is not None and not df_track_raw.empty and not discrepancies.empty:
+                tr_sku = get_col_flex(df_track_raw, ["SKU"], ["SKU", "BARCODE"], 2).apply(norm_sku_key)
+                tr_inv = get_col_flex(df_track_raw, ["INVOICE"], ["INVOICE"], 4).fillna("-").astype(str).str.strip()
+                tr_qty = to_num_series(get_col_flex(df_track_raw, ["QTY"], ["QTY"], 6))
+                tr_bin = get_col_flex(df_track_raw, ["LOKASI", "BIN"], ["LOKASI", "BIN"], 7).apply(clean_bin_val)
+                tr_stat = get_col_flex(df_track_raw, ["STATUS"], ["STATUS"], 8).fillna("").astype(str).str.strip().str.upper()
+
+                mask_st = tr_stat.isin(["DONE", "DONE ONLINE"]) | tr_stat.str.contains("WAITING", na=False)
+                df_track_clean = pd.DataFrame({
+                    "INVOICE": tr_inv, "SKU_KEY": tr_sku, "BIN": tr_bin, "STATUS": tr_stat, "QTY": tr_qty
                 })
-                return df_mapped.groupby('SKU', as_index=False)['QTY'].sum()
+                df_track_clean = df_track_clean[mask_st & (df_track_clean["SKU_KEY"] != "") & (df_track_clean["QTY"] > 0)]
 
-            data1, data2 = prepare_sku_totals(df1), prepare_sku_totals(df2)
-            if data1.empty or data2.empty: return False, "Data SKU di File Utama kosong setelah diparsing!"
+            # 5. TF OUT (Pengurangan: cek semua, pakai QTY TF)
+            df_tfout_clean = pd.DataFrame(columns=["NO_TF", "SKU_KEY", "BIN", "QTY"])
+            if df_tfout_raw is not None and not df_tfout_raw.empty and not discrepancies.empty:
+                to_no = get_col_flex(df_tfout_raw, ["NO TF"], ["NO TF"], 0).fillna("-").astype(str).str.strip()
+                to_sku = get_col_flex(df_tfout_raw, ["SKU"], ["SKU", "BARCODE"], 3).apply(norm_sku_key)
+                to_bin = get_col_flex(df_tfout_raw, ["BIN"], ["BIN"], 5).apply(clean_bin_val)
+                to_qty = to_num_series(get_col_flex(df_tfout_raw, ["QTY TF"], ["QTY TF"], 6))
+                df_tfout_clean = pd.DataFrame({"NO_TF": to_no, "SKU_KEY": to_sku, "BIN": to_bin, "QTY": to_qty})
+                df_tfout_clean = df_tfout_clean[(df_tfout_clean["SKU_KEY"] != "") & (df_tfout_clean["QTY"] > 0)]
 
-            data1['SKU'] = data1['SKU'].astype(str).str.strip().str.upper()
-            data2['SKU'] = data2['SKU'].astype(str).str.strip().str.upper()
-            comparison = pd.merge(data1, data2, on='SKU', how='outer', suffixes=('_Sys1', '_Sys2')).fillna(0)
-            comparison = comparison[(comparison['QTY_Sys1'] >= 0) & (comparison['QTY_Sys2'] >= 0)].copy()
-            comparison['DIFF'] = comparison['QTY_Sys1'] - comparison['QTY_Sys2']
-            discrepancies = comparison[comparison['DIFF'] != 0].copy()
+            # 6. ADJ (QTY SO - QTY SYS: (+) untuk Penambahan, (-) untuk Pengurangan)
+            df_adj_plus = pd.DataFrame(columns=["NO_ADJ", "SKU_KEY", "BIN", "QTY"])
+            df_adj_minus = pd.DataFrame(columns=["NO_ADJ", "SKU_KEY", "BIN", "QTY"])
+            if df_adj_raw is not None and not df_adj_raw.empty and not discrepancies.empty:
+                a_no = get_col_flex(df_adj_raw, ["NO ADJ"], ["NO ADJ"], 0).fillna("-").astype(str).str.strip()
+                a_bin = get_col_flex(df_adj_raw, ["BIN"], ["BIN"], 2).apply(clean_bin_val)
+                a_sku = get_col_flex(df_adj_raw, ["SKU"], ["SKU", "BARCODE"], 4).apply(norm_sku_key)
+                a_sys = to_num_series(get_col_flex(df_adj_raw, ["QTY SYS", "QTY SYSTEM"], ["QTY SYS"], 11))
+                a_so = to_num_series(get_col_flex(df_adj_raw, ["QTY SO"], ["QTY SO"], 12))
+                a_diff = a_so - a_sys
 
-            df_track_clean = pd.DataFrame(columns=['INVOICE', 'SKU', 'BIN', 'QTY'])
-            if f_track and not discrepancies.empty:
-                df_track = load_data_from_info(f_track)
-                if not df_track.empty and df_track.shape[1] >= 11:
-                    df_track_clean = pd.DataFrame({
-                        'INVOICE': df_track.iloc[:, 0].astype(str).str.strip(),
-                        'SKU': df_track.iloc[:, 1].astype(str).str.strip().str.upper(),
-                        'BIN': df_track.iloc[:, 6].astype(str).str.strip().str.upper(),
-                        'QTY': pd.to_numeric(df_track.iloc[:, 10], errors='coerce').fillna(0)
-                    })
+                df_adj_all = pd.DataFrame({"NO_ADJ": a_no, "SKU_KEY": a_sku, "BIN": a_bin, "DIFF": a_diff})
+                df_adj_all = df_adj_all[(df_adj_all["SKU_KEY"] != "") & (df_adj_all["DIFF"] != 0)]
+                if not df_adj_all.empty:
+                    df_adj_plus = df_adj_all[df_adj_all["DIFF"] > 0].copy()
+                    df_adj_plus["QTY"] = df_adj_plus["DIFF"]
 
-            df_rto_out_clean = pd.DataFrame(columns=['NO_TF', 'SKU', 'QTY'])
-            if f_rto_out and not discrepancies.empty:
-                df_rto_out_df = load_data_from_info(f_rto_out)
-                if not df_rto_out_df.empty and df_rto_out_df.shape[1] >= 8:
-                    df_rto_out_clean = pd.DataFrame({
-                        'NO_TF': df_rto_out_df.iloc[:, 0].astype(str).str.strip(),
-                        'SKU': df_rto_out_df.iloc[:, 3].astype(str).str.strip().str.upper(),
-                        'QTY': pd.to_numeric(df_rto_out_df.iloc[:, 7], errors='coerce').fillna(0)
-                    })
+                    df_adj_minus = df_adj_all[df_adj_all["DIFF"] < 0].copy()
+                    df_adj_minus["QTY"] = df_adj_minus["DIFF"].abs()
 
-            df_po_clean = pd.DataFrame(columns=['NO_PO', 'SKU', 'QTY'])
-            if f_po and not discrepancies.empty:
-                df_po = load_data_from_info(f_po)
-                if not df_po.empty and df_po.shape[1] >= 13:
-                    df_po_clean = pd.DataFrame({
-                        'NO_PO': df_po.iloc[:, 0].astype(str).str.strip(),
-                        'SKU': df_po.iloc[:, 4].astype(str).str.strip().str.upper(),
-                        'QTY': pd.to_numeric(df_po.iloc[:, 12], errors='coerce').fillna(0)
-                    })
-
-            df_rto_in_clean = pd.DataFrame(columns=['NO_TF', 'SKU', 'QTY'])
-            if f_rto_in and not discrepancies.empty:
-                df_rto_in_df = load_data_from_info(f_rto_in)
-                if not df_rto_in_df.empty and df_rto_in_df.shape[1] >= 8:
-                    df_rto_in_clean = pd.DataFrame({
-                        'NO_TF': df_rto_in_df.iloc[:, 0].astype(str).str.strip(),
-                        'SKU': df_rto_in_df.iloc[:, 3].astype(str).str.strip().str.upper(),
-                        'QTY': pd.to_numeric(df_rto_in_df.iloc[:, 7], errors='coerce').fillna(0)
-                    })
-
-            df_refund_clean = pd.DataFrame(columns=['SKU', 'QTY'])
-            if f_refund and not discrepancies.empty:
-                df_refund_df = load_data_from_info(f_refund)
-                if not df_refund_df.empty and df_refund_df.shape[1] >= 11:
-                    df_refund_clean = pd.DataFrame({
-                        'SKU': df_refund_df.iloc[:, 3].astype(str).str.strip().str.upper(),
-                        'QTY': pd.to_numeric(df_refund_df.iloc[:, 10], errors='coerce').fillna(0)
-                    })
-
+            # --- Eksekusi Route Pengecekan per SKU Selisih ---
             status_list, doc_reference_list, track_bin_list, total_found_qty_list = [], [], [], []
 
-            for idx, row in discrepancies.iterrows():
-                target_sku, actual_diff = str(row['SKU']).strip().upper(), row['DIFF']
+            for _, row in discrepancies.iterrows():
+                target_sku = row["SKU_KEY"]
+                actual_diff = float(row["DIFF"])
                 needed_qty = abs(actual_diff)
-                docs_found, bins_found, accumulated_qty = [], [], 0
+                docs_found, bins_found, accumulated_qty = [], [], 0.0
 
-                if actual_diff < 0:
+                if actual_diff > 0:
+                    # ROUTE PENAMBAHAN STOCK: 1. PO -> 2. TF IN -> 3. MUTASI -> 4. BARU ADJUSTMENT (+)
                     if not df_po_clean.empty:
-                        match_po = df_po_clean[df_po_clean['SKU'] == target_sku]
-                        if not match_po.empty:
-                            docs_found.append(f"PO:{'/'.join(map(str, match_po['NO_PO'].unique()))}")
-                            accumulated_qty += match_po['QTY'].sum()
-                    if not df_rto_in_clean.empty:
-                        match_rto_in = df_rto_in_clean[df_rto_in_clean['SKU'] == target_sku]
-                        if not match_rto_in.empty:
-                            docs_found.append(f"RTO_IN:{'/'.join(map(str, match_rto_in['NO_TF'].unique()))}")
-                            accumulated_qty += match_rto_in['QTY'].sum()
-                    if not df_refund_clean.empty:
-                        match_refund = df_refund_clean[df_refund_clean['SKU'] == target_sku]
-                        if not match_refund.empty:
-                            docs_found.append("REFUND:Found")
-                            accumulated_qty += match_refund['QTY'].sum()
+                        m_po = df_po_clean[df_po_clean["SKU_KEY"] == target_sku]
+                        if not m_po.empty:
+                            docs_found.append(f"PO:{'/'.join(map(str, m_po['NO_PO'].unique()))}")
+                            accumulated_qty += float(m_po["QTY"].sum())
 
-                    if accumulated_qty == 0: final_status = "PENAMBAHAN STOK (NO HISTORY)"
-                    elif accumulated_qty >= needed_qty: final_status = "DONE MASUK"
-                    else: final_status = "MASUK QTY MISSMATCH"
-                    track_bin_list.append("-")
+                    if not df_tfin_clean.empty:
+                        m_ti = df_tfin_clean[df_tfin_clean["SKU_KEY"] == target_sku]
+                        if not m_ti.empty:
+                            docs_found.append(f"TF_IN:{'/'.join(map(str, m_ti['NO_TF'].unique()))}")
+                            ti_bins = [b for b in m_ti["BIN"].unique() if b]
+                            if ti_bins:
+                                bins_found.append("/".join(ti_bins))
+                            accumulated_qty += float(m_ti["QTY"].sum())
+
+                    if not df_mut_clean.empty:
+                        m_mut = df_mut_clean[df_mut_clean["SKU_KEY"] == target_sku]
+                        if not m_mut.empty:
+                            cats = [c for c in m_mut["CATATAN"].unique() if c]
+                            docs_found.append(f"MUTASI:{'/'.join(cats)}" if cats else "MUTASI:Found")
+                            mut_bins = [b for b in m_mut["BIN"].unique() if b]
+                            if mut_bins:
+                                bins_found.append("/".join(mut_bins))
+                            accumulated_qty += float(m_mut["QTY"].sum())
+
+                    used_adj_only = False
+                    if accumulated_qty < needed_qty and not df_adj_plus.empty:
+                        m_ap = df_adj_plus[df_adj_plus["SKU_KEY"] == target_sku]
+                        if not m_ap.empty:
+                            used_adj_only = (accumulated_qty == 0)
+                            docs_found.append(f"ADJ+:{'/'.join(map(str, m_ap['NO_ADJ'].unique()))}")
+                            ap_bins = [b for b in m_ap["BIN"].unique() if b]
+                            if ap_bins:
+                                bins_found.append("/".join(ap_bins))
+                            accumulated_qty += float(m_ap["QTY"].sum())
+
+                    if accumulated_qty == 0:
+                        final_status = "PENAMBAHAN STOK (NO HISTORY)"
+                    elif accumulated_qty >= needed_qty:
+                        final_status = "DONE MASUK (ADJ +)" if used_adj_only else "DONE MASUK"
+                    else:
+                        final_status = "MASUK QTY MISSMATCH"
+
                 else:
+                    # ROUTE PENGURANGAN STOCK: 1. TRACKING -> 2. TF OUT -> 3. BARU ADJUSTMENT (-)
                     if not df_track_clean.empty:
-                        match_track = df_track_clean[df_track_clean['SKU'] == target_sku]
-                        if not match_track.empty:
-                            docs_found.append(f"TRACK:{'/'.join(map(str, match_track['INVOICE'].unique()))}")
-                            if match_track['BIN'].any(): bins_found.append("/".join(map(str, match_track['BIN'].unique())))
-                            accumulated_qty += match_track['QTY'].sum()
-                    if not df_rto_out_clean.empty:
-                        match_rto_out = df_rto_out_clean[df_rto_out_clean['SKU'] == target_sku]
-                        if not match_rto_out.empty:
-                            docs_found.append(f"RTO_OUT:{'/'.join(map(str, match_rto_out['NO_TF'].unique()))}")
-                            bins_found.append("RTO_OUT")
-                            accumulated_qty += match_rto_out['QTY'].sum()
+                        m_tr = df_track_clean[df_track_clean["SKU_KEY"] == target_sku]
+                        if not m_tr.empty:
+                            inv_labels = []
+                            for inv_v, st_v in zip(m_tr["INVOICE"], m_tr["STATUS"]):
+                                if inv_v and inv_v not in ("-", "NAN", "NONE"):
+                                    inv_labels.append(str(inv_v))
+                                else:
+                                    inv_labels.append(str(st_v))
+                            uniq_inv = list(dict.fromkeys(inv_labels))
+                            docs_found.append(f"TRACK:{'/'.join(uniq_inv)}")
+                            tr_bins = [b for b in m_tr["BIN"].unique() if b]
+                            if tr_bins:
+                                bins_found.append("/".join(tr_bins))
+                            accumulated_qty += float(m_tr["QTY"].sum())
 
-                    if accumulated_qty == 0: final_status = "NO SALES (PERLU CEK ADJ)"
-                    elif accumulated_qty >= needed_qty: final_status = "DONE TERJUAL"
-                    else: final_status = "KELUAR QTY MISSMATCH"
-                    track_bin_list.append(", ".join(bins_found) if bins_found else "-")
+                    if not df_tfout_clean.empty:
+                        m_to = df_tfout_clean[df_tfout_clean["SKU_KEY"] == target_sku]
+                        if not m_to.empty:
+                            docs_found.append(f"TF_OUT:{'/'.join(map(str, m_to['NO_TF'].unique()))}")
+                            to_bins = [b for b in m_to["BIN"].unique() if b]
+                            bins_found.append("/".join(to_bins) if to_bins else "TF_OUT")
+                            accumulated_qty += float(m_to["QTY"].sum())
+
+                    used_adj_only = False
+                    if accumulated_qty < needed_qty and not df_adj_minus.empty:
+                        m_am = df_adj_minus[df_adj_minus["SKU_KEY"] == target_sku]
+                        if not m_am.empty:
+                            used_adj_only = (accumulated_qty == 0)
+                            docs_found.append(f"ADJ-:{'/'.join(map(str, m_am['NO_ADJ'].unique()))}")
+                            am_bins = [b for b in m_am["BIN"].unique() if b]
+                            if am_bins:
+                                bins_found.append("/".join(am_bins))
+                            accumulated_qty += float(m_am["QTY"].sum())
+
+                    if accumulated_qty == 0:
+                        final_status = "NO SALES (PERLU CEK ADJ)"
+                    elif accumulated_qty >= needed_qty:
+                        final_status = "DONE KELUAR (ADJ -)" if used_adj_only else "DONE TERJUAL"
+                    else:
+                        final_status = "KELUAR QTY MISSMATCH"
 
                 status_list.append(final_status)
                 doc_reference_list.append(", ".join(docs_found) if docs_found else "-")
+                track_bin_list.append(", ".join(list(dict.fromkeys(bins_found))) if bins_found else "-")
                 total_found_qty_list.append(accumulated_qty)
 
-            discrepancies['TRACK_INVOICE'] = doc_reference_list
-            discrepancies['TRACK_BIN'] = track_bin_list
-            discrepancies['TRACK_QTY'] = total_found_qty_list
-            discrepancies['STATUS_CHECK'] = status_list
+            discrepancies["TRACK_INVOICE"] = doc_reference_list
+            discrepancies["TRACK_BIN"] = track_bin_list
+            discrepancies["TRACK_QTY"] = total_found_qty_list
+            discrepancies["STATUS_CHECK"] = status_list
+
+            match_statuses = ["DONE MASUK", "DONE MASUK (ADJ +)", "DONE TERJUAL", "DONE KELUAR (ADJ -)"]
+            unmatch_statuses = ["MASUK QTY MISSMATCH", "KELUAR QTY MISSMATCH"]
+            no_hist_statuses = ["PENAMBAHAN STOK (NO HISTORY)", "NO SALES (PERLU CEK ADJ)"]
 
             self.cs_total_checked.set(len(comparison))
             self.cs_total_diff.set(len(discrepancies))
-            if not discrepancies.empty and 'STATUS_CHECK' in discrepancies.columns:
-                self.cs_match_count.set(len(discrepancies[discrepancies['STATUS_CHECK'].isin(["DONE MASUK", "DONE TERJUAL"])]))
-                self.cs_unmatch_count.set(len(discrepancies[discrepancies['STATUS_CHECK'].isin(["MASUK QTY MISSMATCH", "KELUAR QTY MISSMATCH"])]))
-                self.cs_no_sales_count.set(len(discrepancies[discrepancies['STATUS_CHECK'].isin(["PENAMBAHAN STOK (NO HISTORY)", "NO SALES (PERLU CEK ADJ)"])]))
+            if not discrepancies.empty:
+                self.cs_match_count.set(len(discrepancies[discrepancies["STATUS_CHECK"].isin(match_statuses)]))
+                self.cs_unmatch_count.set(len(discrepancies[discrepancies["STATUS_CHECK"].isin(unmatch_statuses)]))
+                self.cs_no_sales_count.set(len(discrepancies[discrepancies["STATUS_CHECK"].isin(no_hist_statuses)]))
             else:
                 self.cs_match_count.set(0)
                 self.cs_unmatch_count.set(0)
                 self.cs_no_sales_count.set(0)
-# Tambahkan fungsi format angka pintar:
-            def format_smart_num(val):
+
+            def format_smart_num(val, show_plus=False):
                 try:
                     if pd.isna(val) or val is None or val == "":
                         return ""
                     f_val = float(val)
-                    # Jika angka bulat (misal 1.0, 25.0) -> ubah jadi integer '1', '25'
                     if f_val.is_integer():
-                        return str(int(f_val))
-                    # Jika ada komanya (misal 1.5, 2.75) -> pertahankan komanya
-                    return f"{f_val:g}"
+                        i_val = int(f_val)
+                        return f"{i_val:+d}" if (show_plus and i_val != 0) else str(i_val)
+                    return f"{f_val:+g}" if (show_plus and f_val != 0) else f"{f_val:g}"
                 except (ValueError, TypeError):
                     return str(val)
 
-            ordered_cols = ['SKU', 'QTY_Sys1', 'QTY_Sys2', 'DIFF', 'TRACK_INVOICE', 'TRACK_BIN', 'TRACK_QTY', 'STATUS_CHECK']
-            display_df = discrepancies[[c for c in ordered_cols if c in discrepancies.columns]].copy()
+            raw_all_df = comparison[["SKU", "ITEM_NAME", "QTY_Before", "QTY_After", "DIFF"]].rename(
+                columns={"QTY_Before": "QTY_BEFORE (06.00)", "QTY_After": "QTY_AFTER (23.00)"}
+            ).copy()
 
-            # Bersihkan angka .0 di kolom QTY dan DIFF
-            for col in ['QTY_Sys1', 'QTY_Sys2', 'DIFF', 'TRACK_QTY']:
+            raw_diff_df = discrepancies[[
+                "SKU", "ITEM_NAME", "QTY_Before", "QTY_After", "DIFF",
+                "TRACK_INVOICE", "TRACK_BIN", "TRACK_QTY", "STATUS_CHECK"
+            ]].rename(
+                columns={"QTY_Before": "QTY_BEFORE (06.00)", "QTY_After": "QTY_AFTER (23.00)"}
+            ).copy()
+
+            display_df = raw_diff_df.copy()
+            for col in ["QTY_BEFORE (06.00)", "QTY_AFTER (23.00)", "TRACK_QTY"]:
                 if col in display_df.columns:
-                    display_df[col] = display_df[col].apply(format_smart_num)
+                    display_df[col] = display_df[col].apply(lambda x: format_smart_num(x, False))
+            if "DIFF" in display_df.columns:
+                display_df["DIFF"] = display_df["DIFF"].apply(lambda x: format_smart_num(x, True))
 
-            self._raw_df_cs_all = comparison
-            self._raw_df_cs_diff = display_df
-            self.df_cs_headers.set(display_df.columns.tolist() if not display_df.empty else [])
+            self._raw_df_cs_all = raw_all_df
+            self._raw_df_cs_diff = raw_diff_df
+            self.df_cs_headers.set(display_df.columns.tolist())
             self.df_cs_rows.set(display_df.fillna("").astype(str).values.tolist() if not display_df.empty else [])
+
+            now_wib_str = datetime.now(WIB).strftime("%d-%m-%Y %H:%M:%S WIB")
+            self.cs_last_sync_time.set(now_wib_str)
+            self.cs_sync_info_text.set(
+                f"Cabang: {branch} | Tanggal: {t_date} | BEFORE(06.00): {cnt_before:,} rows | AFTER(23.00): {cnt_after:,} rows | "
+                f"TRACKING: {cnt_track:,} | PO: {cnt_po:,} | TF_IN: {cnt_tfin:,} | TF_OUT: {cnt_tfout:,} | MUTASI: {cnt_mut:,} | ADJ: {cnt_adj:,}"
+            )
             self.compare_sys_processed.set(True)
-            return True, "Comparison Selesai!"
+            return True, f"Compare System {branch} ({t_date}) Selesai! Ditemukan {len(discrepancies):,} SKU selisih."
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            return False, f"Terjadi Kesalahan Compare System: {e}"
             
-        except Exception as e: return False, f"Terjadi Kesalahan: {e}"
-
-
     # --- LIST BIN CYCLE COUNT ---
     def process_cycle_count_file(self, file_bytes: bytes, file_name: str):
         try:
