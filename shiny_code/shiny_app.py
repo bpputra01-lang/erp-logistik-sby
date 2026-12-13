@@ -1105,8 +1105,8 @@ def server(input: Inputs, output: Outputs, session: Session):
     @reactive.Effect
     @reactive.event(input.btn_update_compare_system)
     def _proc_compare_system():
-        br = input.cs_branch_select() if "cs_branch_select" in input else state.cs_selected_branch()
-        dt = input.cs_date_input() if "cs_date_input" in input else state.cs_selected_date()
+        br = state.cs_selected_branch()
+        dt = state.cs_selected_date()
         succ, msg = state.run_compare_system_from_gsheet(branch_name=br, target_date=dt, force_refresh=True)
         ui.insert_ui(ui.tags.script("if (window.hideGlobalSpinner) window.hideGlobalSpinner();"), selector="head", where="beforeEnd")
         if succ:

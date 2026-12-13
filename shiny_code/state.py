@@ -116,6 +116,21 @@ class AppState:
         self.df_cs_rows = reactive.Value([])
         self._raw_df_cs_all = pd.DataFrame()
         self._raw_df_cs_diff = pd.DataFrame()
+
+        #list bin cycle count
+        # --- CYCLE COUNT STATE ---
+        self.cc_processed = reactive.Value(False)
+        self.cc_list_sub = reactive.Value([])
+        self.cc_list_brand = reactive.Value([])
+        self.cc_list_tier = reactive.Value([])
+        self.cc_total_bin = reactive.Value(0)
+        self.cc_total_sku = reactive.Value(0)
+        self.cc_total_qty = reactive.Value(0)
+        self.df_cc_headers = reactive.Value([])
+        self.df_cc_rows = reactive.Value([])
+        self._raw_df_cc_base = pd.DataFrame()
+        self._raw_df_cc_filtered = pd.DataFrame()
+        self._cc_col_mapping = {}
         
         # --- PUTAWAY & PICKING AUDIT STATE ---
         self.ppa_processed = reactive.Value(False)
