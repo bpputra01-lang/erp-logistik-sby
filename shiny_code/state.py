@@ -2125,8 +2125,9 @@ class AppState:
                                 bins_found.append("/".join(ap_bins))
                             accumulated_qty += float(m_ap["QTY"].sum())
 
+                    # Untuk Penambahan Stock (+):
                     if accumulated_qty == 0:
-                        final_status = "PENAMBAHAN STOK (NO HISTORY)"
+                        final_status = "PENAMBAHAN STOCK (NO HISTORY)"
                     elif accumulated_qty >= needed_qty:
                         final_status = "DONE MASUK (ADJ +)" if used_adj_only else "DONE MASUK"
                     else:
@@ -2167,8 +2168,9 @@ class AppState:
                                 bins_found.append("/".join(am_bins))
                             accumulated_qty += float(m_am["QTY"].sum())
 
+                    # Untuk Pengurangan Stock (-):
                     if accumulated_qty == 0:
-                        final_status = "NO HISTORY"
+                        final_status = "PENGURANGAN STOCK (NO HISTORY)"
                     elif accumulated_qty >= needed_qty:
                         final_status = "DONE KELUAR (ADJ -)" if used_adj_only else "DONE TERJUAL"
                     else:
@@ -2186,7 +2188,7 @@ class AppState:
 
             match_statuses = ["DONE MASUK", "DONE MASUK (ADJ +)", "DONE TERJUAL", "DONE KELUAR (ADJ -)"]
             unmatch_statuses = ["MASUK QTY MISSMATCH", "KELUAR QTY MISSMATCH"]
-            no_hist_statuses = ["PENAMBAHAN STOK (NO HISTORY)", "PENGURANGAN STOK (NO HISTORY)"]
+            no_hist_statuses = ["PENAMBAHAN STOCK (NO HISTORY)", "PENGURANGAN STOCK (NO HISTORY)"]
 
             self.cs_total_checked.set(len(comparison))
             self.cs_total_diff.set(len(discrepancies))
