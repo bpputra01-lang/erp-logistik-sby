@@ -1217,19 +1217,34 @@ def cycle_count_view(state: AppState):
 # VIEW 6: PUTAWAY & PICKING AUDIT LIST (MENU: "Putaway & Picking Audit List")
 # ==============================================================================
 def ppa_audit_view(state: AppState):
+    with reactive.isolate():
+        cur_ppa_br = state.ppa_selected_branch()
+
+    branch_opts = [
+        ("JEZ SURABAYA", "JEZ SURABAYA"),
+        ("ONLINE HUB SURABAYA", "ONLINE HUB SURABAYA"),
+        ("SEMUA", "SEMUA (JEZ SURABAYA + ONLINE HUB SURABAYA)")
+    ]
+
     upload_section = ui.div(
-        ui.h4("📥 Upload Dokumen Audit (Sales, RTO, & Mutasi)", style="font-size: 15px; font-weight: 800; color: #1A202C; margin-bottom: 0.75rem;"),
+        ui.h4("📥 Putaway & Picking Audit (Auto Spreadsheet + Upload Data Stock)", style="font-size: 15px; font-weight: 800; color: #1A202C; margin-bottom: 0.5rem;"),
         ui.div(
-            custom_uploader_box("uploader_ppa_sales", "1. File Sales (Excel / CSV)"),
-            custom_uploader_box("uploader_ppa_rto", "2. File RTO (Excel / CSV)"),
-            custom_uploader_box("uploader_ppa_mutasi", "3. File Mutasi (Excel / CSV)"),
-            style="display: flex; gap: 1rem; width: 100%; margin-bottom: 1.25rem; flex-wrap: wrap;"
+            ui.span("🏢 Pilih Cabang Data Spreadsheet (Tracking, TF Out & Mutasi):", style="font-size: 12px; font-weight: 800; color: #1A202C; margin-bottom: 4px; display: block;"),
+            ui.tags.select(
+                *[ui.tags.option(lbl, value=val, selected=(val == cur_ppa_br)) for val, lbl in branch_opts],
+                id="ppa_branch_select",
+                onchange="Shiny.setInputValue('change_ppa_branch', this.value, {priority: 'event'})",
+                style="width: 100%; padding: 8px 12px; border-radius: 8px; border: 1.5px solid #CBD5E0; font-weight: 700; font-size: 13px; background: white; cursor: pointer;"
+            ),
+            style="margin-bottom: 0.75rem;"
         ),
+        ui.output_ui("ppa_gsheet_status_ui"),
+        custom_uploader_box("uploader_ppa_stock", "Upload File Data Stock (Brand, Sub Kat Kolom G & Current Qty)"),
         ui.output_ui("ppa_action_btn_ui"),
         style="width: 100%; background: white; padding: 1.5rem; border-radius: 12px; border: 1px solid #E2E8F0; margin-bottom: 1.5rem;"
     )
     return ui.div(upload_section, ui.output_ui("ppa_results_container"), style="width: 100%; padding: 1rem;")
-
+    
 # ==============================================================================
 # VIEW: CYCLE COUNT ANALYZER (STEP 1 TERKUNCI MENUNGGU PILIH CABANG)
 # ==============================================================================

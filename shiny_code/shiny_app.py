@@ -870,18 +870,15 @@ def server(input: Inputs, output: Outputs, session: Session):
                 )
             )
             
-            # PANDUAN: PHYSICAL INVENTORY LIST (2-IN-1 MODE)
-        elif cur == "Physical Inventory List":
+           elif cur == "Physical Inventory List":
             guide_body = ui.div(
                 ui.tags.details(
-                    ui.tags.summary("📋 Mode 1: Putaway & Picking Audit (TOKO vs NON TOKO)"),
+                    ui.tags.summary("📋 Mode 1: Putaway & Picking Audit (Auto Spreadsheet + Upload Data Stock)"),
                     ui.div(
-                        ui.tags.strong("Upload 4 File & Aturan Pemisahan BIN + Sub Category:"),
+                        ui.tags.strong("Sumber Data Otomatis & Upload Manual:"),
                         ui.tags.ul(
-                            ui.tags.li(ui.strong("1. File Sales / Tracking:"), " Status DONE masuk Picking, status INSTOCK masuk Putaway."),
-                            ui.tags.li(ui.strong("2. File RTO / TF Out:"), " Masuk Picking Audit."),
-                            ui.tags.li(ui.strong("3. File Mutasi:"), " Rantai mutasi kronologis masuk Putaway (BIN staging/karantina/reject/defect/default dikecualikan)."),
-                            ui.tags.li(ui.strong("4. File Data Stock:"), " Untuk lookup Brand (Kolom D), Sub Kategori (Kolom G / Kolom 7), Item Name, dan CURRENT QTY."),
+                            ui.tags.li(ui.strong("Otomatis Google Spreadsheet:"), " Data Stock Tracking (DONE = Picking, INSTOCK = Putaway), TF Out (Picking), dan Mutasi All (Putaway) ditarik otomatis dari Google Spreadsheet."),
+                            ui.tags.li(ui.strong("Upload Manual (Data Stock):"), " Hanya perlu upload File Data Stock untuk lookup Brand (Kolom D), Sub Kategori (Kolom G / Kolom 7), Item Name, dan CURRENT QTY."),
                             ui.tags.li(ui.strong("Kriteria BIN TOKO:"), " BIN mengandung kata ", ui.code("TOKO"), ", ", ui.code("GL1-A-RSN"), ", ", ui.code("GL1-B-RSN"), ", atau ", ui.code("GL1-C-RSN"), " (diproses BY SKU)."),
                             ui.tags.li(ui.strong("Kriteria BIN NON TOKO:"), " Semua BIN selain yang masuk TOKO, dipisah berdasar Sub Kategori Kolom G: ",
                                        ui.strong("Mengandung SHOES / SANDALS ➔ BY BIN"), "; ",
@@ -3807,6 +3804,23 @@ def server(input: Inputs, output: Outputs, session: Session):
                 if brands != state.pil_selected_brands() or subs != state.pil_selected_subs():
                     state.apply_pil_audit_filters(brands, subs)
 
+    @reactive.Effect
+    @reactive.event(input.change_ppa_branch)
+    def _on_change_ppa_branch():
+        val = input.change_ppa_branch()
+        if val:
+            state.ppa_selected_branch.set(val)
+
+    @render.ui
+    def ppa_gsheet_status_ui():
+        info_txt = state.ppa_gsheet_status_text()
+        last_ts = state.ppa_last_sync_time()
+        return ui.div(
+            ui.span(info_txt, style="font-size: 12px; font-weight: 700; color: #2B6CB0;"),
+            ui.span(f"Last Sync: {last_ts}", style="font-size: 11px; font-weight: 700; color: #718096;") if last_ts != "-" else ui.div(),
+            style="background: #F8FAFC; border: 1px solid #CBD5E0; border-radius: 8px; padding: 8px 12px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 1rem;"
+        )
+
     @render.ui
     def pil_dynamic_body_ui():
         mode = state.pil_mode()
@@ -3822,9 +3836,18 @@ def server(input: Inputs, output: Outputs, session: Session):
             )
 
         elif mode == "PUTAWAY & PICKING AUDIT":
+            with reactive.isolate():
+                cur_ppa_br = state.ppa_selected_branch()
+
+            branch_opts = [
+                ("JEZ SURABAYA", "JEZ SURABAYA"),
+                ("ONLINE HUB SURABAYA", "ONLINE HUB SURABAYA"),
+                ("SEMUA", "SEMUA (JEZ SURABAYA + ONLINE HUB SURABAYA)")
+            ]
+
             return ui.div(
                 ui.div(
-                    ui.h4("📥 Upload Dokumen Audit (Sales/Tracking, RTO, Mutasi, & Data Stock)", style="font-size: 15px; font-weight: 800; color: #1A202C; margin-bottom: 0.4rem;"),
+                    ui.h4("📥 Putaway & Picking Audit (Auto Spreadsheet + Upload Data Stock)", style="font-size: 15px; font-weight: 800; color: #1A202C; margin-bottom: 0.4rem;"),
                     ui.p(
                         "BIN mengandung TOKO, GL1-A-RSN, GL1-B-RSN, GL1-C-RSN masuk TOKO (BY SKU). "
                         "Semua BIN selain itu masuk NON TOKO dan dipisah menurut Sub Kategori Kolom G (Kolom 7 Data Stock): "
@@ -3832,12 +3855,17 @@ def server(input: Inputs, output: Outputs, session: Session):
                         style="color: #718096; font-size: 12px; margin-bottom: 1rem;"
                     ),
                     ui.div(
-                        custom_uploader_box("uploader_ppa_sales", "1. File Sales / Tracking (Excel / CSV)"),
-                        custom_uploader_box("uploader_ppa_rto", "2. File RTO / TF Out (Excel / CSV)"),
-                        custom_uploader_box("uploader_ppa_mutasi", "3. File Mutasi (Excel / CSV)"),
-                        custom_uploader_box("uploader_ppa_stock", "4. File Data Stock (Brand, Sub Kat Kolom G & Current Qty)"),
-                        style="display: flex; gap: 1rem; width: 100%; margin-bottom: 1.25rem; flex-wrap: wrap;"
+                        ui.span("🏢 Pilih Cabang Data Spreadsheet (Tracking, TF Out & Mutasi):", style="font-size: 12px; font-weight: 800; color: #1A202C; margin-bottom: 4px; display: block;"),
+                        ui.tags.select(
+                            *[ui.tags.option(lbl, value=val, selected=(val == cur_ppa_br)) for val, lbl in branch_opts],
+                            id="ppa_branch_select",
+                            onchange="Shiny.setInputValue('change_ppa_branch', this.value, {priority: 'event'})",
+                            style="width: 100%; padding: 8px 12px; border-radius: 8px; border: 1.5px solid #CBD5E0; font-weight: 700; font-size: 13px; background: white; cursor: pointer;"
+                        ),
+                        style="margin-bottom: 0.75rem;"
                     ),
+                    ui.output_ui("ppa_gsheet_status_ui"),
+                    custom_uploader_box("uploader_ppa_stock", "Upload File Data Stock (Brand, Sub Kat Kolom G & Current Qty)"),
                     ui.output_ui("ppa_action_btn_ui"),
                     style="width: 100%; background: white; padding: 1.5rem; border-radius: 12px; border: 1px solid #E2E8F0; margin-bottom: 1.5rem;"
                 ),
@@ -3858,14 +3886,12 @@ def server(input: Inputs, output: Outputs, session: Session):
 
     @render.ui
     def ppa_action_btn_ui():
-        f1 = input.uploader_ppa_sales() if "uploader_ppa_sales" in input else None
-        f2 = input.uploader_ppa_rto() if "uploader_ppa_rto" in input else None
-        f3 = input.uploader_ppa_mutasi() if "uploader_ppa_mutasi" in input else None
+        f_stock = input.uploader_ppa_stock() if "uploader_ppa_stock" in input else None
 
-        if (f1 and len(f1) > 0) or (f2 and len(f2) > 0) or (f3 and len(f3) > 0):
+        if f_stock and len(f_stock) > 0:
             return ui.div(
                 ui.tags.button(
-                    ui.tags.span(ui.tags.i(class_="fa-solid fa-play", style="margin-right: 6px; font-size: 14px;"), "RUN AUDIT PROCESS"),
+                    ui.tags.span(ui.tags.i(class_="fa-solid fa-play", style="margin-right: 6px; font-size: 14px;"), "RUN AUDIT PROCESS (SYNC SPREADSHEET)"),
                     onclick="window.showGlobalSpinner(); Shiny.setInputValue('btn_process_ppa_audit', Math.random(), {priority: 'event'});",
                     class_="btn-red-gradient"
                 ),
@@ -3874,20 +3900,18 @@ def server(input: Inputs, output: Outputs, session: Session):
         return ui.div(
             ui.tags.button(
                 ui.tags.i(class_="fa-solid fa-lock", style="margin-right: 6px; font-size: 14px;"),
-                "UPLOAD SETIDAKNYA 1 FILE AUDIT (SALES / RTO / MUTASI)", disabled=True, class_="btn-locked"
+                "UPLOAD FILE DATA STOCK UNTUK MEMULAI", disabled=True, class_="btn-locked"
             ),
             style="display: flex; justify-content: flex-end; width: 100%; margin-top: 0.5rem;"
         )
 
     @reactive.Effect
     @reactive.event(input.btn_process_ppa_audit)
-    def _proc_ppa_audit():
-        f_sales = input.uploader_ppa_sales() if "uploader_ppa_sales" in input else None
-        f_rto = input.uploader_ppa_rto() if "uploader_ppa_rto" in input else None
-        f_mutasi = input.uploader_ppa_mutasi() if "uploader_ppa_mutasi" in input else None
+    async def _proc_ppa_audit():
         f_stock = input.uploader_ppa_stock() if "uploader_ppa_stock" in input else None
+        br = state.ppa_selected_branch()
 
-        succ, msg = state.process_ppa_audit(f_sales, f_rto, f_mutasi, f_stock)
+        succ, msg = await state.process_ppa_audit_from_gsheet_async(f_stock, branch_filter=br, force_refresh=True)
         ui.insert_ui(ui.tags.script("""
             if (window.hideGlobalSpinner) window.hideGlobalSpinner();
             document.body.classList.remove('process-running');
@@ -3899,7 +3923,7 @@ def server(input: Inputs, output: Outputs, session: Session):
         else:
             state.error_modal_message.set(msg)
             state.show_error_modal.set(True)
-
+            
     @render.ui
     def ppa_results_container():
         if not state.ppa_processed():
