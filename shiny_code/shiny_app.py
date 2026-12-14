@@ -870,7 +870,7 @@ def server(input: Inputs, output: Outputs, session: Session):
                 )
             )
             
-           elif cur == "Physical Inventory List":
+        elif cur == "Physical Inventory List":
             guide_body = ui.div(
                 ui.tags.details(
                     ui.tags.summary("📋 Mode 1: Putaway & Picking Audit (Auto Spreadsheet + Upload Data Stock)"),
@@ -3923,7 +3923,7 @@ def server(input: Inputs, output: Outputs, session: Session):
         else:
             state.error_modal_message.set(msg)
             state.show_error_modal.set(True)
-            
+
     @render.ui
     def ppa_results_container():
         if not state.ppa_processed():
