@@ -3288,7 +3288,7 @@ class AppState:
                 return int(soh_norm_map.get((b_c, s_n), 0))
 
             # Aturan Pemisahan BIN TOKO vs NON TOKO & Sub Category
-            toko_bin_regex = r"TOKO|GL1-A-RSN|GL1-B-RSN"
+            toko_bin_regex = r"TOKO|GL1-A-RSN|GL1-B-RSN|GL1-C-RSN"
             shoes_sandals_regex = r"SHOES|SANDAL"
 
             # Susun DataFrame Picking & Putaway Dasar
@@ -3643,7 +3643,7 @@ class AppState:
         self.df_ppa_tk_final_rows.set(df_tk_final.fillna("").astype(str).values.tolist() if not df_tk_final.empty else [])
 
         self.ppa_processed.set(True)
-        
+
     def update_pil_real_found(self, level_name: str, row_key: str, real_val_str: str):
         lvl = str(level_name).strip().upper()
         val_clean = str(real_val_str or "").strip()

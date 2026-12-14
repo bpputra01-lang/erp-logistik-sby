@@ -882,7 +882,7 @@ def server(input: Inputs, output: Outputs, session: Session):
                             ui.tags.li(ui.strong("2. File RTO / TF Out:"), " Masuk Picking Audit."),
                             ui.tags.li(ui.strong("3. File Mutasi:"), " Rantai mutasi kronologis masuk Putaway (BIN staging/karantina/reject/defect/default dikecualikan)."),
                             ui.tags.li(ui.strong("4. File Data Stock:"), " Untuk lookup Brand (Kolom D), Sub Kategori (Kolom G / Kolom 7), Item Name, dan CURRENT QTY."),
-                            ui.tags.li(ui.strong("Kriteria BIN TOKO:"), " BIN mengandung kata ", ui.code("TOKO"), ", ", ui.code("GL1-A-RSN"), ", atau ", ui.code("GL1-B-RSN"), " (diproses BY SKU)."),
+                            ui.tags.li(ui.strong("Kriteria BIN TOKO:"), " BIN mengandung kata ", ui.code("TOKO"), ", ", ui.code("GL1-A-RSN"), ", ", ui.code("GL1-B-RSN"), ", atau ", ui.code("GL1-C-RSN"), " (diproses BY SKU)."),
                             ui.tags.li(ui.strong("Kriteria BIN NON TOKO:"), " Semua BIN selain yang masuk TOKO, dipisah berdasar Sub Kategori Kolom G: ",
                                        ui.strong("Mengandung SHOES / SANDALS ➔ BY BIN"), "; ",
                                        ui.strong("Di luar SHOES & SANDALS ➔ BY SKU"), "."),
@@ -3826,7 +3826,7 @@ def server(input: Inputs, output: Outputs, session: Session):
                 ui.div(
                     ui.h4("📥 Upload Dokumen Audit (Sales/Tracking, RTO, Mutasi, & Data Stock)", style="font-size: 15px; font-weight: 800; color: #1A202C; margin-bottom: 0.4rem;"),
                     ui.p(
-                        "BIN mengandung TOKO, GL1-A-RSN, GL1-B-RSN masuk TOKO (BY SKU). "
+                        "BIN mengandung TOKO, GL1-A-RSN, GL1-B-RSN, GL1-C-RSN masuk TOKO (BY SKU). "
                         "Semua BIN selain itu masuk NON TOKO dan dipisah menurut Sub Kategori Kolom G (Kolom 7 Data Stock): "
                         "SHOES / SANDALS diproses BY BIN, sedangkan di luar SHOES & SANDALS diproses BY SKU.",
                         style="color: #718096; font-size: 12px; margin-bottom: 1rem;"
@@ -3899,7 +3899,7 @@ def server(input: Inputs, output: Outputs, session: Session):
         else:
             state.error_modal_message.set(msg)
             state.show_error_modal.set(True)
-            
+
     @render.ui
     def ppa_results_container():
         if not state.ppa_processed():
@@ -3925,16 +3925,21 @@ def server(input: Inputs, output: Outputs, session: Session):
         return ui.div(
             ui.hr(style="margin: 1.5rem 0; border-color: #CBD5E0;"),
             ui.h4("📋 RINGKASAN HASIL AUDIT (NON-TOKO BY BIN, NON-TOKO BY SKU, & TOKO BY SKU)", style="font-size: 16px; color: #010B13; font-weight: 800; margin-bottom: 1rem;"),
+            # Baris 1: 4 Kartu Non-Toko (By BIN & By SKU)
             ui.div(
-                dark_metric_box("👟 NON-TOKO BY BIN (SHOES/SANDALS)", f"{state.ppa_nt_unique_bin():,} BIN", "#38BDF8"),
-                dark_metric_box("✅ FINAL MATCH (NT BY BIN)", f"{state.ppa_nt_final_bin():,} BIN", "#10B981"),
-                dark_metric_box("📦 NON-TOKO BY SKU (NON-SHOES)", f"{state.ppa_nt_sku_unique_cnt():,} SKU", "#805AD5"),
+                dark_metric_box("👟 NON TOKO BY BIN (SHOES/SANDALS)", f"{state.ppa_nt_unique_bin():,} BIN", "#38BDF8"),
+                dark_metric_box("✅ FINAL MATCH (NON TOKO BY BIN)", f"{state.ppa_nt_final_bin():,} BIN", "#10B981"),
+                dark_metric_box("📦 NT BY SKU (NON-SHOES)", f"{state.ppa_nt_sku_unique_cnt():,} SKU", "#805AD5"),
                 dark_metric_box("✅ FINAL MATCH (NT BY SKU)", f"{state.ppa_nt_sku_final_cnt():,} SKU", "#10B981"),
-                dark_metric_box("🔢 CURR QTY (NON-TOKO BY SKU)", f"{state.ppa_nt_sku_list_curr_qty():,} PCS", "#DD6B20"),
+                style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1rem; width: 100%; margin-bottom: 1rem;"
+            ),
+            # Baris 2: 4 Kartu Current Qty & Toko
+            ui.div(
+                dark_metric_box("🔢 CURR QTY (NT BY SKU)", f"{state.ppa_nt_sku_list_curr_qty():,} PCS", "#DD6B20"),
                 dark_metric_box("🏬 LIST SKU BIN TOKO", f"{state.ppa_tk_unique_cnt():,} SKU", "#C5A059"),
                 dark_metric_box("✅ FINAL MATCH (TOKO)", f"{state.ppa_tk_final_cnt():,} SKU", "#E50914"),
                 dark_metric_box("📦 CURR QTY (LIST TOKO)", f"{state.ppa_tk_list_curr_qty():,} PCS", "#3182CE"),
-                style="display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 1rem; width: 100%; margin-bottom: 1.25rem;"
+                style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1rem; width: 100%; margin-bottom: 1.25rem;"
             ),
             ui.div(
                 ui.download_button(
