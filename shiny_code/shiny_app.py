@@ -281,37 +281,6 @@ def server(input: Inputs, output: Outputs, session: Session):
                 )
             )
 
-        elif cur == "Physical Inventory List":
-            guide_body = ui.div(
-                ui.tags.details(
-                    ui.tags.summary("📋 Mode 1: Putaway & Picking Audit (Non-Toko BY BIN & Toko BY SKU)"),
-                    ui.div(
-                        ui.tags.strong("Upload 4 File & Aturan Pemisahan BIN:"),
-                        ui.tags.ul(
-                            ui.tags.li(ui.strong("1. File Sales / Tracking:"), " Status DONE masuk Picking, status INSTOCK masuk Putaway."),
-                            ui.tags.li(ui.strong("2. File RTO / TF Out:"), " Masuk Picking Audit."),
-                            ui.tags.li(ui.strong("3. File Mutasi:"), " Rantai mutasi kronologis masuk Putaway (BIN staging/karantina/reject/defect/default dikecualikan)."),
-                            ui.tags.li(ui.strong("4. File Data Stock:"), " Untuk lookup Brand, Sub Kategori, Item Name, dan CURRENT QTY (khusus BIN TOKO)."),
-                            ui.tags.li(ui.strong("BIN Non-Toko (tidak mengandung TOKO):"), " Cukup konsep Unique BIN saja, tanpa SKU dan tanpa lookup Current Qty."),
-                            ui.tags.li(ui.strong("BIN Toko (mengandung TOKO):"), " Menggunakan konsep By SKU + Item Name + Brand + Sub Kategori + Current Qty (lookup SKU & BIN dari Data Stock)."),
-                            ui.tags.li(ui.strong("Sync to Data Scan Model:"), " Download Excel, isi kolom REAL DITEMUKAN pada sheet TOKO, lalu upload kembali untuk menghasilkan format BIN | SKU | QTY SCAN.")
-                        ),
-                        class_="accordion-content"
-                    ), open=True
-                ),
-                ui.tags.details(
-                    ui.tags.summary("📋 Mode 2: Non Putaway & Picking Audit (Filter Multiple Adjustment)"),
-                    ui.div(
-                        ui.tags.strong("Format Dokumen Multiple Adjustment:"),
-                        ui.tags.ul(
-                            ui.tags.li("Upload file ", ui.strong("Multiple Adjustment"), " dari Jezpro."),
-                            ui.tags.li("File minimal 10 kolom: Kolom B (BIN), Kolom C (SKU), Kolom G (Sub Kategori), Kolom H (Harga Jual), dan Kolom J (Qty System)."),
-                            ui.tags.li("Gunakan filter interaktif untuk memilah target BIN berdasarkan Sub Kategori, Brand, atau Tiering Kategori Harga.")
-                        ),
-                        class_="accordion-content"
-                    ), open=True
-                )
-            )
 
         # 2. PANDUAN: COMPARE SYSTEM
         elif cur == "Compare System":
@@ -905,26 +874,31 @@ def server(input: Inputs, output: Outputs, session: Session):
         elif cur == "Physical Inventory List":
             guide_body = ui.div(
                 ui.tags.details(
-                    ui.tags.summary("📋 Mode 1: Putaway & Picking Audit"),
+                    ui.tags.summary("📋 Mode 1: Putaway & Picking Audit (TOKO vs NON TOKO)"),
                     ui.div(
-                        ui.tags.strong("Format Dokumen Audit:"),
+                        ui.tags.strong("Upload 4 File & Aturan Pemisahan BIN + Sub Category:"),
                         ui.tags.ul(
-                            ui.tags.li(ui.strong("1. File Sales:"), " Data riwayat penjualan (Minimal hingga Kolom K / Qty Sales)."),
-                            ui.tags.li(ui.strong("2. File RTO:"), " Data riwayat retur keluar (Minimal hingga Kolom I / Qty RTO)."),
-                            ui.tags.li(ui.strong("3. File Mutasi:"), " Rantai mutasi BIN kronologis (Kolom A=Waktu, D=SKU, I=Bin Awal, M=Bin Tujuan)."),
-                            ui.tags.li(ui.strong("4. Final Match BIN:"), " Menghasilkan irisan BIN yang mengalami Picking dan Putaway secara bersamaan.")
+                            ui.tags.li(ui.strong("1. File Sales / Tracking:"), " Status DONE masuk Picking, status INSTOCK masuk Putaway."),
+                            ui.tags.li(ui.strong("2. File RTO / TF Out:"), " Masuk Picking Audit."),
+                            ui.tags.li(ui.strong("3. File Mutasi:"), " Rantai mutasi kronologis masuk Putaway (BIN staging/karantina/reject/defect/default dikecualikan)."),
+                            ui.tags.li(ui.strong("4. File Data Stock:"), " Untuk lookup Brand (Kolom D), Sub Kategori (Kolom G / Kolom 7), Item Name, dan CURRENT QTY."),
+                            ui.tags.li(ui.strong("Kriteria BIN TOKO:"), " BIN mengandung kata ", ui.code("TOKO"), ", ", ui.code("GL1-A-RSN"), ", atau ", ui.code("GL1-B-RSN"), " (diproses BY SKU)."),
+                            ui.tags.li(ui.strong("Kriteria BIN NON TOKO:"), " Semua BIN selain yang masuk TOKO, dipisah berdasar Sub Kategori Kolom G: ",
+                                       ui.strong("Mengandung SHOES / SANDALS ➔ BY BIN"), "; ",
+                                       ui.strong("Di luar SHOES & SANDALS ➔ BY SKU"), "."),
+                            ui.tags.li(ui.strong("Sync to Data Scan Model:"), " Download Excel hasil BY SKU (Non-Toko maupun Toko), isi kolom REAL DITEMUKAN, lalu upload kembali untuk menghasilkan format BIN | SKU | QTY SCAN.")
                         ),
                         class_="accordion-content"
                     ), open=True
                 ),
                 ui.tags.details(
-                    ui.tags.summary("📋 Mode 2: Non Audit (Filter Multiple Adjustment)"),
+                    ui.tags.summary("📋 Mode 2: Non Putaway & Picking Audit (Filter Multiple Adjustment)"),
                     ui.div(
                         ui.tags.strong("Format Dokumen Multiple Adjustment:"),
                         ui.tags.ul(
                             ui.tags.li("Upload file ", ui.strong("Multiple Adjustment"), " dari Jezpro."),
                             ui.tags.li("File minimal 10 kolom: Kolom B (BIN), Kolom C (SKU), Kolom G (Sub Kategori), Kolom H (Harga Jual), dan Kolom J (Qty System)."),
-                            ui.tags.li("Gunakan filter interaktif untuk memilah target BIN berdasarkan Sub Kategori, Brand, atau Tiering Kategori Harga (Luxury, Top, Mid, Entry, Mass Market).")
+                            ui.tags.li("Gunakan filter interaktif untuk memilah target BIN berdasarkan Sub Kategori, Brand, atau Tiering Kategori Harga.")
                         ),
                         class_="accordion-content"
                     ), open=True
@@ -3809,7 +3783,7 @@ def server(input: Inputs, output: Outputs, session: Session):
             cur_subs = state.pil_selected_subs()
 
         return ui.div(
-            ui.h4("🔍 Filter Brand & Sub Kategori (Khusus List BIN TOKO — Dari Data Stock Kolom D & G)", style="font-size: 14.5px; font-weight: 800; color: #1A202C; margin-bottom: 0.75rem;"),
+            ui.h4("🔍 Filter Brand & Sub Kategori (Dari Data Stock Kolom D & G)", style="font-size: 14.5px; font-weight: 800; color: #1A202C; margin-bottom: 0.75rem;"),
             ui.div(
                 ui.div(
                     ui.input_selectize("pil_filter_brand", "🏷️ Filter Brand:", choices=brands, selected=cur_brands, multiple=True, options={"placeholder": "Semua Brand...", "plugins": ["remove_button"]}, width="100%"),
@@ -3837,7 +3811,6 @@ def server(input: Inputs, output: Outputs, session: Session):
     def pil_dynamic_body_ui():
         mode = state.pil_mode()
 
-        # 0. KONDISI AWAL (BELUM MEMILIH MODE)
         if not mode or mode == "":
             return ui.div(
                 ui.div(
@@ -3848,21 +3821,21 @@ def server(input: Inputs, output: Outputs, session: Session):
                 )
             )
 
-        # 1. MODE 1: PUTAWAY & PICKING AUDIT (LANGSUNG 4 UPLOADER TANPA DROPDOWN BIN/SKU)
         elif mode == "PUTAWAY & PICKING AUDIT":
             return ui.div(
                 ui.div(
                     ui.h4("📥 Upload Dokumen Audit (Sales/Tracking, RTO, Mutasi, & Data Stock)", style="font-size: 15px; font-weight: 800; color: #1A202C; margin-bottom: 0.4rem;"),
                     ui.p(
-                        "BIN selain TOKO/RSN otomatis dikelompokkan BY BIN (Unique BIN tanpa SKU & tanpa lookup stock). "
-                        "BIN TOKO & RSN otomatis dikelompokkan BY SKU lengkap dengan Item Name, Brand, Sub Kategori & Current Qty dari Data Stock.",
+                        "BIN mengandung TOKO, GL1-A-RSN, GL1-B-RSN masuk TOKO (BY SKU). "
+                        "Semua BIN selain itu masuk NON TOKO dan dipisah menurut Sub Kategori Kolom G (Kolom 7 Data Stock): "
+                        "SHOES / SANDALS diproses BY BIN, sedangkan di luar SHOES & SANDALS diproses BY SKU.",
                         style="color: #718096; font-size: 12px; margin-bottom: 1rem;"
                     ),
                     ui.div(
                         custom_uploader_box("uploader_ppa_sales", "1. File Sales / Tracking (Excel / CSV)"),
                         custom_uploader_box("uploader_ppa_rto", "2. File RTO / TF Out (Excel / CSV)"),
                         custom_uploader_box("uploader_ppa_mutasi", "3. File Mutasi (Excel / CSV)"),
-                        custom_uploader_box("uploader_ppa_stock", "4. File Data Stock (Brand, Sub Kat & Current Qty Toko)"),
+                        custom_uploader_box("uploader_ppa_stock", "4. File Data Stock (Brand, Sub Kat Kolom G & Current Qty)"),
                         style="display: flex; gap: 1rem; width: 100%; margin-bottom: 1.25rem; flex-wrap: wrap;"
                     ),
                     ui.output_ui("ppa_action_btn_ui"),
@@ -3872,7 +3845,6 @@ def server(input: Inputs, output: Outputs, session: Session):
                 ui.output_ui("ppa_results_container")
             )
 
-        # 2. MODE 2: NON PUTAWAY & PICKING AUDIT (FILTER MULTIPLE ADJUSTMENT)
         elif mode == "NON AUDIT (MULTIPLE ADJ)":
             return ui.div(
                 ui.div(
@@ -3885,91 +3857,60 @@ def server(input: Inputs, output: Outputs, session: Session):
             )
 
     @render.ui
-    def ppa_action_btn_ui():
-        f1 = input.uploader_ppa_sales() if "uploader_ppa_sales" in input else None
-        f2 = input.uploader_ppa_rto() if "uploader_ppa_rto" in input else None
-        f3 = input.uploader_ppa_mutasi() if "uploader_ppa_mutasi" in input else None
-
-        if (f1 and len(f1) > 0) or (f2 and len(f2) > 0) or (f3 and len(f3) > 0):
-            return ui.div(
-                ui.tags.button(
-                    ui.tags.span(ui.tags.i(class_="fa-solid fa-play", style="margin-right: 6px; font-size: 14px;"), "RUN AUDIT PROCESS"),
-                    onclick="window.showGlobalSpinner(); Shiny.setInputValue('btn_process_ppa_audit', Math.random(), {priority: 'event'});",
-                    class_="btn-red-gradient"
-                ),
-                style="display: flex; justify-content: flex-end; width: 100%; margin-top: 0.5rem;"
-            )
-        return ui.div(
-            ui.tags.button(
-                ui.tags.i(class_="fa-solid fa-lock", style="margin-right: 6px; font-size: 14px;"),
-                "UPLOAD SETIDAKNYA 1 FILE AUDIT (SALES / RTO / MUTASI)", disabled=True, class_="btn-locked"
-            ),
-            style="display: flex; justify-content: flex-end; width: 100%; margin-top: 0.5rem;"
-        )
-
-    @reactive.Effect
-    @reactive.event(input.btn_process_ppa_audit)
-    def _proc_ppa_audit():
-        f_sales = input.uploader_ppa_sales() if "uploader_ppa_sales" in input else None
-        f_rto = input.uploader_ppa_rto() if "uploader_ppa_rto" in input else None
-        f_mutasi = input.uploader_ppa_mutasi() if "uploader_ppa_mutasi" in input else None
-        f_stock = input.uploader_ppa_stock() if "uploader_ppa_stock" in input else None
-
-        succ, msg = state.process_ppa_audit(f_sales, f_rto, f_mutasi, f_stock)
-        ui.insert_ui(ui.tags.script("""
-            if (window.hideGlobalSpinner) window.hideGlobalSpinner();
-            document.body.classList.remove('process-running');
-        """), selector="head", where="beforeEnd")
-
-        if succ:
-            state.show_success_modal.set(True)
-            ui.notification_show(f"✅ {msg}", type="message", duration=4)
-        else:
-            state.error_modal_message.set(msg)
-            state.show_error_modal.set(True)
-
-    @render.ui
     def ppa_results_container():
         if not state.ppa_processed():
             return ui.div()
 
         empty_nt_final = ui.div(
-            "⚠️ Tidak ada BIN Non-Toko yang cocok/mengalami Picking dan Putaway secara bersamaan.",
+            "⚠️ Tidak ada BIN Non-Toko (Shoes & Sandals) yang mengalami Picking dan Putaway secara bersamaan.",
+            style="background: #FFF5F5; color: #E53E3E; font-weight: bold; padding: 1.25rem; border-radius: 8px; text-align: center;"
+        )
+        empty_nt_sku_final = ui.div(
+            "⚠️ Tidak ada kombinasi BIN & SKU Non-Toko (Selain Shoes & Sandals) yang mengalami Picking dan Putaway secara bersamaan.",
             style="background: #FFF5F5; color: #E53E3E; font-weight: bold; padding: 1.25rem; border-radius: 8px; text-align: center;"
         )
         empty_tk_final = ui.div(
-            "⚠️ Tidak ada kombinasi BIN TOKO & SKU yang cocok/mengalami Picking dan Putaway secara bersamaan.",
+            "⚠️ Tidak ada kombinasi BIN TOKO & SKU yang mengalami Picking dan Putaway secara bersamaan.",
             style="background: #FFF5F5; color: #E53E3E; font-weight: bold; padding: 1.25rem; border-radius: 8px; text-align: center;"
         )
 
         nt_final_ui = render_clean_table(state.df_ppa_nt_final_headers(), state.df_ppa_nt_final_rows(), "tbl_ppa_nt_final") if state.ppa_nt_final_bin() > 0 else empty_nt_final
+        nt_sku_final_ui = render_clean_table(state.df_ppa_nt_sku_final_headers(), state.df_ppa_nt_sku_final_rows(), "tbl_ppa_nt_sku_final") if state.ppa_nt_sku_final_cnt() > 0 else empty_nt_sku_final
         tk_final_ui = render_clean_table(state.df_ppa_tk_final_headers(), state.df_ppa_tk_final_rows(), "tbl_ppa_tk_final") if state.ppa_tk_final_cnt() > 0 else empty_tk_final
 
         return ui.div(
             ui.hr(style="margin: 1.5rem 0; border-color: #CBD5E0;"),
-            ui.h4("📋 RINGKASAN HASIL AUDIT (NON-TOKO BY BIN & TOKO BY SKU)", style="font-size: 16px; color: #010B13; font-weight: 800; margin-bottom: 1rem;"),
+            ui.h4("📋 RINGKASAN HASIL AUDIT (NON-TOKO BY BIN, NON-TOKO BY SKU, & TOKO BY SKU)", style="font-size: 16px; color: #010B13; font-weight: 800; margin-bottom: 1rem;"),
             ui.div(
-                dark_metric_box("🏭 UNIQUE BIN NON-TOKO", f"{state.ppa_nt_unique_bin():,} BIN", "#38BDF8"),
-                dark_metric_box("✅ FINAL MATCH (NON TOKO)", f"{state.ppa_nt_final_bin():,} BIN", "#10B981"),
+                dark_metric_box("👟 NON-TOKO BY BIN (SHOES/SANDALS)", f"{state.ppa_nt_unique_bin():,} BIN", "#38BDF8"),
+                dark_metric_box("✅ FINAL MATCH (NT BY BIN)", f"{state.ppa_nt_final_bin():,} BIN", "#10B981"),
+                dark_metric_box("📦 NON-TOKO BY SKU (NON-SHOES)", f"{state.ppa_nt_sku_unique_cnt():,} SKU", "#805AD5"),
+                dark_metric_box("✅ FINAL MATCH (NT BY SKU)", f"{state.ppa_nt_sku_final_cnt():,} SKU", "#10B981"),
+                dark_metric_box("🔢 CURR QTY (NON-TOKO BY SKU)", f"{state.ppa_nt_sku_list_curr_qty():,} PCS", "#DD6B20"),
                 dark_metric_box("🏬 LIST SKU BIN TOKO", f"{state.ppa_tk_unique_cnt():,} SKU", "#C5A059"),
                 dark_metric_box("✅ FINAL MATCH (TOKO)", f"{state.ppa_tk_final_cnt():,} SKU", "#E50914"),
-                dark_metric_box("📦 CURRENT QTY (LIST TOKO)", f"{state.ppa_tk_list_curr_qty():,} PCS", "#3182CE"),
-                style="display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 1rem; width: 100%; margin-bottom: 1.25rem;"
+                dark_metric_box("📦 CURR QTY (LIST TOKO)", f"{state.ppa_tk_list_curr_qty():,} PCS", "#3182CE"),
+                style="display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 1rem; width: 100%; margin-bottom: 1.25rem;"
             ),
             ui.div(
                 ui.download_button(
-                    "btn_dl_ppa_nontoko",
-                    ui.tags.span(ui.tags.i(class_="fa-solid fa-download", style="margin-right: 6px; font-size: 13px;"), "DOWNLOAD NON TOKO (3 SHEETS) (.xlsx)"),
+                    "btn_dl_ppa_nontoko_bin",
+                    ui.tags.span(ui.tags.i(class_="fa-solid fa-download", style="margin-right: 6px; font-size: 13px;"), "DOWNLOAD NON TOKO BY BIN (3 SHEETS)"),
                     style="background-color: #3182CE; color: white; font-weight: bold; border-radius: 6px; border: none; padding: 8px 14px; cursor: pointer; font-size: 12px;"
                 ),
                 ui.download_button(
+                    "btn_dl_ppa_nontoko_sku",
+                    ui.tags.span(ui.tags.i(class_="fa-solid fa-download", style="margin-right: 6px; font-size: 13px;"), "DOWNLOAD NON TOKO BY SKU (3 SHEETS)"),
+                    style="background-color: #805AD5; color: white; font-weight: bold; border-radius: 6px; border: none; padding: 8px 14px; cursor: pointer; font-size: 12px;"
+                ),
+                ui.download_button(
                     "btn_dl_ppa_toko",
-                    ui.tags.span(ui.tags.i(class_="fa-solid fa-download", style="margin-right: 6px; font-size: 13px;"), "DOWNLOAD TOKO (3 SHEETS) (.xlsx)"),
+                    ui.tags.span(ui.tags.i(class_="fa-solid fa-download", style="margin-right: 6px; font-size: 13px;"), "DOWNLOAD TOKO (3 SHEETS)"),
                     style="background-color: #E50914; color: white; font-weight: bold; border-radius: 6px; border: none; padding: 8px 14px; cursor: pointer; font-size: 12px;"
                 ),
                 ui.download_button(
                     "btn_dl_ppa_all",
-                    ui.tags.span(ui.tags.i(class_="fa-solid fa-file-excel", style="margin-right: 6px; font-size: 13px;"), "DOWNLOAD ALL 6 SHEETS (.xlsx)"),
+                    ui.tags.span(ui.tags.i(class_="fa-solid fa-file-excel", style="margin-right: 6px; font-size: 13px;"), "DOWNLOAD ALL 9 SHEETS (.xlsx)"),
                     style="background-color: #10B981; color: white; font-weight: bold; border-radius: 6px; border: none; padding: 8px 14px; cursor: pointer; font-size: 12px;"
                 ),
                 style="display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; width: 100%; margin-bottom: 0.75rem;"
@@ -3977,27 +3918,39 @@ def server(input: Inputs, output: Outputs, session: Session):
             ui.div(
                 ui.navset_card_tab(
                     ui.nav_panel(
-                        f"DETAIL PICK & PUTAWAY LIST (BY BIN NON TOKO) ({state.ppa_nt_detail_cnt()})",
+                        f"DETAIL NON TOKO BY BIN - SHOES/SANDALS ({state.ppa_nt_detail_cnt()})",
                         ui.div(render_clean_table(state.df_ppa_nt_detail_headers(), state.df_ppa_nt_detail_rows(), "tbl_ppa_nt_detail"), style="padding: 0.75rem 0;")
                     ),
                     ui.nav_panel(
-                        f"PICK & PUTAWAY LIST (BY BIN NON TOKO) ({state.ppa_nt_unique_bin()})",
+                        f"LIST NON TOKO BY BIN - SHOES/SANDALS ({state.ppa_nt_unique_bin()})",
                         ui.div(render_clean_table(state.df_ppa_nt_list_headers(), state.df_ppa_nt_list_rows(), "tbl_ppa_nt_list"), style="padding: 0.75rem 0;")
                     ),
                     ui.nav_panel(
-                        f"FINAL MATCH (NON TOKO) ({state.ppa_nt_final_bin()})",
+                        f"FINAL MATCH NON TOKO BY BIN ({state.ppa_nt_final_bin()})",
                         ui.div(nt_final_ui, style="padding: 0.75rem 0;")
                     ),
                     ui.nav_panel(
-                        f"DETAIL PICK & PUTAWAY LIST (BY SKU --> BIN TOKO) ({state.ppa_tk_detail_cnt()})",
+                        f"DETAIL NON TOKO BY SKU - NON SHOES/SANDALS ({state.ppa_nt_sku_detail_cnt()})",
+                        ui.div(render_clean_table(state.df_ppa_nt_sku_detail_headers(), state.df_ppa_nt_sku_detail_rows(), "tbl_ppa_nt_sku_detail"), style="padding: 0.75rem 0;")
+                    ),
+                    ui.nav_panel(
+                        f"LIST NON TOKO BY SKU - NON SHOES/SANDALS ({state.ppa_nt_sku_unique_cnt()})",
+                        ui.div(render_clean_table(state.df_ppa_nt_sku_list_headers(), state.df_ppa_nt_sku_list_rows(), "tbl_ppa_nt_sku_list"), style="padding: 0.75rem 0;")
+                    ),
+                    ui.nav_panel(
+                        f"FINAL MATCH NON TOKO BY SKU ({state.ppa_nt_sku_final_cnt()})",
+                        ui.div(nt_sku_final_ui, style="padding: 0.75rem 0;")
+                    ),
+                    ui.nav_panel(
+                        f"DETAIL TOKO BY SKU ({state.ppa_tk_detail_cnt()})",
                         ui.div(render_clean_table(state.df_ppa_tk_detail_headers(), state.df_ppa_tk_detail_rows(), "tbl_ppa_tk_detail"), style="padding: 0.75rem 0;")
                     ),
                     ui.nav_panel(
-                        f"PICK & PUTAWAY LIST (BY SKU --> BIN TOKO) ({state.ppa_tk_unique_cnt()})",
+                        f"LIST TOKO BY SKU ({state.ppa_tk_unique_cnt()})",
                         ui.div(render_clean_table(state.df_ppa_tk_list_headers(), state.df_ppa_tk_list_rows(), "tbl_ppa_tk_list"), style="padding: 0.75rem 0;")
                     ),
                     ui.nav_panel(
-                        f"FINAL MATCH (TOKO) ({state.ppa_tk_final_cnt()})",
+                        f"FINAL MATCH TOKO ({state.ppa_tk_final_cnt()})",
                         ui.div(tk_final_ui, style="padding: 0.75rem 0;")
                     ),
                 ),
@@ -4008,13 +3961,24 @@ def server(input: Inputs, output: Outputs, session: Session):
         )
 
     @render.download(
-        filename=lambda: f"PHYSICAL_INVENTORY_NON_TOKO_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx"
+        filename=lambda: f"PHYSICAL_INVENTORY_NON_TOKO_BY_BIN_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx"
     )
-    def btn_dl_ppa_nontoko():
+    def btn_dl_ppa_nontoko_bin():
         sheets_list = [
             ("1_DETAIL_BY_BIN_NON_TOKO", getattr(state, "_raw_df_ppa_nt_detail", pd.DataFrame())),
             ("2_LIST_BY_BIN_NON_TOKO", getattr(state, "_raw_df_ppa_nt_list", pd.DataFrame())),
-            ("3_FINAL_MATCH_NON_TOKO", getattr(state, "_raw_df_ppa_nt_final", pd.DataFrame())),
+            ("3_FINAL_MATCH_NT_BY_BIN", getattr(state, "_raw_df_ppa_nt_final", pd.DataFrame())),
+        ]
+        yield build_full_report_bytes(sheets_list)
+
+    @render.download(
+        filename=lambda: f"PHYSICAL_INVENTORY_NON_TOKO_BY_SKU_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx"
+    )
+    def btn_dl_ppa_nontoko_sku():
+        sheets_list = [
+            ("4_DETAIL_BY_SKU_NON_TOKO", getattr(state, "_raw_df_ppa_nt_sku_detail", pd.DataFrame())),
+            ("5_LIST_BY_SKU_NON_TOKO", getattr(state, "_raw_df_ppa_nt_sku_list", pd.DataFrame())),
+            ("6_FINAL_MATCH_NT_BY_SKU", getattr(state, "_raw_df_ppa_nt_sku_final", pd.DataFrame())),
         ]
         yield build_full_report_bytes(sheets_list)
 
@@ -4023,9 +3987,9 @@ def server(input: Inputs, output: Outputs, session: Session):
     )
     def btn_dl_ppa_toko():
         sheets_list = [
-            ("4_DETAIL_BY_SKU_TOKO", getattr(state, "_raw_df_ppa_tk_detail", pd.DataFrame())),
-            ("5_LIST_BY_SKU_TOKO", getattr(state, "_raw_df_ppa_tk_list", pd.DataFrame())),
-            ("6_FINAL_MATCH_TOKO", getattr(state, "_raw_df_ppa_tk_final", pd.DataFrame())),
+            ("7_DETAIL_BY_SKU_TOKO", getattr(state, "_raw_df_ppa_tk_detail", pd.DataFrame())),
+            ("8_LIST_BY_SKU_TOKO", getattr(state, "_raw_df_ppa_tk_list", pd.DataFrame())),
+            ("9_FINAL_MATCH_TOKO", getattr(state, "_raw_df_ppa_tk_final", pd.DataFrame())),
         ]
         yield build_full_report_bytes(sheets_list)
 
@@ -4036,13 +4000,15 @@ def server(input: Inputs, output: Outputs, session: Session):
         sheets_list = [
             ("1_DETAIL_BY_BIN_NON_TOKO", getattr(state, "_raw_df_ppa_nt_detail", pd.DataFrame())),
             ("2_LIST_BY_BIN_NON_TOKO", getattr(state, "_raw_df_ppa_nt_list", pd.DataFrame())),
-            ("3_FINAL_MATCH_NON_TOKO", getattr(state, "_raw_df_ppa_nt_final", pd.DataFrame())),
-            ("4_DETAIL_BY_SKU_TOKO", getattr(state, "_raw_df_ppa_tk_detail", pd.DataFrame())),
-            ("5_LIST_BY_SKU_TOKO", getattr(state, "_raw_df_ppa_tk_list", pd.DataFrame())),
-            ("6_FINAL_MATCH_TOKO", getattr(state, "_raw_df_ppa_tk_final", pd.DataFrame())),
+            ("3_FINAL_MATCH_NT_BY_BIN", getattr(state, "_raw_df_ppa_nt_final", pd.DataFrame())),
+            ("4_DETAIL_BY_SKU_NON_TOKO", getattr(state, "_raw_df_ppa_nt_sku_detail", pd.DataFrame())),
+            ("5_LIST_BY_SKU_NON_TOKO", getattr(state, "_raw_df_ppa_nt_sku_list", pd.DataFrame())),
+            ("6_FINAL_MATCH_NT_BY_SKU", getattr(state, "_raw_df_ppa_nt_sku_final", pd.DataFrame())),
+            ("7_DETAIL_BY_SKU_TOKO", getattr(state, "_raw_df_ppa_tk_detail", pd.DataFrame())),
+            ("8_LIST_BY_SKU_TOKO", getattr(state, "_raw_df_ppa_tk_list", pd.DataFrame())),
+            ("9_FINAL_MATCH_TOKO", getattr(state, "_raw_df_ppa_tk_final", pd.DataFrame())),
         ]
-        yield build_full_report_bytes(sheets_list)
-        
+        yield build_full_report_bytes(sheets_list)        
     # ==========================================================================
     # PHYSICAL INVENTORY LIST: UPLOAD & SYNC TO DATA SCAN MODEL (CYCLE COUNT)
     # ==========================================================================
