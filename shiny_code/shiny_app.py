@@ -3857,6 +3857,50 @@ def server(input: Inputs, output: Outputs, session: Session):
             )
 
     @render.ui
+    def ppa_action_btn_ui():
+        f1 = input.uploader_ppa_sales() if "uploader_ppa_sales" in input else None
+        f2 = input.uploader_ppa_rto() if "uploader_ppa_rto" in input else None
+        f3 = input.uploader_ppa_mutasi() if "uploader_ppa_mutasi" in input else None
+
+        if (f1 and len(f1) > 0) or (f2 and len(f2) > 0) or (f3 and len(f3) > 0):
+            return ui.div(
+                ui.tags.button(
+                    ui.tags.span(ui.tags.i(class_="fa-solid fa-play", style="margin-right: 6px; font-size: 14px;"), "RUN AUDIT PROCESS"),
+                    onclick="window.showGlobalSpinner(); Shiny.setInputValue('btn_process_ppa_audit', Math.random(), {priority: 'event'});",
+                    class_="btn-red-gradient"
+                ),
+                style="display: flex; justify-content: flex-end; width: 100%; margin-top: 0.5rem;"
+            )
+        return ui.div(
+            ui.tags.button(
+                ui.tags.i(class_="fa-solid fa-lock", style="margin-right: 6px; font-size: 14px;"),
+                "UPLOAD SETIDAKNYA 1 FILE AUDIT (SALES / RTO / MUTASI)", disabled=True, class_="btn-locked"
+            ),
+            style="display: flex; justify-content: flex-end; width: 100%; margin-top: 0.5rem;"
+        )
+
+    @reactive.Effect
+    @reactive.event(input.btn_process_ppa_audit)
+    def _proc_ppa_audit():
+        f_sales = input.uploader_ppa_sales() if "uploader_ppa_sales" in input else None
+        f_rto = input.uploader_ppa_rto() if "uploader_ppa_rto" in input else None
+        f_mutasi = input.uploader_ppa_mutasi() if "uploader_ppa_mutasi" in input else None
+        f_stock = input.uploader_ppa_stock() if "uploader_ppa_stock" in input else None
+
+        succ, msg = state.process_ppa_audit(f_sales, f_rto, f_mutasi, f_stock)
+        ui.insert_ui(ui.tags.script("""
+            if (window.hideGlobalSpinner) window.hideGlobalSpinner();
+            document.body.classList.remove('process-running');
+        """), selector="head", where="beforeEnd")
+
+        if succ:
+            state.show_success_modal.set(True)
+            ui.notification_show(f"✅ {msg}", type="message", duration=4)
+        else:
+            state.error_modal_message.set(msg)
+            state.show_error_modal.set(True)
+            
+    @render.ui
     def ppa_results_container():
         if not state.ppa_processed():
             return ui.div()
