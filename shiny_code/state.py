@@ -2746,6 +2746,7 @@ class AppState:
                             "SKU": sku_v,
                             "QTY": int(qty_v),
                             "BIN AWAL": asal_lbl,
+                            "PREV_BIN": asal_lbl,
                             "SOURCE": "INSTOCK",
                             "TOTAL PERJALANAN": 1,
                             "ALUR MUTASI": f"INSTOCK ({asal_lbl} ➔ {bin_v})"
@@ -2862,14 +2863,17 @@ class AppState:
                                 "qty": mv_qty
                             })
                     for ch in active_chains:
+                        hist = ch["history"]
+                        prev_bin = hist[-2] if len(hist) >= 2 else ""
                         putaway_records.append({
                             "BIN": ch["current_bin"],
                             "SKU": ch["sku"],
                             "QTY": int(ch["qty"]),
-                            "BIN AWAL": ch["history"][0],
+                            "BIN AWAL": hist[0],
+                            "PREV_BIN": prev_bin,
                             "SOURCE": "MUTASI",
-                            "TOTAL PERJALANAN": max(1, len(ch["history"]) - 1),
-                            "ALUR MUTASI": " ➔ ".join(ch["history"])
+                            "TOTAL PERJALANAN": max(1, len(hist) - 1),
+                            "ALUR MUTASI": " ➔ ".join(hist)
                         })
 
             def lookup_soh(bin_val: str, sku_val: str) -> int:
@@ -2883,7 +2887,12 @@ class AppState:
             toko_bin_regex = r"TOKO|GL1-A-RSN|GL1-B-RSN|GL1-C-RSN"
             shoes_sandals_regex = r"SHOES|SANDAL"
 
+            # Susun DataFrame Picking & kecualikan BIN mengandung STAGING / STAGGING
             df_pick = pd.DataFrame(picking_records) if picking_records else pd.DataFrame(columns=["BIN", "SKU", "QTY", "SOURCE"])
+            if not df_pick.empty:
+                mask_excl_pick = df_pick["BIN"].astype(str).str.contains(r"STAGG?ING", case=False, na=False, regex=True)
+                df_pick = df_pick[~mask_excl_pick].copy()
+
             if not df_pick.empty:
                 df_pick = df_pick.groupby(["BIN", "SKU", "SOURCE"], as_index=False)["QTY"].sum()
                 df_pick["SKU_NORM"] = df_pick["SKU"].apply(norm_sku_key)
@@ -2899,13 +2908,24 @@ class AppState:
                 ]
                 df_pick["PAIR_KEY"] = df_pick["BIN"] + "|" + df_pick["SKU_NORM"]
 
-            df_put = pd.DataFrame(putaway_records) if putaway_records else pd.DataFrame(columns=["BIN", "SKU", "QTY", "BIN AWAL", "SOURCE", "TOTAL PERJALANAN", "ALUR MUTASI"])
+            # Susun DataFrame Putaway & kecualikan:
+            # 1) BIN tujuan masuk excl_put_regex
+            # 2) BIN sebelum BIN akhir mengandung STAGING/STAGGING DAN BIN tujuan akhir mengandung KL
+            df_put = pd.DataFrame(putaway_records) if putaway_records else pd.DataFrame(
+                columns=["BIN", "SKU", "QTY", "BIN AWAL", "PREV_BIN", "SOURCE", "TOTAL PERJALANAN", "ALUR MUTASI"]
+            )
             put_excl_count = 0
             if not df_put.empty:
                 excl_put_regex = r"DEFAULT|STAGING|STAGGING|KARANTINA|PERBAIKAN|PUTAWAY|DEFECT|REJECT|GARAGE|RESELLER|GIFT"
-                mask_excl_put = df_put["BIN"].str.contains(excl_put_regex, case=False, na=False, regex=True)
+                mask_excl_put_bin = df_put["BIN"].astype(str).str.contains(excl_put_regex, case=False, na=False, regex=True)
+                mask_excl_staging_to_kl = (
+                    df_put["PREV_BIN"].astype(str).str.contains(r"STAGG?ING", case=False, na=False, regex=True) &
+                    df_put["BIN"].astype(str).str.contains(r"KL", case=False, na=False, regex=True)
+                )
+                mask_excl_put = mask_excl_put_bin | mask_excl_staging_to_kl
                 put_excl_count = int(mask_excl_put.sum())
                 df_put = df_put[~mask_excl_put].copy()
+            df_put = df_put.drop(columns=["PREV_BIN"], errors="ignore")
             self.pil_put_excl_cnt.set(put_excl_count)
 
             if not df_put.empty:
@@ -3260,6 +3280,7 @@ class AppState:
                             "SKU": sku_v,
                             "QTY": int(qty_v),
                             "BIN AWAL": asal_lbl,
+                            "PREV_BIN": asal_lbl,
                             "SOURCE": "INSTOCK",
                             "TOTAL PERJALANAN": 1,
                             "ALUR MUTASI": f"INSTOCK ({asal_lbl} ➔ {bin_v})"
