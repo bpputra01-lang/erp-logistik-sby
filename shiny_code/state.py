@@ -813,6 +813,13 @@ class AppState:
         self.df_pil_sync_scan_rows = reactive.Value([])
         self._raw_df_pil_sync_scan = pd.DataFrame()
 
+        self.pil_sync_stock_done = reactive.Value(False)
+        self.pil_sync_stock_rows_cnt = reactive.Value(0)
+        self.pil_sync_stock_qty = reactive.Value(0)
+        self.df_pil_sync_stock_headers = reactive.Value([])
+        self.df_pil_sync_stock_rows = reactive.Value([])
+        self._raw_df_pil_sync_stock = pd.DataFrame()
+
         # --- UNIFIED PUTAWAY & PICKING AUDIT STATE (NON TOKO BY BIN & TOKO BY SKU) ---
         self.ppa_processed = reactive.Value(False)
 
@@ -3817,11 +3824,24 @@ class AppState:
                         s_int = safe_int(r[soh_col], 0)
                         df_t.at[idx, "REAL DITEMUKAN"] = str(r_int)
                         df_t.at[idx, "SELISIH"] = str(r_int - s_int)
-    def process_pil_sync_to_data_scan(self, file_info):
-        """Konversi file hasil Physical Inventory (kolom REAL DITEMUKAN) ke format Data Scan Cycle Count: BIN | SKU | QTY SCAN."""
+    def process_pil_sync_to_data_scan(self, file_info, file_stock_info=None):
+        """
+        1. Konversi file Physical Inventory (REAL DITEMUKAN) -> format Data Scan (BIN | SKU | QTY SCAN).
+        2. Jika File Data Stock ikut diupload -> filter Data Stock hanya untuk pasangan (BIN, SKU)
+           yang ada di file Physical Inventory (kolom asli Data Stock dipertahankan 100%).
+        """
         try:
+            import re
+
             if not file_info:
                 return False, "Upload file hasil Physical Inventory terlebih dahulu!"
+
+            self.pil_sync_stock_done.set(False)
+            self.pil_sync_stock_rows_cnt.set(0)
+            self.pil_sync_stock_qty.set(0)
+            self.df_pil_sync_stock_headers.set([])
+            self.df_pil_sync_stock_rows.set([])
+            self._raw_df_pil_sync_stock = pd.DataFrame()
 
             path = file_info[0]["datapath"]
             fname = file_info[0]["name"]
@@ -3864,6 +3884,21 @@ class AppState:
                     s = s[:-2]
                 return "" if s in ("NAN", "NONE", "-", "SKU", "") else s
 
+            def get_sku_match_key(val) -> str:
+                s_work = clean_sku_s(val)
+                if not s_work:
+                    return ""
+                if s_work.startswith("SPE"):
+                    s_work = s_work[3:].strip()
+                if re.match(r"^\d+(\.\d+)?$", s_work):
+                    if "." in s_work:
+                        depan, belakang = s_work.split(".", 1)
+                        depan_clean = depan.lstrip("0")
+                        return f"{depan_clean if depan_clean != '' else '0'}.{belakang}"
+                    s_clean = s_work.lstrip("0")
+                    return s_clean if s_clean != "" else "0"
+                return s_work
+
             def find_col_name(df_target: pd.DataFrame, exact_list: list, contains_list: list):
                 col_map = {str(c).strip().upper(): c for c in df_target.columns}
                 for ex in exact_list:
@@ -3875,7 +3910,6 @@ class AppState:
                             return orig_c
                 return None
 
-            # Urutkan prioritas sheet agar tidak double-count antara LIST_BY_SKU dan FINAL_MATCH
             def sheet_priority(name: str):
                 u = name.upper()
                 if "LIST_BY_SKU" in u or "UNIQUE_PICKING_PUTAWAY" in u or "ALL_UNIQUE" in u:
@@ -3966,7 +4000,61 @@ class AppState:
             self.df_pil_sync_scan_rows.set(df_out.fillna("").astype(str).values.tolist())
             self.pil_sync_scan_done.set(True)
 
-            return True, f"Berhasil Sync to Data Scan Model! ({len(df_out):,} baris, {int(df_out['QTY SCAN'].sum()):,} PCS siap di-compare di Cycle Count)"
+            # --- FILTER DATA STOCK BERDASARKAN PASANGAN (BIN, SKU) PHYSICAL INVENTORY ---
+            stock_msg = ""
+            if file_stock_info and len(file_stock_info) > 0:
+                df_stk_raw = load_data_from_info(file_stock_info)
+                if df_stk_raw is None or df_stk_raw.empty:
+                    return False, "File Data Stock yang diupload kosong!"
+                if df_stk_raw.shape[1] < 3:
+                    return False, f"File Data Stock kurang dari 3 kolom (terdeteksi {df_stk_raw.shape[1]} kolom)!"
+
+                df_stk_raw = df_stk_raw.loc[:, ~df_stk_raw.columns.duplicated()].copy()
+
+                col_stk_bin = find_col_name(df_stk_raw, ["BIN", "BIN_CODE", "LOKASI", "BIN LOCATION"], ["BIN"])
+                if col_stk_bin is None:
+                    col_stk_bin = df_stk_raw.columns[1] if df_stk_raw.shape[1] > 1 else df_stk_raw.columns[0]
+
+                col_stk_sku = find_col_name(df_stk_raw, ["SKU", "BARCODE", "PS_BARCODE", "ITEM CODE"], ["SKU", "BARCODE"])
+                if col_stk_sku is None:
+                    col_stk_sku = df_stk_raw.columns[2] if df_stk_raw.shape[1] > 2 else df_stk_raw.columns[0]
+
+                col_stk_qty = find_col_name(
+                    df_stk_raw,
+                    ["QTY SYSTEM", "QTY_SYSTEM", "QTY SYS", "SYSTEM QTY", "STOK SYSTEM"],
+                    ["QTY SYSTEM", "QTY SYS", "QTY"]
+                )
+                if col_stk_qty is None and df_stk_raw.shape[1] > 9:
+                    col_stk_qty = df_stk_raw.columns[9]
+
+                pil_exact_pairs = set(final_map.keys())
+                pil_norm_pairs = {(b, get_sku_match_key(s)) for (b, s) in final_map.keys()}
+
+                b_stk_ser = df_stk_raw[col_stk_bin].apply(clean_bin_s)
+                s_stk_ser = df_stk_raw[col_stk_sku].apply(clean_sku_s)
+
+                mask_match = [
+                    ((b, s) in pil_exact_pairs) or ((b, get_sku_match_key(s)) in pil_norm_pairs)
+                    for b, s in zip(b_stk_ser, s_stk_ser)
+                ]
+                df_stk_filtered = df_stk_raw[mask_match].copy().reset_index(drop=True)
+
+                tot_stk_qty = (
+                    int(pd.to_numeric(df_stk_filtered[col_stk_qty], errors="coerce").fillna(0).sum())
+                    if (col_stk_qty is not None and not df_stk_filtered.empty) else 0
+                )
+
+                self._raw_df_pil_sync_stock = df_stk_filtered.copy()
+                self.pil_sync_stock_rows_cnt.set(len(df_stk_filtered))
+                self.pil_sync_stock_qty.set(tot_stk_qty)
+                self.df_pil_sync_stock_headers.set(df_stk_filtered.columns.tolist())
+                self.df_pil_sync_stock_rows.set(
+                    df_stk_filtered.head(300).fillna("").astype(str).values.tolist() if not df_stk_filtered.empty else []
+                )
+                self.pil_sync_stock_done.set(True)
+                stock_msg = f" | Stock System terfilter: {len(df_stk_filtered):,} baris ({tot_stk_qty:,} PCS)"
+
+            return True, f"Berhasil Sync to Data Scan Model! ({len(df_out):,} baris, {int(df_out['QTY SCAN'].sum()):,} PCS{stock_msg})"
         except Exception as e:
             import traceback
             traceback.print_exc()

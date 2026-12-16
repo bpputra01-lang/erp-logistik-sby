@@ -4100,13 +4100,18 @@ def server(input: Inputs, output: Outputs, session: Session):
 
         return ui.div(
             ui.div(
-                ui.h4("🔄 Upload Hasil Hitung Fisik & Sync to Data Scan Model", style="font-size: 15px; font-weight: 800; color: #1A202C; margin: 0 0 4px 0;"),
+                ui.h4("🔄 Upload Hasil Hitung Fisik & Filter Data Stock (Siap Cycle Count)", style="font-size: 15px; font-weight: 800; color: #1A202C; margin: 0 0 4px 0;"),
                 ui.p(
-                    "Download list hasil di atas terlebih dahulu, isi kolom REAL DITEMUKAN di Excel, lalu upload kembali di sini untuk dikonversi menjadi format Data Scan Cycle Count (BIN | SKU | QTY SCAN).",
+                    "1) Isi kolom REAL DITEMUKAN pada file Physical Inventory (isi 0 jika barang kosong/tidak ditemukan), "
+                    "2) Upload juga File Data Stock agar otomatis difilter hanya sesuai pasangan BIN & SKU yang ada di Physical Inventory.",
                     style="color: #718096; font-size: 12.5px; margin: 0 0 1rem 0;"
                 ),
             ),
-            custom_uploader_box("uploader_pil_sync_scan", "📥 Upload File Physical Inventory yang Sudah Diisi (.xlsx / .csv)"),
+            ui.div(
+                custom_uploader_box("uploader_pil_sync_scan", "1. Upload File Physical Inventory yang Sudah Diisi (.xlsx / .csv)"),
+                custom_uploader_box("uploader_pil_sync_stock", "2. Upload File Data Stock (Untuk Filter Stock System CC)"),
+                style="display: flex; gap: 1rem; flex-wrap: wrap; width: 100%;"
+            ),
             ui.output_ui("pil_sync_scan_action_btn_ui"),
             ui.output_ui("pil_sync_scan_results_ui"),
             style="background: white; padding: 1.5rem; border-radius: 12px; border: 1px solid #E2E8F0; margin-top: 1.25rem; box-shadow: 0 2px 8px rgba(0,0,0,0.02);"
@@ -4114,11 +4119,18 @@ def server(input: Inputs, output: Outputs, session: Session):
 
     @render.ui
     def pil_sync_scan_action_btn_ui():
-        f = input.uploader_pil_sync_scan() if "uploader_pil_sync_scan" in input else None
-        if f and len(f) > 0:
+        f_scan = input.uploader_pil_sync_scan() if "uploader_pil_sync_scan" in input else None
+        f_stock = input.uploader_pil_sync_stock() if "uploader_pil_sync_stock" in input else None
+
+        if f_scan and len(f_scan) > 0:
+            btn_lbl = (
+                "SYNC TO DATA SCAN & FILTER DATA STOCK"
+                if (f_stock and len(f_stock) > 0) else
+                "SYNC TO DATA SCAN MODEL"
+            )
             return ui.div(
                 ui.tags.button(
-                    ui.tags.span(ui.tags.i(class_="fa-solid fa-arrows-rotate", style="margin-right: 6px; font-size: 14px;"), "SYNC TO DATA SCAN MODEL"),
+                    ui.tags.span(ui.tags.i(class_="fa-solid fa-arrows-rotate", style="margin-right: 6px; font-size: 14px;"), btn_lbl),
                     onclick="window.showGlobalSpinner(); Shiny.setInputValue('btn_pil_sync_to_data_scan', Math.random(), {priority: 'event'});",
                     class_="btn-red-gradient"
                 ),
@@ -4127,7 +4139,7 @@ def server(input: Inputs, output: Outputs, session: Session):
         return ui.div(
             ui.tags.button(
                 ui.tags.i(class_="fa-solid fa-lock", style="margin-right: 6px; font-size: 14px;"),
-                "UPLOAD FILE TERISI UNTUK SYNC TO DATA SCAN MODEL",
+                "UPLOAD FILE PHYSICAL INVENTORY TERISI UNTUK MEMULAI",
                 disabled=True,
                 class_="btn-locked"
             ),
@@ -4137,8 +4149,9 @@ def server(input: Inputs, output: Outputs, session: Session):
     @reactive.Effect
     @reactive.event(input.btn_pil_sync_to_data_scan)
     def _proc_pil_sync_to_data_scan():
-        f = input.uploader_pil_sync_scan() if "uploader_pil_sync_scan" in input else None
-        succ, msg = state.process_pil_sync_to_data_scan(f)
+        f_scan = input.uploader_pil_sync_scan() if "uploader_pil_sync_scan" in input else None
+        f_stock = input.uploader_pil_sync_stock() if "uploader_pil_sync_stock" in input else None
+        succ, msg = state.process_pil_sync_to_data_scan(f_scan, f_stock)
         ui.insert_ui(ui.tags.script("""
             if (window.hideGlobalSpinner) window.hideGlobalSpinner();
             document.body.classList.remove('process-running');
@@ -4155,31 +4168,68 @@ def server(input: Inputs, output: Outputs, session: Session):
         if not state.pil_sync_scan_done():
             return ui.div()
 
+        has_stk = state.pil_sync_stock_done()
+        metric_cards = [
+            dark_metric_box("🏭 TOTAL BIN (DS)", f"{state.pil_sync_total_bin():,} BIN", "#3182CE"),
+            dark_metric_box("📦 TOTAL SKU (DS)", f"{state.pil_sync_total_sku():,} SKU", "#C5A059"),
+            dark_metric_box("🔢 TOTAL QTY SCAN (DS)", f"{state.pil_sync_total_qty():,} PCS", "#10B981"),
+        ]
+        if has_stk:
+            metric_cards.append(
+                dark_metric_box("📊 STOCK SYSTEM FILTERED", f"{state.pil_sync_stock_rows_cnt():,} ROW ({state.pil_sync_stock_qty():,} PCS)", "#805AD5")
+            )
+
+        dl_buttons = [
+            ui.download_button(
+                "btn_dl_pil_data_scan",
+                ui.tags.span(ui.tags.i(class_="fa-solid fa-file-excel", style="margin-right: 6px; font-size: 14px;"), "DOWNLOAD DATA SCAN (.XLSX)"),
+                style="background: linear-gradient(135deg, #10B981 0%, #059669 100%); color: white; font-weight: 800; border-radius: 6px; border: none; padding: 8px 16px; cursor: pointer; font-size: 12px;"
+            )
+        ]
+        if has_stk:
+            dl_buttons.append(
+                ui.download_button(
+                    "btn_dl_pil_stock_system",
+                    ui.tags.span(ui.tags.i(class_="fa-solid fa-file-excel", style="margin-right: 6px; font-size: 14px;"), "DOWNLOAD STOCK SYSTEM FILTERED (.XLSX)"),
+                    style="background: linear-gradient(135deg, #805AD5 0%, #6B46C1 100%); color: white; font-weight: 800; border-radius: 6px; border: none; padding: 8px 16px; cursor: pointer; font-size: 12px;"
+                )
+            )
+        dl_buttons.append(
+            ui.tags.button(
+                ui.tags.span(ui.tags.i(class_="fa-solid fa-arrow-right", style="margin-right: 6px; font-size: 13px;"), "LANJUT KE MENU CYCLE COUNT"),
+                type="button",
+                onclick="window.setMenuRoute('Cycle Count', 'cycle-count');",
+                style="background: #1A202C; color: white; font-weight: 800; border-radius: 6px; border: none; padding: 8px 16px; cursor: pointer; font-size: 12px;"
+            )
+        )
+
+        nav_panels = [
+            ui.nav_panel(
+                f"📋 DATA SCAN / DS ({len(state.df_pil_sync_scan_rows()):,})",
+                ui.div(render_clean_table(state.df_pil_sync_scan_headers(), state.df_pil_sync_scan_rows(), "tbl_pil_sync_scan"), style="padding: 0.75rem 0;")
+            )
+        ]
+        if has_stk:
+            nav_panels.append(
+                ui.nav_panel(
+                    f"📊 STOCK SYSTEM FILTERED ({state.pil_sync_stock_rows_cnt():,})",
+                    ui.div(render_clean_table(state.df_pil_sync_stock_headers(), state.df_pil_sync_stock_rows(), "tbl_pil_sync_stock"), style="padding: 0.75rem 0;")
+                )
+            )
+
         return ui.div(
             ui.hr(style="margin: 1.5rem 0; border-color: #CBD5E0;"),
-            ui.h4("✅ DATA SCAN MODEL SIAP UNTUK CYCLE COUNT", style="font-size: 15px; font-weight: 800; color: #065F46; margin-bottom: 0.35rem;"),
-            ui.p(f"Sumber: {state.pil_sync_source_info()} • Format output: BIN | SKU | QTY SCAN", style="font-size: 12px; font-weight: 700; color: #2B6CB0; margin-bottom: 1rem;"),
+            ui.h4("✅ DATA SCAN & STOCK SYSTEM SIAP UNTUK CYCLE COUNT", style="font-size: 15px; font-weight: 800; color: #065F46; margin-bottom: 0.35rem;"),
+            ui.p(f"Sumber: {state.pil_sync_source_info()} • Format DS: BIN | SKU | QTY SCAN", style="font-size: 12px; font-weight: 700; color: #2B6CB0; margin-bottom: 1rem;"),
             ui.div(
-                dark_metric_box("🏭 TOTAL BIN", f"{state.pil_sync_total_bin():,} BIN", "#3182CE"),
-                dark_metric_box("📦 TOTAL SKU", f"{state.pil_sync_total_sku():,} SKU", "#C5A059"),
-                dark_metric_box("🔢 TOTAL QTY SCAN", f"{state.pil_sync_total_qty():,} PCS", "#10B981"),
+                *metric_cards,
                 style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1rem; width: 100%; margin-bottom: 1.25rem;"
             ),
             ui.div(
-                ui.download_button(
-                    "btn_dl_pil_data_scan",
-                    ui.tags.span(ui.tags.i(class_="fa-solid fa-file-excel", style="margin-right: 6px; font-size: 14px;"), "DOWNLOAD DATA SCAN (.XLSX)"),
-                    style="background: linear-gradient(135deg, #10B981 0%, #059669 100%); color: white; font-weight: 800; border-radius: 6px; border: none; padding: 8px 16px; cursor: pointer; font-size: 12px;"
-                ),
-                ui.tags.button(
-                    ui.tags.span(ui.tags.i(class_="fa-solid fa-arrow-right", style="margin-right: 6px; font-size: 13px;"), "LANJUT KE MENU CYCLE COUNT"),
-                    type="button",
-                    onclick="window.setMenuRoute('Cycle Count', 'cycle-count');",
-                    style="background: #1A202C; color: white; font-weight: 800; border-radius: 6px; border: none; padding: 8px 16px; cursor: pointer; font-size: 12px;"
-                ),
+                *dl_buttons,
                 style="display: flex; justify-content: flex-end; gap: 10px; width: 100%; margin-bottom: 0.75rem; flex-wrap: wrap;"
             ),
-            render_clean_table(state.df_pil_sync_scan_headers(), state.df_pil_sync_scan_rows(), "tbl_pil_sync_scan"),
+            ui.navset_card_tab(*nav_panels, id="pil_sync_results_navset"),
             style="width: 100%;"
         )
 
@@ -4193,6 +4243,13 @@ def server(input: Inputs, output: Outputs, session: Session):
             df.to_excel(writer, sheet_name="DATA_SCAN", index=False)
         buf.seek(0)
         yield buf.getvalue()
+
+    @render.download(
+        filename=lambda: f"STOCK_SYSTEM_FILTERED_CC_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx"
+    )
+    def btn_dl_pil_stock_system():
+        df = getattr(state, "_raw_df_pil_sync_stock", pd.DataFrame())
+        yield build_full_report_bytes([("STOCK_SYSTEM", df)])
     
             # ==========================================================================
     # VALIDATION BARCODE SKU CONTROLLER & HANDLERS
