@@ -13090,7 +13090,7 @@ class AppState:
                 if not isinstance(row_dict, dict):
                     return 0
                 lower_map = {str(k).strip().lower(): v for k, v in row_dict.items()}
-                for k in ("hb", "cogs", "harga_beli", "harga beli", "buy_price", "hpp"):
+                for k in ("hb", "cogs", "cogs_price", "harga_beli", "harga beli", "buy_price", "hpp"):
                     v = lower_map.get(k)
                     if v is not None and str(v).strip().upper() not in ("", "-", "NONE", "NAN", "NULL"):
                         val_int = parse_money_int(v)
@@ -13129,13 +13129,30 @@ class AppState:
                     or (branch_clean in st_up and "ONLINE HUB" not in st_up and "ONLINE HUB" not in branch)
                 )
 
-            def is_valid_note_and_exec(note_val, exec_val, status_val) -> bool:
+            def extract_adj_approval(row_dict: dict):
+                if not isinstance(row_dict, dict):
+                    return ""
+                lower_map = {str(k).strip().lower(): v for k, v in row_dict.items()}
+                for k in ("approval", "approve", "approver", "ba_approval", "ba_approve", "approved_by", "approval_by"):
+                    if k in lower_map:
+                        return lower_map.get(k)
+                return ""
+
+            def is_valid_note_and_exec(note_val, exec_val, status_val, appr_val="") -> bool:
                 stat_up = str(status_val or "").strip().upper()
-                if any(x in stat_up for x in ("CANCEL", "BATAL")):
+                if any(x in stat_up for x in ("CANCEL", "BATAL", "REJECT", "MENUNGGU", "PENDING", "DRAFT")):
+                    return False
+
+                invalid_tokens = ("", "-", "--", "NONE", "NAN", "NULL", "N/A")
+
+                appr_up = str(appr_val or "").strip().upper()
+                if appr_up in invalid_tokens or any(
+                    x in appr_up for x in ("MENUNGGU", "NEED", "PENDING", "WAITING", "CANCEL", "BATAL", "REJECT")
+                ):
                     return False
 
                 exec_up = str(exec_val or "").strip().upper()
-                if exec_up in ("", "-", "--", "NONE", "NAN", "NULL", "N/A"):
+                if exec_up in invalid_tokens:
                     return False
 
                 note_up = str(note_val or "").strip().upper()
@@ -13224,15 +13241,21 @@ class AppState:
                 pct_accuracy_stock = 100.0
 
             # ------------------------------------------------------------------
-            # 6. Multiple Adjustment & Single Adjustment
-            #    Syarat: Cabang cocok + Bulan & Tahun cocok + Eksekutor != '-'/'blank'
-            #            + Note mengandung 'PARTIAL' atau 'CYCLE COUNT'
+            # 6. Multiple Adjustment & Single Adjustment (KHUSUS TABEL DONE)
+            #    Filter: Cabang cocok + Bulan & Tahun sesuai dropdown +
+            #            Status DONE + Approval & Eksekutor terisi + PARTIAL/CC
             # ------------------------------------------------------------------
             qty_adj_p, val_adj_p = 0, 0
             qty_adj_m, val_adj_m = 0, 0
+            target_month_int = int(mo_num)
 
-            # 6A. MULTIPLE ADJUSTMENT (jezpro_adjustment_headers & jezpro_adjustment_items)
-            all_ma_headers = fetch_table_all_rows("jezpro_adjustment_headers")
+            # 6A. MULTIPLE ADJUSTMENT (jezpro_done_adjustment_headers & jezpro_done_adjustment_items)
+            try:
+                all_ma_headers = fetch_table_all_rows("jezpro_done_adjustment_headers")
+            except Exception as e_ma:
+                print("Gagal load jezpro_done_adjustment_headers:", e_ma)
+                all_ma_headers = []
+
             valid_ma_ids = []
             for ah in all_ma_headers:
                 if not isinstance(ah, dict):
@@ -13240,12 +13263,14 @@ class AppState:
                 if not is_branch_match(ah.get("store_name")):
                     continue
 
+                # Sesuaikan dengan dropdown Bulan & Tahun yang dipilih
                 dt_ah = parse_adj_datetime(ah.get("created_at") or ah.get("updated_at"))
-                if dt_ah is None or dt_ah.year != year or dt_ah.month != int(mo_num):
+                if dt_ah is None or dt_ah.year != year or dt_ah.month != target_month_int:
                     continue
 
                 exec_val = ah.get("executor") if ah.get("executor") is not None else ah.get("eksekutor")
-                if not is_valid_note_and_exec(ah.get("note"), exec_val, ah.get("ma_status") or ah.get("status")):
+                appr_val = extract_adj_approval(ah)
+                if not is_valid_note_and_exec(ah.get("note"), exec_val, ah.get("ma_status") or ah.get("status"), appr_val):
                     continue
 
                 ma_id_val = ah.get("ma_id")
@@ -13256,11 +13281,11 @@ class AppState:
 
             if valid_ma_ids:
                 all_ma_items = []
-                for i in range(0, len(valid_ma_ids), 25):
-                    chunk_ids = valid_ma_ids[i:i + 25]
-                    q_it = client.table("jezpro_adjustment_items").select("*").in_("ma_id", chunk_ids)
+                for i in range(0, len(valid_ma_ids), 15):
+                    chunk_ids = valid_ma_ids[i:i + 15]
+                    q_it = client.table("jezpro_done_adjustment_items").select("*").in_("ma_id", chunk_ids)
                     if hasattr(q_it, "params"):
-                        q_it.params.append("limit=2000")
+                        q_it.params.append("limit=5000")
                     items_res = q_it.execute()
                     if items_res and getattr(items_res, "data", None):
                         all_ma_items.extend(items_res.data)
@@ -13284,6 +13309,45 @@ class AppState:
                     elif diff_q < 0:
                         qty_adj_m += abs(diff_q)
                         val_adj_m += abs(diff_q) * hb_val
+
+            # 6B. SINGLE ADJUSTMENT (jezpro_done_single_adjustments)
+            try:
+                all_sa_rows = fetch_table_all_rows("jezpro_done_single_adjustments")
+            except Exception as e_sa:
+                print("Gagal load jezpro_done_single_adjustments:", e_sa)
+                all_sa_rows = []
+
+            for sa in all_sa_rows:
+                if not isinstance(sa, dict):
+                    continue
+                if not is_branch_match(sa.get("store_name") or sa.get("branch")):
+                    continue
+
+                # Sesuaikan dengan dropdown Bulan & Tahun yang dipilih
+                dt_sa = parse_adj_datetime(sa.get("updated_at") or sa.get("created_at"))
+                if dt_sa is None or dt_sa.year != year or dt_sa.month != target_month_int:
+                    continue
+
+                exec_sa = sa.get("executor") if sa.get("executor") is not None else (sa.get("eksekutor") or sa.get("ba_executor"))
+                appr_sa = extract_adj_approval(sa)
+                if not is_valid_note_and_exec(sa.get("note"), exec_sa, sa.get("status"), appr_sa):
+                    continue
+
+                diff_q = safe_int(sa.get("adjust_qty", 0))
+                if diff_q == 0 and (sa.get("new_qty") is not None or sa.get("old_qty") is not None):
+                    diff_q = safe_int(sa.get("new_qty", 0)) - safe_int(sa.get("old_qty", 0))
+
+                hb_val = extract_adj_hb(sa)
+                if hb_val <= 0:
+                    sku_sa = str(sa.get("barcode_sku") or sa.get("sku") or "").split('.')[0].strip().upper()
+                    hb_val = sku_hb_map.get(sku_sa) or sku_hb_map.get(sku_sa.lstrip("0") or "0") or 0
+
+                if diff_q > 0:
+                    qty_adj_p += diff_q
+                    val_adj_p += diff_q * hb_val
+                elif diff_q < 0:
+                    qty_adj_m += abs(diff_q)
+                    val_adj_m += abs(diff_q) * hb_val
 
             # 6B. SINGLE ADJUSTMENT (jezpro_single_adjustments)
             try:
@@ -13484,7 +13548,7 @@ class AppState:
                 "MEI": "05", "JUNI": "06", "JULI": "07", "AGUSTUS": "08",
                 "SEPTEMBER": "09", "OKTOBER": "10", "NOVEMBER": "11", "DESEMBER": "12"
             }
-            mo_num = MONTH_EN_MAP.get(month.upper(), "11")
+            mo_num = MONTH_EN_MAP.get(month.strip().upper(), "11")
             branch_keyword = branch.replace("JEZ ", "").strip().upper()
 
             # Panggil helper terpusat
