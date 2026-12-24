@@ -3867,17 +3867,18 @@ def render_executive_overview_modal(title_menu: str, branch: str, metrics: dict)
 def fdr_controller_view(state: AppState):
     upload_section = ui.div(
         ui.div(
-            ui.h4("📥 Upload File Manifest FDR & Stock Tracking", style="font-size: 15px; font-weight: 800; color: #1A202C; margin: 0 0 4px 0;"),
+            ui.h4("📥 Upload File Manifest FDR (PBI) — Auto Stock Tracking", style="font-size: 15px; font-weight: 800; color: #1A202C; margin: 0 0 4px 0;"),
             ui.p(
-                "Sistem menghitung % Memenuhi vs Tidak Memenuhi dari Kolom K (Surabaya non-Cancel), serta memfilter antrean aktif selain DONE & CANCEL (Kolom L). "
-                "Jika Stock Tracking diupload, Order Number (Kolom C FDR) dicek ke Invoice (Kolom A) & Status (Kolom J): status DONE dikecualikan (PBI belum update), sedangkan DONE ONLINE tetap masuk list perlu manifest.",
+                "1) Stock Tracking seluruh cabang ditarik otomatis dari Google Spreadsheet (13nR0RKwpzOx30Luh2NfFmdYraaFyEqdU-TAyk8igtiU). "
+                "2) Khusus SURABAYA_LATEST & ONL_SBY_LATEST dipakai untuk cek status terupdate (DONE ➔ pindah Done Manifest, DONE ONLINE ➔ tetap aktif). "
+                "3) Seluruh cabang *_LATEST dipakai untuk mengecek apakah order PBI sesuai di Surabaya atau melenceng ke warehouse lain.",
                 style="color: #718096; font-size: 12.5px; margin: 0;"
             ),
             style="margin-bottom: 0.75rem;"
         ),
+        ui.output_ui("fdr_gsheet_status_ui"),
         ui.div(
-            custom_uploader_box("uploader_fdr_file", "1. Upload File Manifest FDR (Wajib)"),
-            custom_uploader_box("uploader_fdr_stock_tracking", "2. Upload File Stock Tracking (Wajib - Cek Done vs Done Online)"),
+            custom_uploader_box("uploader_fdr_file", "📥 Upload File Manifest FDR dari PBI (Wajib)"),
             style="display: flex; gap: 1rem; width: 100%; flex-wrap: wrap;"
         ),
         ui.output_ui("fdr_action_btn_ui"),
