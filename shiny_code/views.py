@@ -1229,7 +1229,7 @@ def ppa_audit_view(state: AppState):
     upload_section = ui.div(
         ui.h4("📥 Putaway & Picking Audit (Auto Spreadsheet + Upload Data Stock)", style="font-size: 15px; font-weight: 800; color: #1A202C; margin-bottom: 0.5rem;"),
         ui.div(
-            ui.span("🏢 Pilih Cabang Data Spreadsheet (Tracking, TF Out & Mutasi):", style="font-size: 12px; font-weight: 800; color: #1A202C; margin-bottom: 4px; display: block;"),
+            ui.span("🏢 Pilih Cabang Data Spreadsheet (Tracking & Mutasi; RTO Out dikecualikan):", style="font-size: 12px; font-weight: 800; color: #1A202C; margin-bottom: 4px; display: block;"),
             ui.tags.select(
                 *[ui.tags.option(lbl, value=val, selected=(val == cur_ppa_br)) for val, lbl in branch_opts],
                 id="ppa_branch_select",

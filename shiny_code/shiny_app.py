@@ -877,7 +877,7 @@ def server(input: Inputs, output: Outputs, session: Session):
                     ui.div(
                         ui.tags.strong("Sumber Data Otomatis & Upload Manual:"),
                         ui.tags.ul(
-                            ui.tags.li(ui.strong("Otomatis Google Spreadsheet:"), " Data Stock Tracking (DONE = Picking, INSTOCK = Putaway), TF Out (Picking), dan Mutasi All (Putaway) ditarik otomatis dari Google Spreadsheet."),
+                            ui.tags.li(ui.strong("Otomatis Google Spreadsheet:"), " Data Stock Tracking (DONE = Picking, INSTOCK = Putaway) dan Mutasi All (Putaway) ditarik otomatis dari Google Spreadsheet (sumber RTO Out / TF Out dikecualikan pada Toko by SKU, Non-Toko by BIN, dan Non-Toko by SKU)."),
                             ui.tags.li(ui.strong("Upload Manual (Data Stock):"), " Hanya perlu upload File Data Stock untuk lookup Brand (Kolom D), Sub Kategori (Kolom G / Kolom 7), Item Name, dan CURRENT QTY."),
                             ui.tags.li(ui.strong("Kriteria BIN TOKO:"), " BIN mengandung kata ", ui.code("TOKO"), ", ", ui.code("GL1-A-RSN"), ", ", ui.code("GL1-B-RSN"), ", atau ", ui.code("GL1-C-RSN"), " (diproses BY SKU)."),
                             ui.tags.li(ui.strong("Kriteria BIN NON TOKO:"), " Semua BIN selain yang masuk TOKO, dipisah berdasar Sub Kategori Kolom G: ",

@@ -830,8 +830,8 @@ class AppState:
         self.ppa_selected_branch = reactive.Value("JEZ SURABAYA")
         self.ppa_last_sync_time = reactive.Value("-")
         self.ppa_gsheet_status_text = reactive.Value(
-            "Data Stock Tracking (DONE & INSTOCK), TF Out, dan Mutasi ditarik otomatis dari Google Spreadsheet. "
-            "Upload File Data Stock lalu klik RUN AUDIT PROCESS."
+            "Data Stock Tracking (DONE & INSTOCK) dan Mutasi ditarik otomatis dari Google Spreadsheet "
+            "(sumber RTO Out / TF Out dikecualikan). Upload File Data Stock lalu klik RUN AUDIT PROCESS."
         )
 
         # Metrik Non-Toko (By BIN)
@@ -2556,9 +2556,9 @@ class AppState:
                     df_p = pd.DataFrame()
                 return df_p, sh_name, snap_dt_used, len(df_p)
 
-            sales_parts, rto_parts, mut_parts = [], [], []
+            sales_parts, mut_parts = [], []
             dates_found = set()
-            cnt_trk, cnt_tf, cnt_mut = 0, 0, 0
+            cnt_trk, cnt_mut = 0, 0
 
             for br in target_branches:
                 df_t, _, d_t, n_t = await fetch_branch_phase(br, "TRACKING")
@@ -2568,13 +2568,7 @@ class AppState:
                 if d_t:
                     dates_found.add(d_t)
 
-                df_tf, _, d_tf, n_tf = await fetch_branch_phase(br, "TF_OUT")
-                if not df_tf.empty:
-                    rto_parts.append(df_tf)
-                    cnt_tf += n_tf
-                if d_tf:
-                    dates_found.add(d_tf)
-
+                # TF_OUT (RTO Out) dikecualikan untuk Toko by SKU, Non-Toko by BIN, dan Non-Toko by SKU
                 df_m, _, d_m, n_m = await fetch_branch_phase(br, "MUTASI")
                 if not df_m.empty:
                     mut_parts.append(df_m)
@@ -2583,12 +2577,12 @@ class AppState:
                     dates_found.add(d_m)
 
             df_sales_all = pd.concat(sales_parts, ignore_index=True) if sales_parts else pd.DataFrame()
-            df_rto_all = pd.concat(rto_parts, ignore_index=True) if rto_parts else pd.DataFrame()
+            df_rto_all = pd.DataFrame()
             df_mut_all = pd.concat(mut_parts, ignore_index=True) if mut_parts else pd.DataFrame()
 
-            if df_sales_all.empty and df_rto_all.empty and df_mut_all.empty:
+            if df_sales_all.empty and df_mut_all.empty:
                 return False, (
-                    f"Data Tracking, TF Out, dan Mutasi di Google Spreadsheet untuk {br_sel} masih kosong (0 baris). "
+                    f"Data Tracking dan Mutasi di Google Spreadsheet untuk {br_sel} masih kosong (0 baris). "
                     "Pastikan skrip scraper sudah dijalankan terlebih dahulu."
                 )
 
@@ -2597,10 +2591,11 @@ class AppState:
             self.ppa_last_sync_time.set(now_wib_str)
             self.ppa_gsheet_status_text.set(
                 f"Sumber Spreadsheet ({br_sel} | Tgl: {date_label}) • "
-                f"TRACKING: {cnt_trk:,} rows | TF_OUT: {cnt_tf:,} rows | MUTASI: {cnt_mut:,} rows"
+                f"TRACKING: {cnt_trk:,} rows | MUTASI: {cnt_mut:,} rows (RTO Out / TF Out dikecualikan)"
             )
 
             return self._run_ppa_from_dataframes(df_sales_all, df_rto_all, df_mut_all, f_stock)
+            
         except Exception as e:
             import traceback
             traceback.print_exc()
@@ -2757,9 +2752,13 @@ class AppState:
                 for sku_v, art_v, bin_v, st_v, qty_v, asal_v in zip(s_sku, s_item, s_bin, s_status, s_qty, s_asal):
                     if not sku_v or sku_v == "SKU" or not bin_v or qty_v <= 0:
                         continue
+                    if re.search(r"RTO[\s_\-]*OUT|RETUR[\s_\-]*OUT", st_v):
+                        continue
                     register_meta(sku_v, "", "", art_v)
                     if "INSTOCK" in st_v or "IN STOCK" in st_v:
                         asal_lbl = asal_v if asal_v not in ("", "-", "NAN", "NONE") else "INSTOCK ENTRY"
+                        if re.search(r"RTO[\s_\-]*OUT|RETUR[\s_\-]*OUT", asal_lbl):
+                            continue
                         putaway_records.append({
                             "BIN": bin_v,
                             "SKU": sku_v,
@@ -2811,7 +2810,7 @@ class AppState:
                         "SOURCE": "TF OUT"
                     })
 
-            # 4. MUTASI ALL (KOLOM SAMA PERSIS COMPARE SYSTEM: NO, USER, ARTIKEL, SKU, STORE, BIN AWAL, QBIN AWAL, QTY MTS, NQBIN AWAL, BIN TUJUAN, CATATAN, TANGGAL)
+            # 4. MUTASI ALL
             if has_m:
                 m_cols_up = [str(c).strip().upper() for c in df_m.columns]
                 is_sheet_mut = ("BIN AWAL" in m_cols_up and "QTY MTS" in m_cols_up and "BIN TUJUAN" in m_cols_up)
@@ -2822,6 +2821,7 @@ class AppState:
                     m_bin_awal = get_col_flex(df_m, ["BIN AWAL"], 5).apply(clean_bin_val)
                     m_qty = pd.to_numeric(get_col_flex(df_m, ["QTY MTS", "QTY"], 7).fillna("0").astype(str).str.replace(",", "", regex=False), errors="coerce").fillna(0).astype(int)
                     m_bin_tujuan = get_col_flex(df_m, ["BIN TUJUAN"], 9).apply(clean_bin_val)
+                    m_cat = get_col_flex(df_m, ["CATATAN", "NOTE"], 10).fillna("").astype(str).str.strip().str.upper()
                     m_waktu_raw = get_col_flex(df_m, ["TANGGAL", "WAKTU"], 11)
                     m_waktu = pd.Series([parse_dt_smart(v) for v in m_waktu_raw], index=df_m.index)
                 else:
@@ -2833,6 +2833,7 @@ class AppState:
                     m_bin_awal = df_m.iloc[:, 8].apply(clean_bin_val)
                     m_qty = pd.to_numeric(df_m.iloc[:, 10], errors="coerce").fillna(0).astype(int)
                     m_bin_tujuan = df_m.iloc[:, 12].apply(clean_bin_val)
+                    m_cat = pd.Series("", index=df_m.index)
 
                 df_mut = pd.DataFrame({
                     "WAKTU": m_waktu,
@@ -2840,7 +2841,8 @@ class AppState:
                     "ITEM NAME": m_item,
                     "BIN AWAL": m_bin_awal,
                     "QTY": m_qty,
-                    "BIN TUJUAN": m_bin_tujuan
+                    "BIN TUJUAN": m_bin_tujuan,
+                    "CATATAN": m_cat
                 })
                 df_mut = df_mut[(df_mut["SKU"] != "") & (df_mut["SKU"] != "SKU") & (df_mut["BIN TUJUAN"] != "")].copy()
                 df_mut["SKU_NORM"] = df_mut["SKU"].apply(norm_sku_key)
@@ -2854,6 +2856,7 @@ class AppState:
                     for _, row in group_sorted.iterrows():
                         b_awal = row["BIN AWAL"]
                         b_tuj = row["BIN TUJUAN"]
+                        cat_v = str(row["CATATAN"] or "").strip().upper()
                         mv_qty = int(row["QTY"]) if int(row["QTY"]) > 0 else 1
                         matched = False
                         if b_awal:
@@ -2863,13 +2866,15 @@ class AppState:
                                         ch["current_bin"] = b_tuj
                                         ch["history"].append(b_tuj)
                                         ch["qty"] = mv_qty
+                                        ch["last_cat"] = cat_v
                                     else:
                                         ch["qty"] -= mv_qty
                                         active_chains.append({
                                             "sku": preferred_sku_map.get(sku_n, row["SKU"]),
                                             "current_bin": b_tuj,
                                             "history": ch["history"] + [b_tuj],
-                                            "qty": mv_qty
+                                            "qty": mv_qty,
+                                            "last_cat": cat_v
                                         })
                                     matched = True
                                     break
@@ -2879,9 +2884,12 @@ class AppState:
                                 "sku": preferred_sku_map.get(sku_n, row["SKU"]),
                                 "current_bin": b_tuj,
                                 "history": hist,
-                                "qty": mv_qty
+                                "qty": mv_qty,
+                                "last_cat": cat_v
                             })
                     for ch in active_chains:
+                        if re.search(r"RTO[\s_\-]*OUT|RETUR[\s_\-]*OUT", ch.get("last_cat", "")):
+                            continue
                         hist = ch["history"]
                         prev_bin = hist[-2] if len(hist) >= 2 else ""
                         putaway_records.append({
@@ -2906,10 +2914,13 @@ class AppState:
             toko_bin_regex = r"TOKO|GL1-A-RSN|GL1-B-RSN|GL1-C-RSN"
             shoes_sandals_regex = r"SHOES|SANDAL"
 
-            # Susun DataFrame Picking & kecualikan BIN mengandung STAGING / STAGGING
+            # Susun DataFrame Picking & kecualikan BIN STAGING serta sumber TF OUT / RTO OUT
             df_pick = pd.DataFrame(picking_records) if picking_records else pd.DataFrame(columns=["BIN", "SKU", "QTY", "SOURCE"])
             if not df_pick.empty:
-                mask_excl_pick = df_pick["BIN"].astype(str).str.contains(r"STAGG?ING", case=False, na=False, regex=True)
+                mask_excl_pick = (
+                    df_pick["BIN"].astype(str).str.contains(r"STAGG?ING", case=False, na=False, regex=True) |
+                    df_pick["SOURCE"].astype(str).str.contains(r"TF[\s_\-]*OUT|RTO", case=False, na=False, regex=True)
+                )
                 df_pick = df_pick[~mask_excl_pick].copy()
 
             if not df_pick.empty:
@@ -2935,7 +2946,7 @@ class AppState:
             )
             put_excl_count = 0
             if not df_put.empty:
-                excl_put_regex = r"DEFAULT|STAGING|STAGGING|KARANTINA|PERBAIKAN|PUTAWAY|DEFECT|REJECT|GARAGE|RESELLER|GIFT"
+                excl_put_regex = r"DEFAULT|STAGING|STAGGING|KARANTINA|PERBAIKAN|PUTAWAY|DEFECT|REJECT|GARAGE|RESELLER|GIFT|RTO[\s_\-]*OUT|RETUR[\s_\-]*OUT"
                 mask_excl_put_bin = df_put["BIN"].astype(str).str.contains(excl_put_regex, case=False, na=False, regex=True)
                 mask_excl_staging_to_kl = (
                     df_put["PREV_BIN"].astype(str).str.contains(r"STAGG?ING", case=False, na=False, regex=True) &
@@ -12767,7 +12778,7 @@ class AppState:
             import traceback
             traceback.print_exc()
             return False, f"Terjadi kesalahan saat memproses FDR: {str(e)}"
-            
+
     # ==============================================================================
     # LOGIKA BARU: LOAD UNIQUE BIN DARI SUPABASE (stock_live_cache)
     # ==============================================================================
