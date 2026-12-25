@@ -928,7 +928,7 @@ class AppState:
         self.df_iv_setup_rows = reactive.Value([])
         self._raw_df_iv_setup = pd.DataFrame()
 
-    # --- FDR CONTROLLER STATE (SKEMA BARU: WAITING_ONLINE + DONE_ONLINE) ---
+    # --- FDR CONTROLLER STATE (2 TAB: WAITING TERLAMA->TERBARU & GABUNGAN TARGET MANIFEST) ---
         self.fdr_spreadsheet_id = "13nR0RKwpzOx30Luh2NfFmdYraaFyEqdU-TAyk8igtiU"
         self._fdr_gsheet_xlsx_bytes = None
         self._fdr_gsheet_last_fetch = 0.0
@@ -937,52 +937,36 @@ class AppState:
             "Sumber otomatis Google Spreadsheet (WAITING_ONLINE & DONE_ONLINE). Klik 'SYNC DATA SPREADSHEET' untuk menarik data."
         )
 
-        # Filter UI FDR
+        # Jam batas manifest default (sesuai pilihan 18:00 WIB di screenshot Anda)
+        self.fdr_manifest_cutoff = "18:00"
+
+        # Filter UI FDR (Hanya Filter Store)
         self.fdr_filter_store = reactive.Value("SEMUA")
         self.fdr_store_list = reactive.Value([])
-        self.fdr_cutoff_time = reactive.Value("23:59")
-        self.fdr_filter_tgl_start = reactive.Value("")
-        self.fdr_filter_tgl_end = reactive.Value("")
 
-        # Metrik Ringkasan
+        # Metrik Ringkasan Target Manifest & Urgensi
         self.fdr_processed = reactive.Value(False)
         self.fdr_total_unique = reactive.Value(0)
         self.fdr_total_order = reactive.Value(0)       # Jumlah Waiting Online aktif
         self.fdr_done_online_cnt = reactive.Value(0)   # Jumlah Done Online
-        self.fdr_on_track_cnt = reactive.Value(0)      # Waiting yang belum lewat batas
-        self.fdr_overdue = reactive.Value(0)
+        self.fdr_due_today_cnt = reactive.Value(0)     # Waiting wajib manifest & drop hari ini
+        self.fdr_overdue = reactive.Value(0)           # Waiting sudah lewat target manifest
         self.fdr_critical = reactive.Value(0)
         self.fdr_warning = reactive.Value(0)
         self.fdr_normal = reactive.Value(0)
 
-        self.fdr_memenuhi_cnt = reactive.Value(0)
-        self.fdr_tidak_memenuhi_cnt = reactive.Value(0)
-        self.fdr_memenuhi_pct = reactive.Value(0.0)
-        self.fdr_tidak_memenuhi_pct = reactive.Value(0.0)
-        self.fdr_eval_total = reactive.Value(0)
-
         # Base data unique sebelum filter UI
         self._raw_df_fdr_base = pd.DataFrame()
 
-        # Tab 1: Antrean Waiting Online (Urut paling urgent)
-        self.df_fdr_headers = reactive.Value([])
-        self.df_fdr_rows = reactive.Value([])
-        self._raw_df_fdr = pd.DataFrame()
-
-        # Tab 2: Daftar Order Terlama -> Terbaru (+ Centang Done Online)
+        # Tab 1: Daftar Order Terlama -> Terbaru (KHUSUS WAITING ONLINE)
         self.df_fdr_timeline_headers = reactive.Value([])
         self.df_fdr_timeline_rows = reactive.Value([])
         self._raw_df_fdr_timeline = pd.DataFrame()
 
-        # Tab 3: Sudah Done Online
-        self.df_fdr_done_headers = reactive.Value([])
-        self.df_fdr_done_rows = reactive.Value([])
-        self._raw_df_fdr_done = pd.DataFrame()
-
-        # Tab 4: Overdue / Tidak Memenuhi FDR
-        self.df_fdr_fail_headers = reactive.Value([])
-        self.df_fdr_fail_rows = reactive.Value([])
-        self._raw_df_fdr_fail = pd.DataFrame()
+        # Tab 2: Target Manifest & Overdue (GABUNGAN WAITING + DONE ONLINE)
+        self.df_fdr_headers = reactive.Value([])
+        self.df_fdr_rows = reactive.Value([])
+        self._raw_df_fdr = pd.DataFrame()
 
         # --- INSTOCK VALIDATION 2-LIST STATE ---
         self.iv_tab1_pending = reactive.Value([])  # Item yang masih di Tab 1
@@ -12571,71 +12555,64 @@ class AppState:
                 return f"Telat {hrs}j {m_rem}m" if hrs > 0 else f"Telat {m_rem}m"
 
     def apply_fdr_filters(self):
-        """Menerapkan filter & menghitung aturan batas FDR (<=14:00 hari ini, >14:00 besok) serta durasi."""
+        """
+        1) Filter Store saja.
+        2) Tab 1: Khusus WAITING_ONLINE urut ORDER_TIME terlama -> terbaru (hilang jika sudah Done Online).
+        3) Tab 2: Gabungan WAITING_ONLINE + DONE_ONLINE (jika order sama, ambil dari DONE_ONLINE)
+           untuk cek jam target manifest, sisa durasi, mana yang cepat manifest hari ini & mana yang overdue.
+        """
         if self._raw_df_fdr_base is None or self._raw_df_fdr_base.empty:
             return
 
         df = self._raw_df_fdr_base.copy()
 
-        # 1. Filter Store
+        # 1. Filter Store saja
         sel_store = str(self.fdr_filter_store() or "SEMUA").strip().upper()
         if sel_store != "SEMUA":
             df = df[df["STORE"] == sel_store].copy()
 
-        # 2. Filter Rentang Tanggal Order
-        tgl_s = str(self.fdr_filter_tgl_start() or "").strip()
-        tgl_e = str(self.fdr_filter_tgl_end() or "").strip()
-        if (tgl_s or tgl_e) and not df.empty:
-            order_ymd = df["_dt_order"].dt.strftime("%Y-%m-%d").fillna("")
-            if tgl_s:
-                df = df[order_ymd >= tgl_s].copy()
-                order_ymd = df["_dt_order"].dt.strftime("%Y-%m-%d").fillna("")
-            if tgl_e:
-                df = df[order_ymd <= tgl_e].copy()
-
-        # 3. Parse Jam Batas Kirim/Manifest (Default 23:59 -> 23:59:59)
-        cutoff_str = str(self.fdr_cutoff_time() or "23:59").strip()
+        # 2. Jam batas target manifest (default 18:00 WIB)
+        cutoff_str = str(getattr(self, "fdr_manifest_cutoff", "18:00") or "18:00").strip()
         try:
             hh, mm = map(int, cutoff_str.split(":"))
             ss = 59 if (hh == 23 and mm == 59) else 0
         except Exception:
-            hh, mm, ss = 23, 59, 59
+            hh, mm, ss = 18, 0, 0
 
         now_wib = pd.Timestamp.now(tz="Asia/Jakarta").tz_localize(None)
+        today_norm = now_wib.normalize()
 
-        waiting_records = []
-        timeline_records = []
-        done_records = []
-        fail_records = []
+        timeline_waiting_records = []
+        combined_manifest_records = []
 
         c_overdue = c_critical = c_warning = c_normal = 0
-        c_done = c_waiting = c_on_track = 0
-        c_memenuhi = c_tidak_memenuhi = 0
+        c_done = c_waiting = c_due_today = 0
 
         for _, row in df.iterrows():
             dt_order = row["_dt_order"]
             dt_picked = row["_dt_picked"]
             is_done = (row["_SRC_TAB"] == "DONE_ONLINE")
 
-            # --- LOGIKA BATAS FDR ---
-            # 00:00 (24.00 kemarin) s/d 14:00 hari D -> wajib kirim & manifest hari D
-            # > 14:00 hari D s/d 23:59 hari D       -> wajib kirim & manifest keesokan harinya (D + 1)
+            # --- ATURAN BATAS MANIFEST ---
+            # Masuk 00:00 (24:00 kemarin) s/d 14:00 hari D -> wajib kirim & manifest hari D
+            # Masuk > 14:00 s/d 23:59 hari D              -> wajib kirim & manifest hari D + 1
             if pd.notna(dt_order):
                 cutoff_14 = dt_order.normalize() + pd.Timedelta(hours=14, minutes=0, seconds=0)
                 if dt_order <= cutoff_14:
                     target_day = dt_order.normalize()
-                    batch_rule = "Masuk <= 14:00 (Kirim Hari Ini)"
+                    batch_rule = "Masuk <= 14:00 (Manifest Hari Ini)"
                 else:
                     target_day = dt_order.normalize() + pd.Timedelta(days=1)
-                    batch_rule = "Masuk > 14:00 (Kirim Besok)"
+                    batch_rule = "Masuk > 14:00 (Manifest Besok)"
                 target_dt = target_day + pd.Timedelta(hours=hh, minutes=mm, seconds=ss)
                 target_str = target_dt.strftime("%Y-%m-%d %H:%M")
             else:
+                target_day = pd.NaT
                 target_dt = pd.NaT
                 batch_rule = "-"
                 target_str = "-"
 
-            # --- PERHITUNGAN DURASI PROSES (ORDER -> PICKED) ---
+            # --- DURASI PROSES (ORDER -> PICKED) ---
             if pd.notna(dt_order) and pd.notna(dt_picked):
                 proc_mins = int(round(max(0.0, (dt_picked - dt_order).total_seconds() / 60.0)))
                 p_hrs, p_rem = divmod(proc_mins, 60)
@@ -12643,78 +12620,80 @@ class AppState:
             else:
                 proc_dur_str = "-"
 
-            # --- EVALUASI STATUS & DURASI TERHADAP BATAS FDR ---
             if is_done:
                 c_done += 1
-                status_cek = "✅ DONE ONLINE"
+                status_order = "✅ DONE ONLINE"
                 ref_cmp = dt_picked if pd.notna(dt_picked) else now_wib
 
                 if pd.notna(target_dt) and pd.notna(ref_cmp):
                     diff_mins = (target_dt - ref_cmp).total_seconds() / 60.0
                     durasi_str = self._format_fdr_duration(diff_mins, is_done=True)
                     if diff_mins >= 0:
-                        fdr_achv = "✅ MEMENUHI FDR"
-                        c_memenuhi += 1
+                        urgency_rank = 10
+                        urgency_label = "✅ DONE ONLINE (TEPAT WAKTU)"
+                        ket_drop = "✅ Sudah Done Online (Sebelum Batas)"
                     else:
-                        fdr_achv = "❌ TIDAK MEMENUHI (TELAT)"
-                        c_tidak_memenuhi += 1
+                        urgency_rank = 11
+                        urgency_label = "✅ DONE ONLINE (LEWAT BATAS)"
+                        ket_drop = "⚠️ Done Online Lewat Batas Manifest"
                 else:
-                    diff_mins = 0.0
+                    diff_mins = 999999.0
                     durasi_str = "-"
-                    fdr_achv = "✅ MEMENUHI FDR"
-                    c_memenuhi += 1
-
-                urgency_rank = 10
-                urgency_label = "✅ SUDAH DONE ONLINE"
+                    urgency_rank = 10
+                    urgency_label = "✅ DONE ONLINE"
+                    ket_drop = "✅ Sudah Done Online"
             else:
                 c_waiting += 1
-                status_cek = "⏳ WAITING ONLINE"
+                status_order = "⏳ WAITING ONLINE"
 
                 if pd.notna(target_dt):
                     diff_mins = (target_dt - now_wib).total_seconds() / 60.0
                     durasi_str = self._format_fdr_duration(diff_mins, is_done=False)
 
                     if diff_mins < 0:
-                        urgency_rank, urgency_label = 1, "🚨 OVERDUE / EXPIRED"
-                        fdr_achv = "❌ TIDAK MEMENUHI (OVERDUE)"
+                        urgency_rank = 1
+                        urgency_label = "🚨 OVERDUE (LEWAT TARGET)"
+                        ket_drop = "🚨 OVERDUE - Sudah Lewat Target Manifest!"
                         c_overdue += 1
-                        c_tidak_memenuhi += 1
-                    elif diff_mins <= 60:
-                        urgency_rank, urgency_label = 2, "🔥 KRITIS (< 1 JAM)"
-                        fdr_achv = "⏳ ON TRACK (BELUM DONE)"
-                        c_critical += 1
-                        c_on_track += 1
-                    elif diff_mins <= 180:
-                        urgency_rank, urgency_label = 3, "⚠️ MENENGAH (1-3 JAM)"
-                        fdr_achv = "⏳ ON TRACK (BELUM DONE)"
-                        c_warning += 1
-                        c_on_track += 1
                     else:
-                        urgency_rank, urgency_label = 4, "🟢 NORMAL (> 3 JAM)"
-                        fdr_achv = "⏳ ON TRACK (BELUM DONE)"
-                        c_normal += 1
-                        c_on_track += 1
+                        if pd.notna(target_day) and target_day <= today_norm:
+                            c_due_today += 1
+                            ket_drop = "⚡ WAJIB MANIFEST & DROP HARI INI"
+                        else:
+                            ket_drop = "📅 JADWAL MANIFEST BESOK"
+
+                        if diff_mins <= 60:
+                            urgency_rank, urgency_label = 2, "🔥 KRITIS (< 1 JAM)"
+                            c_critical += 1
+                        elif diff_mins <= 180:
+                            urgency_rank, urgency_label = 3, "⚠️ MENENGAH (1-3 JAM)"
+                            c_warning += 1
+                        else:
+                            urgency_rank, urgency_label = 4, "🟢 NORMAL (> 3 JAM)"
+                            c_normal += 1
                 else:
                     diff_mins = 999999.0
                     durasi_str = "-"
                     urgency_rank, urgency_label = 5, "❓ TANGGAL TIDAK VALID"
-                    fdr_achv = "❓ TIDAK VALID"
+                    ket_drop = "-"
 
-            common_fields = {
+            base_item = {
+                "STATUS ORDER": status_order,
+                "TINGKAT URGENSI": urgency_label,
+                "SISA WAKTU / DURASI": durasi_str,
+                "BATAS MANIFEST": target_str,
+                "KETERANGAN TARGET": ket_drop,
+                "ORDER TIME": row["ORDER_TIME"],
                 "ORDER NUMBER": row["ORDER_NUMBER"],
                 "NO RESI": row["NO_RESI"],
                 "PLATFORM": row["PLATFORM"],
                 "STORE": row["STORE"],
                 "CABANG SUMBER": row["CABANG_SUMBER"],
-                "JENIS PESANAN": row["JENIS_PESANAN"],
-                "SHIPPING METHOD": row["SHIPPING_METHOD"],
-                "ORDER TIME": row["ORDER_TIME"],
-                "ATURAN BATAS FDR": batch_rule,
-                "BATAS KIRIM FDR": target_str,
+                "ATURAN BATAS": batch_rule,
                 "PICKED TIME": row["PICKED_TIME"],
                 "DURASI PROSES": proc_dur_str,
-                "SISA WAKTU / DURASI FDR": durasi_str,
-                "STATUS PENCAPAIAN FDR": fdr_achv,
+                "JENIS PESANAN": row["JENIS_PESANAN"],
+                "SHIPPING METHOD": row["SHIPPING_METHOD"],
                 "PRINT NOTA": row["PRINT_NOTA"],
                 "PRINT RESI": row["PRINT_RESI"],
                 "_dt_order": dt_order,
@@ -12722,118 +12701,62 @@ class AppState:
                 "_urgency_rank": urgency_rank
             }
 
-            # Masukkan ke Tab 2 (Timeline Terlama -> Terbaru)
-            timeline_records.append({
-                "STATUS CEK": status_cek,
-                **common_fields
-            })
+            # Tab 2: Gabungan WAITING_ONLINE + DONE_ONLINE (yang sama sudah diambil dari DONE_ONLINE)
+            combined_manifest_records.append(base_item)
 
+            # Tab 1: HANYA WAITING_ONLINE (jika sudah Done Online -> hilang dari list ini)
             if not is_done:
-                waiting_records.append({
-                    "TINGKAT URGENSI": urgency_label,
-                    **common_fields
-                })
-            else:
-                done_records.append({
-                    "STATUS CEK": status_cek,
-                    **common_fields
-                })
+                timeline_waiting_records.append(base_item)
 
-            if "TIDAK MEMENUHI" in fdr_achv:
-                fail_records.append({
-                    "STATUS CEK": status_cek,
-                    "TINGKAT URGENSI": urgency_label,
-                    **common_fields
-                })
-
-        # --- SUSUN 4 DATAFRAME OUTPUT ---
-        cols_wait = [
-            "TINGKAT URGENSI", "SISA WAKTU / DURASI FDR", "ORDER NUMBER", "NO RESI",
-            "PLATFORM", "STORE", "CABANG SUMBER", "ORDER TIME", "ATURAN BATAS FDR",
-            "BATAS KIRIM FDR", "STATUS PENCAPAIAN FDR", "JENIS PESANAN", "SHIPPING METHOD",
-            "PRINT NOTA", "PRINT RESI"
+        # --- TAB 1: KHUSUS WAITING ONLINE (TERLAMA -> TERBARU BERDASARKAN ORDER_TIME) ---
+        cols_tab1 = [
+            "NO", "ORDER TIME", "BATAS MANIFEST", "SISA WAKTU / DURASI",
+            "TINGKAT URGENSI", "KETERANGAN TARGET", "ORDER NUMBER", "NO RESI",
+            "PLATFORM", "STORE", "CABANG SUMBER", "ATURAN BATAS",
+            "JENIS PESANAN", "SHIPPING METHOD", "PRINT NOTA", "PRINT RESI"
         ]
-        if waiting_records:
-            df_w = pd.DataFrame(waiting_records).sort_values(
-                by=["_diff_mins", "_urgency_rank", "_dt_order"], ascending=[True, True, True]
-            )[cols_wait].reset_index(drop=True)
-        else:
-            df_w = pd.DataFrame(columns=cols_wait)
-
-        # Tab 2: Urutkan DARI TERLAMA ke TERBARU berdasarkan ORDER_TIME (_dt_order ascending)
-        cols_timeline = [
-            "NO", "STATUS CEK", "ORDER TIME", "ORDER NUMBER", "NO RESI",
-            "PLATFORM", "STORE", "CABANG SUMBER", "ATURAN BATAS FDR", "BATAS KIRIM FDR",
-            "SISA WAKTU / DURASI FDR", "STATUS PENCAPAIAN FDR", "PICKED TIME",
-            "DURASI PROSES", "JENIS PESANAN", "SHIPPING METHOD", "PRINT NOTA", "PRINT RESI"
-        ]
-        if timeline_records:
-            df_tl = pd.DataFrame(timeline_records).sort_values(
+        if timeline_waiting_records:
+            df_tl = pd.DataFrame(timeline_waiting_records).sort_values(
                 by=["_dt_order", "ORDER NUMBER"], ascending=[True, True], na_position="last"
             ).reset_index(drop=True)
             df_tl.insert(0, "NO", range(1, len(df_tl) + 1))
-            df_tl = df_tl[cols_timeline]
+            df_tl = df_tl[cols_tab1]
         else:
-            df_tl = pd.DataFrame(columns=cols_timeline)
+            df_tl = pd.DataFrame(columns=cols_tab1)
 
-        cols_done = [
-            "STATUS CEK", "ORDER NUMBER", "NO RESI", "PLATFORM", "STORE",
-            "ORDER TIME", "BATAS KIRIM FDR", "PICKED TIME", "DURASI PROSES",
-            "SISA WAKTU / DURASI FDR", "STATUS PENCAPAIAN FDR", "JENIS PESANAN", "SHIPPING METHOD"
+        # --- TAB 2: GABUNGAN TARGET MANIFEST & OVERDUE (OVERDUE & PALING CEPAT MANIFEST DI ATAS) ---
+        cols_tab2 = [
+            "NO", "STATUS ORDER", "TINGKAT URGENSI", "SISA WAKTU / DURASI",
+            "BATAS MANIFEST", "KETERANGAN TARGET", "ORDER NUMBER", "NO RESI",
+            "PLATFORM", "STORE", "ORDER TIME", "PICKED TIME", "DURASI PROSES",
+            "CABANG SUMBER", "ATURAN BATAS", "JENIS PESANAN", "SHIPPING METHOD"
         ]
-        if done_records:
-            df_dn = pd.DataFrame(done_records).sort_values(
-                by=["_dt_order", "ORDER NUMBER"], ascending=[False, True], na_position="last"
-            )[cols_done].reset_index(drop=True)
+        if combined_manifest_records:
+            df_comb_out = pd.DataFrame(combined_manifest_records).sort_values(
+                by=["_urgency_rank", "_diff_mins", "_dt_order"], ascending=[True, True, True], na_position="last"
+            ).reset_index(drop=True)
+            df_comb_out.insert(0, "NO", range(1, len(df_comb_out) + 1))
+            df_comb_out = df_comb_out[cols_tab2]
         else:
-            df_dn = pd.DataFrame(columns=cols_done)
+            df_comb_out = pd.DataFrame(columns=cols_tab2)
 
-        cols_fail = [
-            "STATUS CEK", "TINGKAT URGENSI", "SISA WAKTU / DURASI FDR", "ORDER NUMBER",
-            "NO RESI", "PLATFORM", "STORE", "ORDER TIME", "BATAS KIRIM FDR",
-            "PICKED TIME", "STATUS PENCAPAIAN FDR"
-        ]
-        if fail_records:
-            df_fl = pd.DataFrame(fail_records).sort_values(
-                by=["_dt_order", "ORDER NUMBER"], ascending=[True, True], na_position="last"
-            )[cols_fail].reset_index(drop=True)
-        else:
-            df_fl = pd.DataFrame(columns=cols_fail)
-
-        # Kalkulasi % Pencapaian FDR
-        eval_tot = c_memenuhi + c_tidak_memenuhi
-        pct_memenuhi = round((c_memenuhi / eval_tot * 100.0), 1) if eval_tot > 0 else 0.0
-        pct_tidak = round((c_tidak_memenuhi / eval_tot * 100.0), 1) if eval_tot > 0 else 0.0
-
+        # Update Reactive State
         self.fdr_total_unique.set(len(df))
         self.fdr_total_order.set(c_waiting)
         self.fdr_done_online_cnt.set(c_done)
-        self.fdr_on_track_cnt.set(c_on_track)
+        self.fdr_due_today_cnt.set(c_due_today)
         self.fdr_overdue.set(c_overdue)
         self.fdr_critical.set(c_critical)
         self.fdr_warning.set(c_warning)
         self.fdr_normal.set(c_normal)
-        self.fdr_memenuhi_cnt.set(c_memenuhi)
-        self.fdr_tidak_memenuhi_cnt.set(c_tidak_memenuhi)
-        self.fdr_memenuhi_pct.set(pct_memenuhi)
-        self.fdr_tidak_memenuhi_pct.set(pct_tidak)
-        self.fdr_eval_total.set(eval_tot)
-
-        self._raw_df_fdr = df_w.copy()
-        self.df_fdr_headers.set(df_w.columns.tolist())
-        self.df_fdr_rows.set(df_w.fillna("").astype(str).values.tolist() if not df_w.empty else [])
 
         self._raw_df_fdr_timeline = df_tl.copy()
         self.df_fdr_timeline_headers.set(df_tl.columns.tolist())
         self.df_fdr_timeline_rows.set(df_tl.fillna("").astype(str).values.tolist() if not df_tl.empty else [])
 
-        self._raw_df_fdr_done = df_dn.copy()
-        self.df_fdr_done_headers.set(df_dn.columns.tolist())
-        self.df_fdr_done_rows.set(df_dn.fillna("").astype(str).values.tolist() if not df_dn.empty else [])
-
-        self._raw_df_fdr_fail = df_fl.copy()
-        self.df_fdr_fail_headers.set(df_fl.columns.tolist())
-        self.df_fdr_fail_rows.set(df_fl.fillna("").astype(str).values.tolist() if not df_fl.empty else [])
+        self._raw_df_fdr = df_comb_out.copy()
+        self.df_fdr_headers.set(df_comb_out.columns.tolist())
+        self.df_fdr_rows.set(df_comb_out.fillna("").astype(str).values.tolist() if not df_comb_out.empty else [])
 
     # ==============================================================================
     # LOGIKA BARU: LOAD UNIQUE BIN DARI SUPABASE (stock_live_cache)

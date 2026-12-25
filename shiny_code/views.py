@@ -3865,25 +3865,13 @@ def render_executive_overview_modal(title_menu: str, branch: str, metrics: dict)
     
 
 def fdr_controller_view(state: AppState):
-    with reactive.isolate():
-        cur_cutoff = state.fdr_cutoff_time()
-        cur_start = state.fdr_filter_tgl_start()
-        cur_end = state.fdr_filter_tgl_end()
-
-    cutoff_options = [
-        ("23:59", "23:59 WIB (Akhir Hari Target)"),
-        ("16:00", "16:00 WIB (Cut-off Pickup 16:00)"),
-        ("17:00", "17:00 WIB (Cut-off Pickup 17:00)"),
-        ("18:00", "18:00 WIB (Cut-off Pickup 18:00)")
-    ]
-
     control_section = ui.div(
         ui.div(
             ui.div(
                 ui.h4("⚡ FDR Controller (Helper Online: WAITING_ONLINE & DONE_ONLINE)", style="font-size: 16px; font-weight: 800; color: #1A202C; margin: 0 0 4px 0;"),
                 ui.p(
-                    "Aturan FDR: Order masuk 00:00 (24:00 kemarin) s/d 14:00 wajib kirim & manifest hari ini | "
-                    "Order masuk > 14:00 s/d 23:59 wajib kirim & manifest keesokan harinya.",
+                    "Aturan Target Manifest (Cut-off 18:00 WIB): Order masuk 00:00 (24:00 kemarin) s/d 14:00 wajib manifest hari ini | "
+                    "Order masuk > 14:00 s/d 23:59 wajib manifest keesokan harinya.",
                     style="color: #718096; font-size: 12.5px; margin: 0;"
                 ),
             ),
@@ -3900,47 +3888,6 @@ def fdr_controller_view(state: AppState):
         ui.output_ui("fdr_gsheet_status_ui"),
         ui.div(
             ui.output_ui("fdr_store_filter_ui"),
-            ui.div(
-                ui.span("⏰ Jam Batas Kirim/Manifest:", style="font-size: 11px; font-weight: 800; color: #4A5568; margin-bottom: 3px; display: block;"),
-                ui.tags.select(
-                    *[ui.tags.option(lbl, value=val, selected=(val == cur_cutoff)) for val, lbl in cutoff_options],
-                    id="fdr_cutoff_select",
-                    onchange="Shiny.setInputValue('change_fdr_cutoff_time', this.value, {priority: 'event'})",
-                    style="padding: 8px 12px; border-radius: 8px; border: 1.5px solid #CBD5E0; font-weight: 700; font-size: 12.5px; background: white; cursor: pointer; width: 100%;"
-                ),
-                style="flex: 1; min-width: 220px;"
-            ),
-            ui.div(
-                ui.span("📅 Filter Order Date Awal:", style="font-size: 11px; font-weight: 800; color: #4A5568; margin-bottom: 3px; display: block;"),
-                ui.tags.input(
-                    type="date", id="fdr_tgl_start_in", value=cur_start,
-                    onchange="Shiny.setInputValue('change_fdr_tgl_start', this.value, {priority: 'event'})",
-                    style="padding: 7px 12px; border-radius: 8px; border: 1.5px solid #CBD5E0; font-weight: 700; font-size: 12.5px; background: white; width: 100%;"
-                ),
-                style="flex: 1; min-width: 170px;"
-            ),
-            ui.div(
-                ui.span("📅 Filter Order Date Akhir:", style="font-size: 11px; font-weight: 800; color: #4A5568; margin-bottom: 3px; display: block;"),
-                ui.tags.input(
-                    type="date", id="fdr_tgl_end_in", value=cur_end,
-                    onchange="Shiny.setInputValue('change_fdr_tgl_end', this.value, {priority: 'event'})",
-                    style="padding: 7px 12px; border-radius: 8px; border: 1.5px solid #CBD5E0; font-weight: 700; font-size: 12.5px; background: white; width: 100%;"
-                ),
-                style="flex: 1; min-width: 170px;"
-            ),
-            ui.div(
-                ui.tags.button(
-                    "🔄 Reset Filter",
-                    type="button",
-                    onclick="""
-                        if (document.getElementById('fdr_tgl_start_in')) document.getElementById('fdr_tgl_start_in').value = '';
-                        if (document.getElementById('fdr_tgl_end_in')) document.getElementById('fdr_tgl_end_in').value = '';
-                        Shiny.setInputValue('btn_reset_fdr_filter', Math.random(), {priority: 'event'});
-                    """,
-                    style="background: #EDF2F7; color: #2D3748; border: 1.5px solid #CBD5E0; border-radius: 8px; font-weight: 700; font-size: 12px; padding: 8px 14px; cursor: pointer; height: 37px;"
-                ),
-                style="display: flex; align-items: flex-end;"
-            ),
             style="display: flex; gap: 1rem; flex-wrap: wrap; width: 100%; align-items: flex-end;"
         ),
         style="width: 100%; background: white; padding: 1.5rem; border-radius: 12px; border: 1px solid #E2E8F0; margin-bottom: 1.5rem; box-shadow: 0 2px 8px rgba(0,0,0,0.02);"
