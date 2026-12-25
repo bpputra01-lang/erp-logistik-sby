@@ -8049,8 +8049,8 @@ def server(input: Inputs, output: Outputs, session: Session):
 
         content_area = ui.div(
             ui.navset_card_tab(
-                ui.nav_panel(f"📋 1. TERLAMA ➔ TERBARU ({wait_cnt:,})", tab1_timeline),
-                ui.nav_panel(f"⚡ 2. TARGET MANIFEST & OVERDUE ({tot_unique:,})", tab2_manifest),
+                ui.nav_panel(f"📋 1. DAFTAR PESANAN (OLDEST TO NEWEST) ({wait_cnt:,})", tab1_timeline),
+                ui.nav_panel(f"🚚 2. TARGET MANIFEST ({tot_unique:,})", tab2_manifest),
                 id="fdr_results_navset"
             ),
             style="background: white; padding: 1.25rem; border-radius: 12px; border: 1px solid #E2E8F0;"

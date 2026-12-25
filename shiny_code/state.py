@@ -12702,9 +12702,8 @@ class AppState:
         # --- TAB 1: KHUSUS WAITING ONLINE (TERLAMA -> TERBARU BERDASARKAN ORDER_TIME) ---
         cols_tab1 = [
             "NO", "ORDER TIME", "BATAS MANIFEST", "SISA WAKTU / DURASI",
-            "TINGKAT URGENSI", "KETERANGAN TARGET", "ORDER NUMBER", "NO RESI",
-            "PLATFORM", "STORE", "CABANG SUMBER", "ATURAN BATAS",
-            "JENIS PESANAN", "SHIPPING METHOD", "PRINT NOTA", "PRINT RESI"
+            "TINGKAT URGENSI", "ORDER NUMBER", "NO RESI",
+            "PLATFORM", "STORE", "SHIPPING METHOD"
         ]
         if timeline_waiting_records:
             df_tl = pd.DataFrame(timeline_waiting_records).sort_values(
@@ -12720,7 +12719,7 @@ class AppState:
             "NO", "STATUS ORDER", "TINGKAT URGENSI", "SISA WAKTU / DURASI",
             "BATAS MANIFEST", "KETERANGAN TARGET", "ORDER NUMBER", "NO RESI",
             "PLATFORM", "STORE", "ORDER TIME", "PICKED TIME", "DURASI PROSES",
-            "CABANG SUMBER", "ATURAN BATAS", "JENIS PESANAN", "SHIPPING METHOD"
+            "CABANG SUMBER", "JENIS PESANAN", "SHIPPING METHOD"
         ]
         if combined_manifest_records:
             df_comb_out = pd.DataFrame(combined_manifest_records).sort_values(
