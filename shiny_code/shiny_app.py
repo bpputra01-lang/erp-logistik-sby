@@ -7927,7 +7927,7 @@ def server(input: Inputs, output: Outputs, session: Session):
         ))
 
     # ==========================================================================
-    # FDR CONTROLLER & ACTION HANDLERS (AUTO SPREADSHEET STOCK TRACKING)
+    # FDR CONTROLLER & ACTION HANDLERS (WAITING_ONLINE & DONE_ONLINE)
     # ==========================================================================
     @render.ui
     def fdr_gsheet_status_ui():
@@ -7936,42 +7936,31 @@ def server(input: Inputs, output: Outputs, session: Session):
         return ui.div(
             ui.span(info_txt, style="font-size: 12px; font-weight: 700; color: #2B6CB0;"),
             ui.span(f"Last Sync: {last_ts}", style="font-size: 11px; font-weight: 700; color: #718096;") if last_ts != "-" else ui.div(),
-            style="background: #F8FAFC; border: 1px solid #CBD5E0; border-radius: 8px; padding: 8px 12px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 0.9rem;"
+            style="background: #F8FAFC; border: 1px solid #CBD5E0; border-radius: 8px; padding: 8px 12px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 1rem;"
         )
 
     @render.ui
-    def fdr_action_btn_ui():
-        f = input.uploader_fdr_file() if "uploader_fdr_file" in input else None
-        if f and len(f) > 0:
-            return ui.div(
-                ui.tags.button(
-                    ui.tags.span(ui.tags.i(class_="fa-solid fa-play", style="margin-right: 6px; font-size: 14px;"), "PROSES FDR CONTROLLER (SYNC TRACKING)"),
-                    onclick="window.showGlobalSpinner(); Shiny.setInputValue('btn_process_fdr_controller', Math.random(), {priority: 'event'});",
-                    class_="btn-red-gradient"
-                ),
-                style="display: flex; justify-content: flex-end; width: 100%; margin-top: 0.75rem;"
-            )
+    def fdr_store_filter_ui():
+        stores = state.fdr_store_list() or []
+        with reactive.isolate():
+            cur_store = state.fdr_filter_store()
+
+        opts = [("SEMUA", "SEMUA STORE (GABUNGAN)")] + [(s, s) for s in stores]
         return ui.div(
-            ui.tags.button(
-                ui.tags.i(class_="fa-solid fa-lock", style="margin-right: 6px; font-size: 14px;"),
-                "UPLOAD FILE FDR PBI UNTUK MEMULAI ANALISIS",
-                disabled=True,
-                class_="btn-locked"
+            ui.span("🏪 Filter Store:", style="font-size: 11px; font-weight: 800; color: #4A5568; margin-bottom: 3px; display: block;"),
+            ui.tags.select(
+                *[ui.tags.option(lbl, value=val, selected=(val == cur_store)) for val, lbl in opts],
+                id="fdr_store_select",
+                onchange="Shiny.setInputValue('change_fdr_store', this.value, {priority: 'event'})",
+                style="padding: 8px 12px; border-radius: 8px; border: 1.5px solid #CBD5E0; font-weight: 700; font-size: 12.5px; background: white; cursor: pointer; width: 100%;"
             ),
-            style="display: flex; justify-content: flex-end; width: 100%; margin-top: 0.75rem;"
+            style="flex: 1; min-width: 220px;"
         )
 
     @reactive.Effect
-    @reactive.event(input.btn_process_fdr_controller)
-    async def _proc_fdr_controller():
-        f = input.uploader_fdr_file()
-        if not f:
-            ui.insert_ui(ui.tags.script("if (window.hideGlobalSpinner) window.hideGlobalSpinner();"), selector="head", where="beforeEnd")
-            state.error_modal_message.set("Upload file manifest FDR (PBI) terlebih dahulu!")
-            state.show_error_modal.set(True)
-            return
-
-        succ, msg = await state.process_fdr_controller_async(f, force_refresh=True)
+    @reactive.event(input.btn_sync_fdr_spreadsheet)
+    async def _sync_fdr_spreadsheet():
+        succ, msg = await state.load_fdr_from_gsheet_async(force_refresh=True)
         ui.insert_ui(ui.tags.script("if (window.hideGlobalSpinner) window.hideGlobalSpinner();"), selector="head", where="beforeEnd")
         if succ:
             state.show_success_modal.set(True)
@@ -7980,31 +7969,78 @@ def server(input: Inputs, output: Outputs, session: Session):
             state.error_modal_message.set(msg)
             state.show_error_modal.set(True)
 
+    @reactive.Effect
+    @reactive.event(input.change_fdr_store)
+    def _on_fdr_store_change():
+        state.fdr_filter_store.set(input.change_fdr_store() or "SEMUA")
+        if state.fdr_processed():
+            state.apply_fdr_filters()
+
+    @reactive.Effect
+    @reactive.event(input.change_fdr_cutoff_time)
+    def _on_fdr_cutoff_change():
+        state.fdr_cutoff_time.set(input.change_fdr_cutoff_time() or "23:59")
+        if state.fdr_processed():
+            state.apply_fdr_filters()
+
+    @reactive.Effect
+    @reactive.event(input.change_fdr_tgl_start)
+    def _on_fdr_tgl_start_change():
+        state.fdr_filter_tgl_start.set(input.change_fdr_tgl_start() or "")
+        if state.fdr_processed():
+            state.apply_fdr_filters()
+
+    @reactive.Effect
+    @reactive.event(input.change_fdr_tgl_end)
+    def _on_fdr_tgl_end_change():
+        state.fdr_filter_tgl_end.set(input.change_fdr_tgl_end() or "")
+        if state.fdr_processed():
+            state.apply_fdr_filters()
+
+    @reactive.Effect
+    @reactive.event(input.btn_reset_fdr_filter)
+    def _on_fdr_reset_filter():
+        state.fdr_filter_store.set("SEMUA")
+        state.fdr_filter_tgl_start.set("")
+        state.fdr_filter_tgl_end.set("")
+        if state.fdr_processed():
+            state.apply_fdr_filters()
+
     @render.ui
     def fdr_results_container():
         if not state.fdr_processed():
-            return ui.div()
+            return ui.div(
+                ui.div(
+                    ui.tags.i(class_="fa-solid fa-cloud-arrow-down", style="font-size: 32px; color: #10B981; margin-bottom: 10px;"),
+                    ui.h4("Data FDR Belum Dimuat", style="font-size: 15px; font-weight: 800; color: #1A202C; margin: 0 0 6px 0;"),
+                    ui.p("Klik tombol 'SYNC DATA SPREADSHEET' di atas untuk menarik data WAITING_ONLINE & DONE_ONLINE.", style="color: #718096; font-size: 13px; margin: 0;"),
+                    style="text-align: center; padding: 3rem 1.5rem;"
+                ),
+                style="background: white; border-radius: 12px; border: 2px dashed #CBD5E0;"
+            )
 
-        done_cnt = state.fdr_done_manifest()
-        mel_cnt = state.fdr_melenceng_cnt()
-
+        tot_unique = state.fdr_total_unique()
+        wait_cnt = state.fdr_total_order()
+        done_cnt = state.fdr_done_online_cnt()
+        on_track_cnt = state.fdr_on_track_cnt()
         mem_cnt = state.fdr_memenuhi_cnt()
         tdk_cnt = state.fdr_tidak_memenuhi_cnt()
         mem_pct = state.fdr_memenuhi_pct()
         tdk_pct = state.fdr_tidak_memenuhi_pct()
         eval_tot = state.fdr_eval_total()
-        cancel_cnt = state.fdr_cancel_cnt()
+        fail_cnt = len(state.df_fdr_fail_rows())
 
         fdr_compliance_section = ui.div(
             ui.div(
                 dark_metric_box("✅ FDR MEMENUHI", f"{mem_pct:.1f}% ({mem_cnt:,} Order)", "#10B981"),
                 dark_metric_box("❌ FDR TIDAK MEMENUHI", f"{tdk_pct:.1f}% ({tdk_cnt:,} Order)", "#E53E3E"),
-                dark_metric_box("🚫 TOTAL ORDER CANCEL", f"{cancel_cnt:,} ORDER", "#94A3B8"),
-                style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; width: 100%; margin-bottom: 0.9rem;"
+                dark_metric_box("⏳ WAITING (MASIH ON TRACK)", f"{on_track_cnt:,} ORDER", "#38BDF8"),
+                dark_metric_box("📦 TOTAL UNIQUE ORDER", f"{tot_unique:,} ORDER", "#C5A059"),
+                style="display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 1rem; width: 100%; margin-bottom: 0.9rem;"
             ),
             ui.div(
                 ui.div(
-                    ui.span(f"Proporsi Pencapaian FDR Surabaya (Total {eval_tot:,} Order):", style="font-size: 12px; font-weight: 800; color: #1A202C;"),
+                    ui.span(f"Proporsi Pencapaian FDR (Dievaluasi {eval_tot:,} Order Selesai / Overdue):", style="font-size: 12px; font-weight: 800; color: #1A202C;"),
                     ui.span(f"Memenuhi: {mem_pct:.1f}% ({mem_cnt:,})  |  Tidak Memenuhi: {tdk_pct:.1f}% ({tdk_cnt:,})", style="font-size: 12px; font-weight: 800; color: #4A5568;"),
                     style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; flex-wrap: wrap; gap: 6px;"
                 ),
@@ -8023,66 +8059,76 @@ def server(input: Inputs, output: Outputs, session: Session):
             )
         )
 
-        metric_cards = [
-            dark_metric_box("📦 PERLU MANIFEST (AKTIF)", f"{state.fdr_total_order():,} ORDER", "#3182CE"),
-            dark_metric_box("🚨 OVERDUE", f"{state.fdr_overdue():,} ORDER", "#E53E3E"),
+        urgency_cards = [
+            dark_metric_box("⏳ TOTAL WAITING ONLINE", f"{wait_cnt:,} ORDER", "#3182CE"),
+            dark_metric_box("🚨 OVERDUE / EXPIRED", f"{state.fdr_overdue():,} ORDER", "#E53E3E"),
             dark_metric_box("🔥 KRITIS (< 1 JAM)", f"{state.fdr_critical():,} ORDER", "#DD6B20"),
             dark_metric_box("⚠️ MENENGAH (1-3 JAM)", f"{state.fdr_warning():,} ORDER", "#ECC94B"),
             dark_metric_box("🟢 NORMAL (> 3 JAM)", f"{state.fdr_normal():,} ORDER", "#10B981"),
-            dark_metric_box("✅ DONE MANIFEST (SBY/ONL SBY)", f"{done_cnt:,} ORDER", "#38BDF8"),
-            dark_metric_box("🚨 MELENCENG WH LAIN", f"{mel_cnt:,} ORDER", "#F43F5E"),
+            dark_metric_box("✅ SUDAH DONE ONLINE", f"{done_cnt:,} ORDER", "#38BDF8"),
         ]
 
-        tab_perlu_manifest = ui.div(
+        tab_waiting = ui.div(
             ui.div(
                 ui.div(
-                    ui.h4("📄 Antrean Order Perlu Manifest Berdasarkan Prioritas Waktu", style="font-size: 15px; font-weight: 800; color: #1A202C; margin: 0 0 2px 0;"),
-                    ui.p("Status DONE di SURABAYA_LATEST / ONL_SBY_LATEST otomatis dipindahkan ke Tab 2. Cek kolom WAREHOUSE (PBI) vs WAREHOUSE (STOCK TRACKING).", style="color: #718096; font-size: 12px; margin: 0;")
+                    ui.h4("⏳ Antrean Waiting Online (Urut Paling Urgent)", style="font-size: 15px; font-weight: 800; color: #1A202C; margin: 0 0 2px 0;"),
+                    ui.p("Menampilkan order unik yang masih berada di WAITING_ONLINE beserta sisa waktu terhadap batas kirim FDR.", style="color: #718096; font-size: 12px; margin: 0;")
                 ),
                 ui.download_button(
                     "btn_dl_fdr_report",
-                    ui.tags.span(ui.tags.i(class_="fa-solid fa-file-excel", style="margin-right: 6px;"), "DOWNLOAD EXCEL FDR (.XLSX)"),
+                    ui.tags.span(ui.tags.i(class_="fa-solid fa-file-excel", style="margin-right: 6px;"), "DOWNLOAD FULL REPORT FDR (.XLSX)"),
                     style="background: linear-gradient(135deg, #10B981 0%, #059669 100%); color: white; font-weight: 800; border-radius: 6px; border: none; padding: 8px 16px; cursor: pointer; font-size: 12px; box-shadow: 0 2px 6px rgba(16,185,129,0.3);"
                 ),
                 style="display: flex; justify-content: space-between; align-items: center; width: 100%; margin-bottom: 0.75rem; flex-wrap: wrap; gap: 8px;"
             ),
-            render_clean_table(state.df_fdr_headers(), state.df_fdr_rows(), "tbl_fdr_controller"),
+            render_clean_table(state.df_fdr_headers(), state.df_fdr_rows(), "tbl_fdr_waiting"),
             style="padding: 0.5rem 0;"
         )
 
-        tab_done_manifest = ui.div(
+        tab_timeline = ui.div(
             ui.div(
-                ui.h4("✅ Daftar Order Sudah Done di SURABAYA / ONL_SBY (PBI Belum Update)", style="font-size: 15px; font-weight: 800; color: #065F46; margin: 0 0 4px 0;"),
-                ui.p("Khusus order yang statusnya sudah DONE di sheet SURABAYA_LATEST atau ONL_SBY_LATEST sehingga dikeluarkan dari list perlu manifest.", style="color: #718096; font-size: 12px; margin-bottom: 0.75rem;"),
+                ui.h4("📋 Daftar Urut Pesanan (Terlama ➔ Terbaru Berdasarkan ORDER TIME)", style="font-size: 15px; font-weight: 800; color: #1A202C; margin: 0 0 4px 0;"),
+                ui.p("Gabungan unik WAITING_ONLINE & DONE_ONLINE diurutkan dari order paling lama ke paling baru. Kolom STATUS CEK bertanda ✅ DONE ONLINE jika pesanan sudah bergeser ke Done Online.", style="color: #718096; font-size: 12px; margin-bottom: 0.75rem;")
             ),
-            render_clean_table(state.df_fdr_done_headers(), state.df_fdr_done_rows(), "tbl_fdr_done_manifest"),
+            render_clean_table(state.df_fdr_timeline_headers(), state.df_fdr_timeline_rows(), "tbl_fdr_timeline"),
             style="padding: 0.5rem 0;"
         )
 
-        tab_melenceng = ui.div(
+        tab_done = ui.div(
             ui.div(
-                ui.h4("🚨 Daftar Order PBI Surabaya yang Melenceng ke Warehouse Lain", style="font-size: 15px; font-weight: 800; color: #9F1239; margin: 0 0 4px 0;"),
-                ui.p("Menampilkan order PBI (Kolom E: Surabaya / Online Hub Surabaya) yang nomor invoice-nya tercatat di Stock Tracking cabang lain (Sidoarjo, Semarang, Malang, Kediri, Jember, Jakarta, Onl Mlg).", style="color: #718096; font-size: 12px; margin-bottom: 0.75rem;"),
+                ui.h4("✅ Daftar Pesanan Sudah Done Online", style="font-size: 15px; font-weight: 800; color: #065F46; margin: 0 0 4px 0;"),
+                ui.p("Menampilkan status pencapaian FDR (MEMENUHI vs TELAT) berdasarkan perbandingan PICKED_TIME terhadap BATAS KIRIM FDR.", style="color: #718096; font-size: 12px; margin-bottom: 0.75rem;")
             ),
-            render_clean_table(state.df_fdr_melenceng_headers(), state.df_fdr_melenceng_rows(), "tbl_fdr_melenceng"),
+            render_clean_table(state.df_fdr_done_headers(), state.df_fdr_done_rows(), "tbl_fdr_done_online"),
+            style="padding: 0.5rem 0;"
+        )
+
+        tab_fail = ui.div(
+            ui.div(
+                ui.h4("❌ Daftar Pesanan Overdue / Tidak Memenuhi FDR", style="font-size: 15px; font-weight: 800; color: #9F1239; margin: 0 0 4px 0;"),
+                ui.p("Berisi order WAITING_ONLINE yang sudah melewati batas FDR maupun order DONE_ONLINE yang selesai melewati batas FDR.", style="color: #718096; font-size: 12px; margin-bottom: 0.75rem;")
+            ),
+            render_clean_table(state.df_fdr_fail_headers(), state.df_fdr_fail_rows(), "tbl_fdr_fail"),
             style="padding: 0.5rem 0;"
         )
 
         content_area = ui.div(
             ui.navset_card_tab(
-                ui.nav_panel(f"📄 PERLU MANIFEST ({state.fdr_total_order():,})", tab_perlu_manifest),
-                ui.nav_panel(f"✅ DONE MANIFEST / PBI BELUM UPDATE ({done_cnt:,})", tab_done_manifest),
-                ui.nav_panel(f"🚨 MELENCENG KE WAREHOUSE LAIN ({mel_cnt:,})", tab_melenceng),
+                ui.nav_panel(f"⏳ WAITING ONLINE ({wait_cnt:,})", tab_waiting),
+                ui.nav_panel(f"📋 TERLAMA ➔ TERBARU ({tot_unique:,})", tab_timeline),
+                ui.nav_panel(f"✅ DONE ONLINE ({done_cnt:,})", tab_done),
+                ui.nav_panel(f"❌ TIDAK MEMENUHI / OVERDUE ({fail_cnt:,})", tab_fail),
+                id="fdr_results_navset"
             ),
             style="background: white; padding: 1.25rem; border-radius: 12px; border: 1px solid #E2E8F0;"
         )
 
         return ui.div(
             ui.hr(style="margin: 1.5rem 0; border-color: #CBD5E0;"),
-            ui.h4("📋 PENCAPAIAN FDR & URGENSI MANIFEST SURABAYA", style="font-size: 16px; color: #010B13; font-weight: 800; margin-bottom: 1rem;"),
+            ui.h4("📋 PENCAPAIAN FDR & MONITOR URGENSI PESANAN", style="font-size: 16px; color: #010B13; font-weight: 800; margin-bottom: 1rem;"),
             fdr_compliance_section,
             ui.div(
-                *metric_cards,
+                *urgency_cards,
                 style="display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr)); gap: 1rem; width: 100%; margin-bottom: 1.25rem;"
             ),
             content_area,
@@ -8090,16 +8136,17 @@ def server(input: Inputs, output: Outputs, session: Session):
         )
 
     @render.download(
-        filename=lambda: f"FDR_CONTROLLER_SURABAYA_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx"
+        filename=lambda: f"FDR_HELPER_ONLINE_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx"
     )
     def btn_dl_fdr_report():
         sheets_list = [
-            ("FDR_URGENSI_SBY", getattr(state, "_raw_df_fdr", pd.DataFrame())),
-            ("DONE_MANIFEST_PBI_BELUM_UPD", getattr(state, "_raw_df_fdr_done", pd.DataFrame())),
-            ("MELENCENG_WAREHOUSE_LAIN", getattr(state, "_raw_df_fdr_melenceng", pd.DataFrame())),
+            ("1_WAITING_ONLINE", getattr(state, "_raw_df_fdr", pd.DataFrame())),
+            ("2_TERLAMA_KE_TERBARU", getattr(state, "_raw_df_fdr_timeline", pd.DataFrame())),
+            ("3_DONE_ONLINE", getattr(state, "_raw_df_fdr_done", pd.DataFrame())),
+            ("4_TIDAK_MEMENUHI_FDR", getattr(state, "_raw_df_fdr_fail", pd.DataFrame())),
         ]
         yield build_full_report_bytes(sheets_list)
-
+        
     # ==========================================================================
     # CYCLE COUNT ANALYZER: EVENT DROPDOWN CABANG & TUJUAN BERTINGKAT
     # ==========================================================================

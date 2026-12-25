@@ -928,39 +928,61 @@ class AppState:
         self.df_iv_setup_rows = reactive.Value([])
         self._raw_df_iv_setup = pd.DataFrame()
 
-    # --- FDR CONTROLLER STATE ---
+    # --- FDR CONTROLLER STATE (SKEMA BARU: WAITING_ONLINE + DONE_ONLINE) ---
         self.fdr_spreadsheet_id = "13nR0RKwpzOx30Luh2NfFmdYraaFyEqdU-TAyk8igtiU"
         self._fdr_gsheet_xlsx_bytes = None
         self._fdr_gsheet_last_fetch = 0.0
         self.fdr_last_sync_time = reactive.Value("-")
         self.fdr_gsheet_status_text = reactive.Value(
-            "Stock Tracking ditarik otomatis dari Google Spreadsheet (SURABAYA_LATEST, ONL_SBY_LATEST & seluruh cabang *_LATEST)."
+            "Sumber otomatis Google Spreadsheet (WAITING_ONLINE & DONE_ONLINE). Klik 'SYNC DATA SPREADSHEET' untuk menarik data."
         )
 
+        # Filter UI FDR
+        self.fdr_filter_store = reactive.Value("SEMUA")
+        self.fdr_store_list = reactive.Value([])
+        self.fdr_cutoff_time = reactive.Value("23:59")
+        self.fdr_filter_tgl_start = reactive.Value("")
+        self.fdr_filter_tgl_end = reactive.Value("")
+
+        # Metrik Ringkasan
         self.fdr_processed = reactive.Value(False)
-        self.fdr_total_order = reactive.Value(0)
+        self.fdr_total_unique = reactive.Value(0)
+        self.fdr_total_order = reactive.Value(0)       # Jumlah Waiting Online aktif
+        self.fdr_done_online_cnt = reactive.Value(0)   # Jumlah Done Online
+        self.fdr_on_track_cnt = reactive.Value(0)      # Waiting yang belum lewat batas
         self.fdr_overdue = reactive.Value(0)
         self.fdr_critical = reactive.Value(0)
         self.fdr_warning = reactive.Value(0)
         self.fdr_normal = reactive.Value(0)
-        self.fdr_done_manifest = reactive.Value(0)
-        self.fdr_melenceng_cnt = reactive.Value(0)
-        self.fdr_has_stock_tracking = reactive.Value(True)
+
         self.fdr_memenuhi_cnt = reactive.Value(0)
         self.fdr_tidak_memenuhi_cnt = reactive.Value(0)
         self.fdr_memenuhi_pct = reactive.Value(0.0)
         self.fdr_tidak_memenuhi_pct = reactive.Value(0.0)
         self.fdr_eval_total = reactive.Value(0)
-        self.fdr_cancel_cnt = reactive.Value(0)
+
+        # Base data unique sebelum filter UI
+        self._raw_df_fdr_base = pd.DataFrame()
+
+        # Tab 1: Antrean Waiting Online (Urut paling urgent)
         self.df_fdr_headers = reactive.Value([])
         self.df_fdr_rows = reactive.Value([])
         self._raw_df_fdr = pd.DataFrame()
+
+        # Tab 2: Daftar Order Terlama -> Terbaru (+ Centang Done Online)
+        self.df_fdr_timeline_headers = reactive.Value([])
+        self.df_fdr_timeline_rows = reactive.Value([])
+        self._raw_df_fdr_timeline = pd.DataFrame()
+
+        # Tab 3: Sudah Done Online
         self.df_fdr_done_headers = reactive.Value([])
         self.df_fdr_done_rows = reactive.Value([])
         self._raw_df_fdr_done = pd.DataFrame()
-        self.df_fdr_melenceng_headers = reactive.Value([])
-        self.df_fdr_melenceng_rows = reactive.Value([])
-        self._raw_df_fdr_melenceng = pd.DataFrame()
+
+        # Tab 4: Overdue / Tidak Memenuhi FDR
+        self.df_fdr_fail_headers = reactive.Value([])
+        self.df_fdr_fail_rows = reactive.Value([])
+        self._raw_df_fdr_fail = pd.DataFrame()
 
         # --- INSTOCK VALIDATION 2-LIST STATE ---
         self.iv_tab1_pending = reactive.Value([])  # Item yang masih di Tab 1
@@ -12337,7 +12359,7 @@ class AppState:
 
 
     # ==========================================================================
-    # LOGIKA FDR CONTROLLER (AUTO GSHEET STOCK TRACKING + CEK MELENCENG WH)
+    # LOGIKA FDR CONTROLLER (SKEMA BARU: WAITING_ONLINE + DONE_ONLINE)
     # ==========================================================================
     def _get_fdr_workbook_xlsx(self, force_refresh: bool = True):
         sheet_id = self.fdr_spreadsheet_id
@@ -12358,48 +12380,54 @@ class AppState:
             return None
         return pd.ExcelFile(io.BytesIO(xlsx_bytes), engine="openpyxl")
 
-    async def process_fdr_controller_async(self, file_info, force_refresh: bool = True):
+    async def load_fdr_from_gsheet_async(self, force_refresh: bool = True):
+        """
+        Menarik sheet WAITING_ONLINE & DONE_ONLINE dari Google Spreadsheet
+        13nR0RKwpzOx30Luh2NfFmdYraaFyEqdU-TAyk8igtiU, lalu menggabungkan data
+        secara UNIQUE berdasarkan ORDER_NUMBER.
+        """
         try:
             import re
             import sys
-
-            if not file_info:
-                return False, "File manifest/order FDR (PBI) wajib diupload!"
-
-            df_raw = load_data_from_info(file_info)
-            if df_raw.empty:
-                return False, "File FDR yang diupload kosong!"
-
-            if df_raw.shape[1] < 14:
-                return False, f"File FDR hanya memiliki {df_raw.shape[1]} kolom! Minimal membutuhkan 14 kolom (hingga Kolom N)."
-
-            # ------------------------------------------------------------------
-            # 0. TARIK STOCK TRACKING OTOMATIS DARI GOOGLE SPREADSHEET
-            #    (SURABAYA_LATEST & ONL_SBY_LATEST untuk Logic 1 + 2;
-            #     Cabang lain *_LATEST khusus untuk Logic 2 / Melenceng WH)
-            # ------------------------------------------------------------------
-            FDR_ST_SHEETS = [
-                ("SURABAYA_LATEST", "JEZ SURABAYA", True),
-                ("ONL_SBY_LATEST", "ONLINE HUB SURABAYA", True),
-                ("SIDOARJO_LATEST", "JEZ SIDOARJO", False),
-                ("SEMARANG_LATEST", "JEZ SEMARANG", False),
-                ("KEDIRI_LATEST", "JEZ KEDIRI", False),
-                ("MALANG_LATEST", "JEZ MALANG", False),
-                ("JEMBER_LATEST", "JEZ JEMBER", False),
-                ("JAKARTA_LATEST", "HUB JAKARTA", False),
-                ("ONL_MLG_LATEST", "ONLINE HUB MALANG", False),
-            ]
 
             is_browser = (sys.platform == "emscripten")
             xl = None
             gid_map = {}
 
             if not is_browser:
-                xl = self._get_fdr_workbook_xlsx(force_refresh=force_refresh)
-                if xl is None:
-                    gid_map = self._fetch_cs_gid_map_sync(self.fdr_spreadsheet_id)
+                gid_map = self._fetch_cs_gid_map_sync(self.fdr_spreadsheet_id)
+                if not gid_map:
+                    xl = self._get_fdr_workbook_xlsx(force_refresh=force_refresh)
 
-            def clean_inv_val(val) -> str:
+            async def fetch_tab(tab_name: str) -> pd.DataFrame:
+                if is_browser:
+                    df_t, _ = await self._fetch_cs_tab_browser(self.fdr_spreadsheet_id, tab_name, is_log_tab=False)
+                    return df_t if df_t is not None else pd.DataFrame()
+                return self._read_cs_tab_sync(self.fdr_spreadsheet_id, tab_name, gid_map, xl, is_log_tab=False)
+
+            df_wait = await fetch_tab("WAITING_ONLINE")
+            df_done = await fetch_tab("DONE_ONLINE")
+            df_log = await fetch_tab("SNAPSHOT_LOG")
+
+            if (df_wait is None or df_wait.empty) and (df_done is None or df_done.empty):
+                return False, (
+                    f"Gagal membaca tab 'WAITING_ONLINE' dan 'DONE_ONLINE' dari Google Spreadsheet ({self.fdr_spreadsheet_id})! "
+                    "Pastikan Share Spreadsheet 'Anyone with the link (Viewer)' aktif dan kedua tab sudah terisi data."
+                )
+
+            def prep_df(df_in: pd.DataFrame, src_tab: str) -> pd.DataFrame:
+                if df_in is None or df_in.empty:
+                    return pd.DataFrame()
+                d = df_in.copy()
+                d.columns = [str(c).strip().upper() for c in d.columns]
+                d["_SRC_TAB"] = src_tab
+                d["_SRC_PRIO"] = 1 if src_tab == "DONE_ONLINE" else 2
+                return d
+
+            parts = [p for p in [prep_df(df_done, "DONE_ONLINE"), prep_df(df_wait, "WAITING_ONLINE")] if not p.empty]
+            df_comb = pd.concat(parts, ignore_index=True)
+
+            def clean_order_val(val) -> str:
                 if pd.isna(val) or val is None:
                     return ""
                 s = re.sub(r"[\s\u200b\ufeff\xa0]+", "", str(val)).upper()
@@ -12410,374 +12438,402 @@ class AppState:
                         s = str(int(round(float(s))))
                     except Exception:
                         pass
-                return "" if s in ("", "NAN", "NONE", "-") else s
+                return "" if s in ("", "NAN", "NONE", "-", "ORDER_NUMBER") else s
 
-            def get_col_st(df_st: pd.DataFrame, exact_names: list, default_idx: int):
-                col_map = {str(c).strip().upper(): c for c in df_st.columns}
-                for nm in exact_names:
-                    if nm.upper() in col_map:
-                        return df_st[col_map[nm.upper()]]
-                for nm in exact_names:
-                    for c_up, orig_c in col_map.items():
-                        if nm.upper() in c_up:
-                            return df_st[orig_c]
-                if df_st.shape[1] > default_idx:
-                    return df_st.iloc[:, default_idx]
-                return pd.Series("", index=df_st.index)
+            def clean_str_col(series, default="-"):
+                s = series.fillna(default).astype(str).str.strip()
+                s = s.replace({"": default, "nan": default, "NaN": default, "None": default, "NONE": default})
+                return s.str.replace(r"\.0$", "", regex=True)
 
-            all_st_map = {}   # {INV: {WH_LABEL: [STATUS, ...]}}
-            sby_st_map = {}   # {INV: {WH_LABEL: [STATUS, ...]}} -> KHUSUS SURABAYA & ONL HUB SBY
-            loaded_counts = {}
-
-            for tab_name, wh_label, is_sby_sheet in FDR_ST_SHEETS:
-                df_st = pd.DataFrame()
-                if is_browser:
-                    df_st, _ = await self._fetch_cs_tab_browser(self.fdr_spreadsheet_id, tab_name, is_log_tab=False)
+            def parse_dt_wib_naive(val):
+                s = str(val or "").strip()
+                if not s or s.upper() in ("NAN", "NONE", "NAT", "-"):
+                    return pd.NaT
+                if re.match(r"^\d{4}[-/]", s):
+                    dt = pd.to_datetime(s, errors="coerce")
                 else:
-                    if xl is not None:
-                        matched = next((s for s in xl.sheet_names if s.strip().upper() == tab_name.upper()), None)
-                        if matched:
-                            df_st = pd.read_excel(xl, sheet_name=matched, dtype=str)
-                    else:
-                        df_st = self._read_cs_tab_sync(self.fdr_spreadsheet_id, tab_name, gid_map, None, is_log_tab=False)
+                    dt = pd.to_datetime(s, dayfirst=True, errors="coerce")
+                    if pd.isna(dt):
+                        dt = pd.to_datetime(s, errors="coerce")
+                if pd.notna(dt) and getattr(dt, "tzinfo", None) is not None:
+                    dt = dt.tz_convert("Asia/Jakarta").tz_localize(None)
+                return dt
 
-                if df_st is None or df_st.empty:
-                    loaded_counts[tab_name] = 0
-                    continue
+            def get_col(df_in: pd.DataFrame, names: list, fallback_idx: int):
+                for nm in names:
+                    if nm in df_in.columns:
+                        return df_in[nm]
+                if df_in.shape[1] > fallback_idx:
+                    return df_in.iloc[:, fallback_idx]
+                return pd.Series("", index=df_in.index)
 
-                loaded_counts[tab_name] = len(df_st)
+            df_norm = pd.DataFrame({
+                "PLST_ID": pd.to_numeric(get_col(df_comb, ["PLST_ID"], 1), errors="coerce").fillna(0).astype(int),
+                "TRANSACTION_ID": pd.to_numeric(get_col(df_comb, ["TRANSACTION_ID"], 2), errors="coerce").fillna(0).astype(int),
+                "ORDER_NUMBER": get_col(df_comb, ["ORDER_NUMBER"], 3).apply(clean_order_val),
+                "NO_RESI": clean_str_col(get_col(df_comb, ["NO_RESI"], 4), "-"),
+                "PLATFORM": clean_str_col(get_col(df_comb, ["PLATFORM"], 5), "-").str.upper(),
+                "STORE": clean_str_col(get_col(df_comb, ["STORE"], 6), "-").str.upper(),
+                "CABANG_SUMBER": clean_str_col(get_col(df_comb, ["CABANG_SUMBER"], 7), "-").str.upper(),
+                "STATUS_TAB": clean_str_col(get_col(df_comb, ["STATUS_TAB"], 8), "-").str.upper(),
+                "INTERNAL_STATUS": clean_str_col(get_col(df_comb, ["INTERNAL_STATUS"], 9), "-").str.upper(),
+                "JENIS_PESANAN": clean_str_col(get_col(df_comb, ["JENIS_PESANAN"], 10), "-"),
+                "SHIPPING_METHOD": clean_str_col(get_col(df_comb, ["SHIPPING_METHOD"], 11), "-"),
+                "TOTAL_PICKED": pd.to_numeric(get_col(df_comb, ["TOTAL_PICKED"], 12), errors="coerce").fillna(0).astype(int),
+                "PRINT_NOTA": clean_str_col(get_col(df_comb, ["PRINT_NOTA"], 14), "-"),
+                "PRINT_RESI": clean_str_col(get_col(df_comb, ["PRINT_RESI"], 15), "-"),
+                "ORDER_TIME": clean_str_col(get_col(df_comb, ["ORDER_TIME"], 16), "-"),
+                "PICKED_TIME": clean_str_col(get_col(df_comb, ["PICKED_TIME"], 17), "-"),
+                "_SRC_TAB": df_comb["_SRC_TAB"],
+                "_SRC_PRIO": df_comb["_SRC_PRIO"]
+            })
 
-                # Kolom E (index 4) = INVOICE, Kolom I (index 8) = STATUS
-                inv_ser = get_col_st(df_st, ["INVOICE"], 4).apply(clean_inv_val)
-                stat_ser = get_col_st(df_st, ["STATUS"], 8).fillna("").astype(str).str.strip().str.upper()
+            df_norm = df_norm[df_norm["ORDER_NUMBER"] != ""].copy()
+            if df_norm.empty:
+                return False, "Tidak ada ORDER_NUMBER yang valid di sheet WAITING_ONLINE maupun DONE_ONLINE."
 
-                for inv_v, st_v in zip(inv_ser, stat_ser):
-                    if not inv_v or inv_v == "INVOICE":
-                        continue
-                    if st_v in ("NAN", "NONE", "STATUS"):
-                        st_v = ""
+            df_norm["_dt_order"] = df_norm["ORDER_TIME"].apply(parse_dt_wib_naive)
+            df_norm["_dt_picked"] = df_norm["PICKED_TIME"].apply(parse_dt_wib_naive)
 
-                    all_st_map.setdefault(inv_v, {}).setdefault(wh_label, [])
-                    if st_v:
-                        all_st_map[inv_v][wh_label].append(st_v)
+            # Gabungkan daftar cabang sumber jika 1 order muncul di >1 cabang query
+            cab_agg = df_norm.groupby("ORDER_NUMBER")["CABANG_SUMBER"].apply(
+                lambda ser: ", ".join(sorted({x for x in ser if x and x != "-"})) or "-"
+            ).to_dict()
 
-                    if is_sby_sheet:
-                        sby_st_map.setdefault(inv_v, {}).setdefault(wh_label, [])
-                        if st_v:
-                            sby_st_map[inv_v][wh_label].append(st_v)
+            # Deduplikasi UNIQUE berdasarkan ORDER_NUMBER (prioritas DONE_ONLINE jika sudah bergeser)
+            df_norm = df_norm.sort_values(
+                by=["_SRC_PRIO", "_dt_picked", "PLST_ID"],
+                ascending=[True, False, False],
+                na_position="last"
+            )
+            df_unique = df_norm.drop_duplicates(subset=["ORDER_NUMBER"], keep="first").copy().reset_index(drop=True)
+            df_unique["CABANG_SUMBER"] = df_unique["ORDER_NUMBER"].map(cab_agg).fillna(df_unique["CABANG_SUMBER"])
 
-            if not all_st_map:
-                return False, (
-                    f"Gagal membaca data Stock Tracking dari Google Spreadsheet ({self.fdr_spreadsheet_id})! "
-                    "Pastikan akses Share Spreadsheet 'Anyone with the link (Viewer)' aktif dan tab *_LATEST berisi data."
-                )
+            # Ambil waktu sync dari SNAPSHOT_LOG jika ada
+            log_sync_str = ""
+            if df_log is not None and not df_log.empty:
+                df_l = df_log.copy()
+                df_l.columns = [str(c).strip().lower() for c in df_l.columns]
+                if "updated_at" in df_l.columns:
+                    vals_u = [str(x).strip() for x in df_l["updated_at"].tolist() if str(x).strip() not in ("", "nan", "None")]
+                    if vals_u:
+                        log_sync_str = max(vals_u)
 
-            now_wib_str = datetime.now(WIB).strftime("%d-%m-%Y %H:%M:%S WIB")
+            now_wib_str = (f"{log_sync_str} WIB") if log_sync_str else datetime.now(WIB).strftime("%d-%m-%Y %H:%M:%S WIB")
             self.fdr_last_sync_time.set(now_wib_str)
-            sby_cnt = loaded_counts.get("SURABAYA_LATEST", 0)
-            onl_sby_cnt = loaded_counts.get("ONL_SBY_LATEST", 0)
-            other_cnt = sum(v for k, v in loaded_counts.items() if k not in ("SURABAYA_LATEST", "ONL_SBY_LATEST"))
+
+            raw_wait_cnt = len(df_wait) if df_wait is not None else 0
+            raw_done_cnt = len(df_done) if df_done is not None else 0
             self.fdr_gsheet_status_text.set(
-                f"Auto Stock Tracking • SURABAYA_LATEST: {sby_cnt:,} | ONL_SBY_LATEST: {onl_sby_cnt:,} | "
-                f"7 Cabang Lain: {other_cnt:,} rows"
+                f"Sync: {now_wib_str} • WAITING_ONLINE: {raw_wait_cnt:,} baris | "
+                f"DONE_ONLINE: {raw_done_cnt:,} baris ➔ Total Unique Order: {len(df_unique):,}"
             )
 
-            # ------------------------------------------------------------------
-            # 1. PARSING FILE MANIFEST FDR (PBI)
-            # ------------------------------------------------------------------
-            df = df_raw.copy()
+            # Isi daftar store untuk dropdown filter
+            store_choices = sorted([
+                s for s in df_unique["STORE"].unique()
+                if s and s not in ("-", "NAN", "NONE")
+            ])
+            self.fdr_store_list.set(store_choices)
+            self._raw_df_fdr_base = df_unique
 
-            col_order = df.columns[2]       # Kolom C = Order Number
-            col_resi = df.columns[3]        # Kolom D = Resi
-            col_wh = df.columns[4]          # Kolom E = Warehouse PBI
-            col_create = df.columns[6]      # Kolom G = Order Date Create
-            col_fdr_meet = df.columns[10]   # Kolom K = Memenuhi / Tidak Memenuhi FDR
-            col_status = df.columns[11]     # Kolom L = Status PBI
-            col_target_fdr = df.columns[13] # Kolom N = Target Time FDR
-
-            df["ORDER_NO"] = df[col_order].apply(clean_inv_val)
-            df["ORDER_NO"] = np.where(df["ORDER_NO"] == "", "-", df["ORDER_NO"])
-            df["RESI"] = df[col_resi].fillna("-").astype(str).str.strip().str.upper().str.replace(r"\.0$", "", regex=True)
-            df["WAREHOUSE"] = df[col_wh].fillna("").astype(str).str.strip().str.upper()
-            df["FDR_MEET"] = df[col_fdr_meet].fillna("").astype(str).str.strip().str.upper()
-            df["STATUS"] = df[col_status].fillna("").astype(str).str.strip().str.upper()
-
-            mask_wh = df["WAREHOUSE"].str.contains(r"SURABAYA|ONL[\s_]*SBY", na=False, regex=True)
-            mask_cancel = df["STATUS"].str.contains("CANCEL", na=False)
-            cancel_cnt = int((mask_wh & mask_cancel).sum())
-
-            # Persentase FDR Memenuhi vs Tidak Memenuhi (Kolom K - seluruh Surabaya non-Cancel)
-            df_sby_eval = df[mask_wh & (~mask_cancel)].copy()
-            is_tidak = df_sby_eval["FDR_MEET"].str.contains("TIDAK|NOT MEET|GAGAL", na=False, regex=True)
-            is_memenuhi = (~is_tidak) & df_sby_eval["FDR_MEET"].str.contains("MEMENUHI", na=False, regex=False)
-
-            memenuhi_cnt = int(is_memenuhi.sum())
-            tidak_memenuhi_cnt = int(is_tidak.sum())
-            eval_total = memenuhi_cnt + tidak_memenuhi_cnt
-
-            pct_memenuhi = round((memenuhi_cnt / eval_total * 100.0), 1) if eval_total > 0 else 0.0
-            pct_tidak_memenuhi = round((tidak_memenuhi_cnt / eval_total * 100.0), 1) if eval_total > 0 else 0.0
-
-            if df_sby_eval.empty:
-                return False, "Tidak ditemukan order untuk cabang SURABAYA / ONLINE HUB SURABAYA di file PBI."
-
-            # ------------------------------------------------------------------
-            # 2. HELPER EVALUASI STATUS (KHUSUS SBY & ONL SBY) & WAREHOUSE MATCH
-            # ------------------------------------------------------------------
-            def is_done_online(s: str) -> bool:
-                return ("DONE ONLINE" in s) or ("DONE" in s and "ONLINE" in s)
-
-            def is_pure_done(s: str) -> bool:
-                return (s == "DONE") or ("DONE" in s and "ONLINE" not in s and "WAITING" not in s)
-
-            def evaluate_order_tracking(order_no: str, pbi_wh: str):
-                wh_dict_all = all_st_map.get(order_no, {})
-                wh_dict_sby = sby_st_map.get(order_no, {})
-
-                # A. Logic 2: Cek Warehouse PBI vs Warehouse Stock Tracking (Semua Cabang)
-                if not wh_dict_all:
-                    wh_st_str = "TIDAK ADA DI TRACKING"
-                    wh_match_status = "❓ BELUM ADA DI TRACKING"
-                    is_melenceng = False
-                else:
-                    wh_list = list(wh_dict_all.keys())
-                    wh_st_str = ", ".join(wh_list)
-                    sby_whs = [w for w in wh_list if w in ("JEZ SURABAYA", "ONLINE HUB SURABAYA")]
-                    other_whs = [w for w in wh_list if w not in ("JEZ SURABAYA", "ONLINE HUB SURABAYA")]
-
-                    if other_whs:
-                        is_melenceng = True
-                        if sby_whs:
-                            wh_match_status = f"🚨 MELENCENG / GANDA ({', '.join(other_whs)})"
-                        else:
-                            wh_match_status = f"🚨 MELENCENG KE {', '.join(other_whs)}"
-                    else:
-                        is_melenceng = False
-                        pbi_is_onl = ("ONLINE" in pbi_wh or "ONL" in pbi_wh)
-                        expected_wh = "ONLINE HUB SURABAYA" if pbi_is_onl else "JEZ SURABAYA"
-                        if expected_wh in sby_whs:
-                            wh_match_status = f"✅ SESUAI ({expected_wh})"
-                        else:
-                            wh_match_status = f"🔄 SESAMA SBY (PBI: {pbi_wh} vs ST: {', '.join(sby_whs)})"
-
-                # B. Logic 1: Cek Status Terupdate (KHUSUS SURABAYA & ONLINE HUB SURABAYA)
-                if wh_dict_sby:
-                    pbi_is_onl = ("ONLINE" in pbi_wh or "ONL" in pbi_wh)
-                    pref_wh = "ONLINE HUB SURABAYA" if pbi_is_onl else "JEZ SURABAYA"
-                    if pref_wh in wh_dict_sby and wh_dict_sby[pref_wh]:
-                        statuses_sby = wh_dict_sby[pref_wh]
-                    else:
-                        statuses_sby = [st for sts in wh_dict_sby.values() for st in sts]
-
-                    if not statuses_sby:
-                        st_label = "ADA DI TRACKING (STATUS KOSONG)"
-                        is_already_done_manifest = False
-                    elif any(is_done_online(s) for s in statuses_sby):
-                        st_label = "DONE ONLINE"
-                        is_already_done_manifest = False
-                    elif all(is_pure_done(s) for s in statuses_sby):
-                        st_label = "DONE (PBI BELUM UPDATE)"
-                        is_already_done_manifest = True
-                    else:
-                        st_label = ", ".join(sorted(set(statuses_sby)))
-                        is_already_done_manifest = False
-                else:
-                    # Cabang lain HANYA untuk logic warehouse melenceng (tidak dianggap Done Manifest SBY)
-                    other_statuses = [
-                        f"{st} ({wh_k})"
-                        for wh_k, sts in wh_dict_all.items()
-                        for st in sts
-                        if wh_k not in ("JEZ SURABAYA", "ONLINE HUB SURABAYA")
-                    ]
-                    if other_statuses:
-                        st_label = f"MELENCENG: {', '.join(sorted(set(other_statuses)))}"
-                    elif wh_dict_all:
-                        st_label = "ADA DI TRACKING (STATUS KOSONG)"
-                    else:
-                        st_label = "TIDAK ADA DI TRACKING"
-                    is_already_done_manifest = False
-
-                return wh_st_str, wh_match_status, is_melenceng, st_label, is_already_done_manifest
-
-            # ------------------------------------------------------------------
-            # 3. TAB KHUSUS MELENCENG KE WAREHOUSE LAIN (SEMUA SBY NON-CANCEL)
-            # ------------------------------------------------------------------
-            df_sby_eval["DT_CREATE"] = pd.to_datetime(df_sby_eval[col_create], errors="coerce")
-            df_sby_eval["DT_TARGET"] = pd.to_datetime(df_sby_eval[col_target_fdr], errors="coerce")
-
-            melenceng_records = []
-            for _, row in df_sby_eval.iterrows():
-                order_no = row["ORDER_NO"]
-                pbi_wh = row["WAREHOUSE"]
-                wh_st_str, wh_match_status, is_melenceng, st_label, _ = evaluate_order_tracking(order_no, pbi_wh)
-                if is_melenceng:
-                    create_dt = row["DT_CREATE"]
-                    target_dt = row["DT_TARGET"]
-                    create_str = create_dt.strftime("%d/%m/%Y %H:%M") if pd.notna(create_dt) else str(row[col_create])
-                    target_str = target_dt.strftime("%d/%m/%Y %H:%M") if pd.notna(target_dt) else str(row[col_target_fdr])
-                    fdr_meet_lbl = row["FDR_MEET"] if row["FDR_MEET"] not in ("", "NAN", "NONE") else "-"
-                    melenceng_records.append({
-                        "ORDER NUMBER": order_no,
-                        "NOMOR RESI": row["RESI"],
-                        "WAREHOUSE (PBI)": pbi_wh,
-                        "WAREHOUSE (STOCK TRACKING)": wh_st_str,
-                        "KESESUAIAN WAREHOUSE": wh_match_status,
-                        "STATUS FDR (PBI)": row["STATUS"],
-                        "STATUS STOCK TRACKING": st_label,
-                        "ORDER DATE CREATE": create_str,
-                        "TARGET TIME FDR": target_str,
-                        "PENCAPAIAN FDR (KOL K)": fdr_meet_lbl,
-                    })
-
-            # ------------------------------------------------------------------
-            # 4. FILTER ANTREAN AKTIF PBI (SELAIN DONE & CANCEL)
-            # ------------------------------------------------------------------
-            mask_status = ~df["STATUS"].isin(["DONE", "CANCEL"]) & (~mask_cancel) & (df["STATUS"] != "")
-            df_filtered = df[mask_wh & mask_status].copy()
-
-            now_wib = pd.Timestamp.now(tz="Asia/Jakarta").tz_localize(None)
-            df_filtered["DT_CREATE"] = pd.to_datetime(df_filtered[col_create], errors="coerce")
-            df_filtered["DT_TARGET"] = pd.to_datetime(df_filtered[col_target_fdr], errors="coerce")
-
-            records = []
-            done_records = []
-            c_overdue = c_critical = c_warning = c_normal = 0
-
-            for _, row in df_filtered.iterrows():
-                order_no = row["ORDER_NO"]
-                pbi_wh = row["WAREHOUSE"]
-                target_dt = row["DT_TARGET"]
-                create_dt = row["DT_CREATE"]
-                fdr_meet_lbl = row["FDR_MEET"] if row["FDR_MEET"] not in ("", "NAN", "NONE") else "-"
-
-                create_str = create_dt.strftime("%d/%m/%Y %H:%M") if pd.notna(create_dt) else str(row[col_create])
-                target_str = target_dt.strftime("%d/%m/%Y %H:%M") if pd.notna(target_dt) else str(row[col_target_fdr])
-
-                wh_st_str, wh_match_status, is_melenceng, st_label, is_already_done_manifest = evaluate_order_tracking(order_no, pbi_wh)
-
-                if is_already_done_manifest:
-                    done_records.append({
-                        "ORDER NUMBER": order_no,
-                        "NOMOR RESI": row["RESI"],
-                        "WAREHOUSE (PBI)": pbi_wh,
-                        "WAREHOUSE (STOCK TRACKING)": wh_st_str,
-                        "KESESUAIAN WAREHOUSE": wh_match_status,
-                        "ORDER DATE CREATE": create_str,
-                        "TARGET TIME FDR": target_str,
-                        "STATUS FDR (PBI)": row["STATUS"],
-                        "PENCAPAIAN FDR (KOL K)": fdr_meet_lbl,
-                        "STATUS STOCK TRACKING": st_label,
-                        "KETERANGAN": "✅ Sudah Done Manifest (PBI Belum Update)"
-                    })
-                    continue
-
-                if pd.notna(target_dt):
-                    diff_mins = (target_dt - now_wib).total_seconds() / 60.0
-                    if diff_mins < 0:
-                        mins_passed = int(abs(diff_mins))
-                        hrs_passed, m_rem = divmod(mins_passed, 60)
-                        time_display = f"Lewat {hrs_passed}j {m_rem}m" if hrs_passed > 0 else f"Lewat {m_rem}m"
-                        urgency_rank, urgency_label = 1, "🚨 OVERDUE / EXPIRED"
-                        c_overdue += 1
-                    elif diff_mins <= 60:
-                        time_display = f"Sisa {int(diff_mins)} menit"
-                        urgency_rank, urgency_label = 2, "🔥 KRITIS (< 1 JAM)"
-                        c_critical += 1
-                    elif diff_mins <= 180:
-                        hrs, m_rem = divmod(int(diff_mins), 60)
-                        time_display = f"Sisa {hrs}j {m_rem}m"
-                        urgency_rank, urgency_label = 3, "⚠️ MENENGAH (1-3 JAM)"
-                        c_warning += 1
-                    else:
-                        hrs, m_rem = divmod(int(diff_mins), 60)
-                        time_display = f"Sisa {hrs}j {m_rem}m"
-                        urgency_rank, urgency_label = 4, "🟢 NORMAL (> 3 JAM)"
-                        c_normal += 1
-                else:
-                    diff_mins = 999999.0
-                    time_display = "-"
-                    urgency_rank, urgency_label = 5, "❓ TARGET TIDAK VALID"
-
-                records.append({
-                    "URGENSI RANK": urgency_rank,
-                    "TINGKAT URGENSI": urgency_label,
-                    "SISA WAKTU DEADLINE": time_display,
-                    "ORDER NUMBER": order_no,
-                    "NOMOR RESI": row["RESI"],
-                    "WAREHOUSE (PBI)": pbi_wh,
-                    "WAREHOUSE (STOCK TRACKING)": wh_st_str,
-                    "KESESUAIAN WAREHOUSE": wh_match_status,
-                    "ORDER DATE CREATE": create_str,
-                    "TARGET TIME FDR": target_str,
-                    "STATUS FDR": row["STATUS"],
-                    "PENCAPAIAN FDR (KOL K)": fdr_meet_lbl,
-                    "STATUS STOCK TRACKING": st_label,
-                    "_diff_mins": diff_mins
-                })
-
-            cols_perlu = [
-                "TINGKAT URGENSI", "SISA WAKTU DEADLINE", "ORDER NUMBER", "NOMOR RESI",
-                "WAREHOUSE (PBI)", "WAREHOUSE (STOCK TRACKING)", "KESESUAIAN WAREHOUSE",
-                "ORDER DATE CREATE", "TARGET TIME FDR", "STATUS FDR",
-                "PENCAPAIAN FDR (KOL K)", "STATUS STOCK TRACKING"
-            ]
-            if records:
-                df_result = pd.DataFrame(records).sort_values(by=["_diff_mins", "URGENSI RANK"], ascending=[True, True]).reset_index(drop=True)
-                df_display = df_result[cols_perlu]
-            else:
-                df_display = pd.DataFrame(columns=cols_perlu)
-
-            cols_done = [
-                "ORDER NUMBER", "NOMOR RESI", "WAREHOUSE (PBI)", "WAREHOUSE (STOCK TRACKING)",
-                "KESESUAIAN WAREHOUSE", "ORDER DATE CREATE", "TARGET TIME FDR",
-                "STATUS FDR (PBI)", "PENCAPAIAN FDR (KOL K)", "STATUS STOCK TRACKING", "KETERANGAN"
-            ]
-            df_done_display = pd.DataFrame(done_records, columns=cols_done) if done_records else pd.DataFrame(columns=cols_done)
-
-            cols_mel = [
-                "ORDER NUMBER", "NOMOR RESI", "WAREHOUSE (PBI)", "WAREHOUSE (STOCK TRACKING)",
-                "KESESUAIAN WAREHOUSE", "STATUS FDR (PBI)", "STATUS STOCK TRACKING",
-                "ORDER DATE CREATE", "TARGET TIME FDR", "PENCAPAIAN FDR (KOL K)"
-            ]
-            df_melenceng_display = pd.DataFrame(melenceng_records, columns=cols_mel) if melenceng_records else pd.DataFrame(columns=cols_mel)
-
-            # Set Reactive State
-            self.fdr_total_order.set(len(df_display))
-            self.fdr_overdue.set(c_overdue)
-            self.fdr_critical.set(c_critical)
-            self.fdr_warning.set(c_warning)
-            self.fdr_normal.set(c_normal)
-            self.fdr_done_manifest.set(len(df_done_display))
-            self.fdr_melenceng_cnt.set(len(df_melenceng_display))
-            self.fdr_has_stock_tracking.set(True)
-            self.fdr_memenuhi_cnt.set(memenuhi_cnt)
-            self.fdr_tidak_memenuhi_cnt.set(tidak_memenuhi_cnt)
-            self.fdr_memenuhi_pct.set(pct_memenuhi)
-            self.fdr_tidak_memenuhi_pct.set(pct_tidak_memenuhi)
-            self.fdr_eval_total.set(eval_total)
-            self.fdr_cancel_cnt.set(cancel_cnt)
-
-            self._raw_df_fdr = df_display.copy()
-            self.df_fdr_headers.set(df_display.columns.tolist())
-            self.df_fdr_rows.set(df_display.fillna("").astype(str).values.tolist() if not df_display.empty else [])
-
-            self._raw_df_fdr_done = df_done_display.copy()
-            self.df_fdr_done_headers.set(df_done_display.columns.tolist())
-            self.df_fdr_done_rows.set(df_done_display.fillna("").astype(str).values.tolist() if not df_done_display.empty else [])
-
-            self._raw_df_fdr_melenceng = df_melenceng_display.copy()
-            self.df_fdr_melenceng_headers.set(df_melenceng_display.columns.tolist())
-            self.df_fdr_melenceng_rows.set(df_melenceng_display.fillna("").astype(str).values.tolist() if not df_melenceng_display.empty else [])
-
+            self.apply_fdr_filters()
             self.fdr_processed.set(True)
+
             return True, (
-                f"Berhasil! FDR Memenuhi: {pct_memenuhi:.1f}% | Perlu Manifest: {len(df_display):,} | "
-                f"Done Manifest (PBI Belum Update): {len(df_done_display):,} | Melenceng WH Lain: {len(df_melenceng_display):,}"
+                f"Sync FDR Berhasil! Total Unique Order: {len(df_unique):,} "
+                f"(Waiting: {self.fdr_total_order():,} | Done Online: {self.fdr_done_online_cnt():,})"
             )
         except Exception as e:
             import traceback
             traceback.print_exc()
-            return False, f"Terjadi kesalahan saat memproses FDR: {str(e)}"
+            return False, f"Gagal menarik data FDR dari Spreadsheet: {str(e)}"
+
+    @staticmethod
+    def _format_fdr_duration(diff_mins: float, is_done: bool = False) -> str:
+        """Format durasi persis gaya lama: 'Lewat Xj Ym' / 'Sisa X menit' / 'Sisa Xj Ym'."""
+        if diff_mins is None or pd.isna(diff_mins):
+            return "-"
+        abs_m = int(round(abs(diff_mins)))
+        hrs, m_rem = divmod(abs_m, 60)
+
+        if not is_done:
+            if diff_mins < 0:
+                return f"Lewat {hrs}j {m_rem}m" if hrs > 0 else f"Lewat {m_rem}m"
+            elif diff_mins <= 60:
+                return f"Sisa {int(diff_mins)} menit"
+            else:
+                return f"Sisa {hrs}j {m_rem}m"
+        else:
+            if diff_mins >= 0:
+                return f"Lebih Cepat {hrs}j {m_rem}m" if hrs > 0 else f"Lebih Cepat {m_rem}m"
+            else:
+                return f"Telat {hrs}j {m_rem}m" if hrs > 0 else f"Telat {m_rem}m"
+
+    def apply_fdr_filters(self):
+        """Menerapkan filter & menghitung aturan batas FDR (<=14:00 hari ini, >14:00 besok) serta durasi."""
+        if self._raw_df_fdr_base is None or self._raw_df_fdr_base.empty:
+            return
+
+        df = self._raw_df_fdr_base.copy()
+
+        # 1. Filter Store
+        sel_store = str(self.fdr_filter_store() or "SEMUA").strip().upper()
+        if sel_store != "SEMUA":
+            df = df[df["STORE"] == sel_store].copy()
+
+        # 2. Filter Rentang Tanggal Order
+        tgl_s = str(self.fdr_filter_tgl_start() or "").strip()
+        tgl_e = str(self.fdr_filter_tgl_end() or "").strip()
+        if (tgl_s or tgl_e) and not df.empty:
+            order_ymd = df["_dt_order"].dt.strftime("%Y-%m-%d").fillna("")
+            if tgl_s:
+                df = df[order_ymd >= tgl_s].copy()
+                order_ymd = df["_dt_order"].dt.strftime("%Y-%m-%d").fillna("")
+            if tgl_e:
+                df = df[order_ymd <= tgl_e].copy()
+
+        # 3. Parse Jam Batas Kirim/Manifest (Default 23:59 -> 23:59:59)
+        cutoff_str = str(self.fdr_cutoff_time() or "23:59").strip()
+        try:
+            hh, mm = map(int, cutoff_str.split(":"))
+            ss = 59 if (hh == 23 and mm == 59) else 0
+        except Exception:
+            hh, mm, ss = 23, 59, 59
+
+        now_wib = pd.Timestamp.now(tz="Asia/Jakarta").tz_localize(None)
+
+        waiting_records = []
+        timeline_records = []
+        done_records = []
+        fail_records = []
+
+        c_overdue = c_critical = c_warning = c_normal = 0
+        c_done = c_waiting = c_on_track = 0
+        c_memenuhi = c_tidak_memenuhi = 0
+
+        for _, row in df.iterrows():
+            dt_order = row["_dt_order"]
+            dt_picked = row["_dt_picked"]
+            is_done = (row["_SRC_TAB"] == "DONE_ONLINE")
+
+            # --- LOGIKA BATAS FDR ---
+            # 00:00 (24.00 kemarin) s/d 14:00 hari D -> wajib kirim & manifest hari D
+            # > 14:00 hari D s/d 23:59 hari D       -> wajib kirim & manifest keesokan harinya (D + 1)
+            if pd.notna(dt_order):
+                cutoff_14 = dt_order.normalize() + pd.Timedelta(hours=14, minutes=0, seconds=0)
+                if dt_order <= cutoff_14:
+                    target_day = dt_order.normalize()
+                    batch_rule = "Masuk <= 14:00 (Kirim Hari Ini)"
+                else:
+                    target_day = dt_order.normalize() + pd.Timedelta(days=1)
+                    batch_rule = "Masuk > 14:00 (Kirim Besok)"
+                target_dt = target_day + pd.Timedelta(hours=hh, minutes=mm, seconds=ss)
+                target_str = target_dt.strftime("%Y-%m-%d %H:%M")
+            else:
+                target_dt = pd.NaT
+                batch_rule = "-"
+                target_str = "-"
+
+            # --- PERHITUNGAN DURASI PROSES (ORDER -> PICKED) ---
+            if pd.notna(dt_order) and pd.notna(dt_picked):
+                proc_mins = int(round(max(0.0, (dt_picked - dt_order).total_seconds() / 60.0)))
+                p_hrs, p_rem = divmod(proc_mins, 60)
+                proc_dur_str = f"{p_hrs}j {p_rem}m" if p_hrs > 0 else f"{p_rem}m"
+            else:
+                proc_dur_str = "-"
+
+            # --- EVALUASI STATUS & DURASI TERHADAP BATAS FDR ---
+            if is_done:
+                c_done += 1
+                status_cek = "✅ DONE ONLINE"
+                ref_cmp = dt_picked if pd.notna(dt_picked) else now_wib
+
+                if pd.notna(target_dt) and pd.notna(ref_cmp):
+                    diff_mins = (target_dt - ref_cmp).total_seconds() / 60.0
+                    durasi_str = self._format_fdr_duration(diff_mins, is_done=True)
+                    if diff_mins >= 0:
+                        fdr_achv = "✅ MEMENUHI FDR"
+                        c_memenuhi += 1
+                    else:
+                        fdr_achv = "❌ TIDAK MEMENUHI (TELAT)"
+                        c_tidak_memenuhi += 1
+                else:
+                    diff_mins = 0.0
+                    durasi_str = "-"
+                    fdr_achv = "✅ MEMENUHI FDR"
+                    c_memenuhi += 1
+
+                urgency_rank = 10
+                urgency_label = "✅ SUDAH DONE ONLINE"
+            else:
+                c_waiting += 1
+                status_cek = "⏳ WAITING ONLINE"
+
+                if pd.notna(target_dt):
+                    diff_mins = (target_dt - now_wib).total_seconds() / 60.0
+                    durasi_str = self._format_fdr_duration(diff_mins, is_done=False)
+
+                    if diff_mins < 0:
+                        urgency_rank, urgency_label = 1, "🚨 OVERDUE / EXPIRED"
+                        fdr_achv = "❌ TIDAK MEMENUHI (OVERDUE)"
+                        c_overdue += 1
+                        c_tidak_memenuhi += 1
+                    elif diff_mins <= 60:
+                        urgency_rank, urgency_label = 2, "🔥 KRITIS (< 1 JAM)"
+                        fdr_achv = "⏳ ON TRACK (BELUM DONE)"
+                        c_critical += 1
+                        c_on_track += 1
+                    elif diff_mins <= 180:
+                        urgency_rank, urgency_label = 3, "⚠️ MENENGAH (1-3 JAM)"
+                        fdr_achv = "⏳ ON TRACK (BELUM DONE)"
+                        c_warning += 1
+                        c_on_track += 1
+                    else:
+                        urgency_rank, urgency_label = 4, "🟢 NORMAL (> 3 JAM)"
+                        fdr_achv = "⏳ ON TRACK (BELUM DONE)"
+                        c_normal += 1
+                        c_on_track += 1
+                else:
+                    diff_mins = 999999.0
+                    durasi_str = "-"
+                    urgency_rank, urgency_label = 5, "❓ TANGGAL TIDAK VALID"
+                    fdr_achv = "❓ TIDAK VALID"
+
+            common_fields = {
+                "ORDER NUMBER": row["ORDER_NUMBER"],
+                "NO RESI": row["NO_RESI"],
+                "PLATFORM": row["PLATFORM"],
+                "STORE": row["STORE"],
+                "CABANG SUMBER": row["CABANG_SUMBER"],
+                "JENIS PESANAN": row["JENIS_PESANAN"],
+                "SHIPPING METHOD": row["SHIPPING_METHOD"],
+                "ORDER TIME": row["ORDER_TIME"],
+                "ATURAN BATAS FDR": batch_rule,
+                "BATAS KIRIM FDR": target_str,
+                "PICKED TIME": row["PICKED_TIME"],
+                "DURASI PROSES": proc_dur_str,
+                "SISA WAKTU / DURASI FDR": durasi_str,
+                "STATUS PENCAPAIAN FDR": fdr_achv,
+                "PRINT NOTA": row["PRINT_NOTA"],
+                "PRINT RESI": row["PRINT_RESI"],
+                "_dt_order": dt_order,
+                "_diff_mins": diff_mins,
+                "_urgency_rank": urgency_rank
+            }
+
+            # Masukkan ke Tab 2 (Timeline Terlama -> Terbaru)
+            timeline_records.append({
+                "STATUS CEK": status_cek,
+                **common_fields
+            })
+
+            if not is_done:
+                waiting_records.append({
+                    "TINGKAT URGENSI": urgency_label,
+                    **common_fields
+                })
+            else:
+                done_records.append({
+                    "STATUS CEK": status_cek,
+                    **common_fields
+                })
+
+            if "TIDAK MEMENUHI" in fdr_achv:
+                fail_records.append({
+                    "STATUS CEK": status_cek,
+                    "TINGKAT URGENSI": urgency_label,
+                    **common_fields
+                })
+
+        # --- SUSUN 4 DATAFRAME OUTPUT ---
+        cols_wait = [
+            "TINGKAT URGENSI", "SISA WAKTU / DURASI FDR", "ORDER NUMBER", "NO RESI",
+            "PLATFORM", "STORE", "CABANG SUMBER", "ORDER TIME", "ATURAN BATAS FDR",
+            "BATAS KIRIM FDR", "STATUS PENCAPAIAN FDR", "JENIS PESANAN", "SHIPPING METHOD",
+            "PRINT NOTA", "PRINT RESI"
+        ]
+        if waiting_records:
+            df_w = pd.DataFrame(waiting_records).sort_values(
+                by=["_diff_mins", "_urgency_rank", "_dt_order"], ascending=[True, True, True]
+            )[cols_wait].reset_index(drop=True)
+        else:
+            df_w = pd.DataFrame(columns=cols_wait)
+
+        # Tab 2: Urutkan DARI TERLAMA ke TERBARU berdasarkan ORDER_TIME (_dt_order ascending)
+        cols_timeline = [
+            "NO", "STATUS CEK", "ORDER TIME", "ORDER NUMBER", "NO RESI",
+            "PLATFORM", "STORE", "CABANG SUMBER", "ATURAN BATAS FDR", "BATAS KIRIM FDR",
+            "SISA WAKTU / DURASI FDR", "STATUS PENCAPAIAN FDR", "PICKED TIME",
+            "DURASI PROSES", "JENIS PESANAN", "SHIPPING METHOD", "PRINT NOTA", "PRINT RESI"
+        ]
+        if timeline_records:
+            df_tl = pd.DataFrame(timeline_records).sort_values(
+                by=["_dt_order", "ORDER NUMBER"], ascending=[True, True], na_position="last"
+            ).reset_index(drop=True)
+            df_tl.insert(0, "NO", range(1, len(df_tl) + 1))
+            df_tl = df_tl[cols_timeline]
+        else:
+            df_tl = pd.DataFrame(columns=cols_timeline)
+
+        cols_done = [
+            "STATUS CEK", "ORDER NUMBER", "NO RESI", "PLATFORM", "STORE",
+            "ORDER TIME", "BATAS KIRIM FDR", "PICKED TIME", "DURASI PROSES",
+            "SISA WAKTU / DURASI FDR", "STATUS PENCAPAIAN FDR", "JENIS PESANAN", "SHIPPING METHOD"
+        ]
+        if done_records:
+            df_dn = pd.DataFrame(done_records).sort_values(
+                by=["_dt_order", "ORDER NUMBER"], ascending=[False, True], na_position="last"
+            )[cols_done].reset_index(drop=True)
+        else:
+            df_dn = pd.DataFrame(columns=cols_done)
+
+        cols_fail = [
+            "STATUS CEK", "TINGKAT URGENSI", "SISA WAKTU / DURASI FDR", "ORDER NUMBER",
+            "NO RESI", "PLATFORM", "STORE", "ORDER TIME", "BATAS KIRIM FDR",
+            "PICKED TIME", "STATUS PENCAPAIAN FDR"
+        ]
+        if fail_records:
+            df_fl = pd.DataFrame(fail_records).sort_values(
+                by=["_dt_order", "ORDER NUMBER"], ascending=[True, True], na_position="last"
+            )[cols_fail].reset_index(drop=True)
+        else:
+            df_fl = pd.DataFrame(columns=cols_fail)
+
+        # Kalkulasi % Pencapaian FDR
+        eval_tot = c_memenuhi + c_tidak_memenuhi
+        pct_memenuhi = round((c_memenuhi / eval_tot * 100.0), 1) if eval_tot > 0 else 0.0
+        pct_tidak = round((c_tidak_memenuhi / eval_tot * 100.0), 1) if eval_tot > 0 else 0.0
+
+        self.fdr_total_unique.set(len(df))
+        self.fdr_total_order.set(c_waiting)
+        self.fdr_done_online_cnt.set(c_done)
+        self.fdr_on_track_cnt.set(c_on_track)
+        self.fdr_overdue.set(c_overdue)
+        self.fdr_critical.set(c_critical)
+        self.fdr_warning.set(c_warning)
+        self.fdr_normal.set(c_normal)
+        self.fdr_memenuhi_cnt.set(c_memenuhi)
+        self.fdr_tidak_memenuhi_cnt.set(c_tidak_memenuhi)
+        self.fdr_memenuhi_pct.set(pct_memenuhi)
+        self.fdr_tidak_memenuhi_pct.set(pct_tidak)
+        self.fdr_eval_total.set(eval_tot)
+
+        self._raw_df_fdr = df_w.copy()
+        self.df_fdr_headers.set(df_w.columns.tolist())
+        self.df_fdr_rows.set(df_w.fillna("").astype(str).values.tolist() if not df_w.empty else [])
+
+        self._raw_df_fdr_timeline = df_tl.copy()
+        self.df_fdr_timeline_headers.set(df_tl.columns.tolist())
+        self.df_fdr_timeline_rows.set(df_tl.fillna("").astype(str).values.tolist() if not df_tl.empty else [])
+
+        self._raw_df_fdr_done = df_dn.copy()
+        self.df_fdr_done_headers.set(df_dn.columns.tolist())
+        self.df_fdr_done_rows.set(df_dn.fillna("").astype(str).values.tolist() if not df_dn.empty else [])
+
+        self._raw_df_fdr_fail = df_fl.copy()
+        self.df_fdr_fail_headers.set(df_fl.columns.tolist())
+        self.df_fdr_fail_rows.set(df_fl.fillna("").astype(str).values.tolist() if not df_fl.empty else [])
 
     # ==============================================================================
     # LOGIKA BARU: LOAD UNIQUE BIN DARI SUPABASE (stock_live_cache)

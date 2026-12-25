@@ -3865,31 +3865,90 @@ def render_executive_overview_modal(title_menu: str, branch: str, metrics: dict)
     
 
 def fdr_controller_view(state: AppState):
-    upload_section = ui.div(
+    with reactive.isolate():
+        cur_cutoff = state.fdr_cutoff_time()
+        cur_start = state.fdr_filter_tgl_start()
+        cur_end = state.fdr_filter_tgl_end()
+
+    cutoff_options = [
+        ("23:59", "23:59 WIB (Akhir Hari Target)"),
+        ("16:00", "16:00 WIB (Cut-off Pickup 16:00)"),
+        ("17:00", "17:00 WIB (Cut-off Pickup 17:00)"),
+        ("18:00", "18:00 WIB (Cut-off Pickup 18:00)")
+    ]
+
+    control_section = ui.div(
         ui.div(
-            ui.h4("📥 Upload File Manifest FDR (PBI) — Auto Stock Tracking", style="font-size: 15px; font-weight: 800; color: #1A202C; margin: 0 0 4px 0;"),
-            ui.p(
-                "1) Stock Tracking seluruh cabang ditarik otomatis dari Google Spreadsheet (13nR0RKwpzOx30Luh2NfFmdYraaFyEqdU-TAyk8igtiU). "
-                "2) Khusus SURABAYA_LATEST & ONL_SBY_LATEST dipakai untuk cek status terupdate (DONE ➔ pindah Done Manifest, DONE ONLINE ➔ tetap aktif). "
-                "3) Seluruh cabang *_LATEST dipakai untuk mengecek apakah order PBI sesuai di Surabaya atau melenceng ke warehouse lain.",
-                style="color: #718096; font-size: 12.5px; margin: 0;"
+            ui.div(
+                ui.h4("⚡ FDR Controller (Helper Online: WAITING_ONLINE & DONE_ONLINE)", style="font-size: 16px; font-weight: 800; color: #1A202C; margin: 0 0 4px 0;"),
+                ui.p(
+                    "Aturan FDR: Order masuk 00:00 (24:00 kemarin) s/d 14:00 wajib kirim & manifest hari ini | "
+                    "Order masuk > 14:00 s/d 23:59 wajib kirim & manifest keesokan harinya.",
+                    style="color: #718096; font-size: 12.5px; margin: 0;"
+                ),
             ),
-            style="margin-bottom: 0.75rem;"
+            ui.tags.button(
+                ui.tags.span(
+                    ui.tags.i(class_="fa-solid fa-arrows-rotate", style="margin-right: 6px; font-size: 14px;"),
+                    "SYNC DATA SPREADSHEET"
+                ),
+                onclick="window.showGlobalSpinner(); Shiny.setInputValue('btn_sync_fdr_spreadsheet', Math.random(), {priority: 'event'});",
+                style="background: linear-gradient(135deg, #10B981 0%, #059669 100%); color: white; font-weight: 800; border: none; padding: 10px 20px; border-radius: 8px; cursor: pointer; font-size: 13px; box-shadow: 0 4px 12px rgba(16, 185, 129, 0.3); white-space: nowrap;"
+            ),
+            style="display: flex; justify-content: space-between; align-items: center; width: 100%; flex-wrap: wrap; gap: 10px; margin-bottom: 1rem;"
         ),
         ui.output_ui("fdr_gsheet_status_ui"),
         ui.div(
-            custom_uploader_box("uploader_fdr_file", "📥 Upload File Manifest FDR dari PBI (Wajib)"),
-            style="display: flex; gap: 1rem; width: 100%; flex-wrap: wrap;"
+            ui.output_ui("fdr_store_filter_ui"),
+            ui.div(
+                ui.span("⏰ Jam Batas Kirim/Manifest:", style="font-size: 11px; font-weight: 800; color: #4A5568; margin-bottom: 3px; display: block;"),
+                ui.tags.select(
+                    *[ui.tags.option(lbl, value=val, selected=(val == cur_cutoff)) for val, lbl in cutoff_options],
+                    id="fdr_cutoff_select",
+                    onchange="Shiny.setInputValue('change_fdr_cutoff_time', this.value, {priority: 'event'})",
+                    style="padding: 8px 12px; border-radius: 8px; border: 1.5px solid #CBD5E0; font-weight: 700; font-size: 12.5px; background: white; cursor: pointer; width: 100%;"
+                ),
+                style="flex: 1; min-width: 220px;"
+            ),
+            ui.div(
+                ui.span("📅 Filter Order Date Awal:", style="font-size: 11px; font-weight: 800; color: #4A5568; margin-bottom: 3px; display: block;"),
+                ui.tags.input(
+                    type="date", id="fdr_tgl_start_in", value=cur_start,
+                    onchange="Shiny.setInputValue('change_fdr_tgl_start', this.value, {priority: 'event'})",
+                    style="padding: 7px 12px; border-radius: 8px; border: 1.5px solid #CBD5E0; font-weight: 700; font-size: 12.5px; background: white; width: 100%;"
+                ),
+                style="flex: 1; min-width: 170px;"
+            ),
+            ui.div(
+                ui.span("📅 Filter Order Date Akhir:", style="font-size: 11px; font-weight: 800; color: #4A5568; margin-bottom: 3px; display: block;"),
+                ui.tags.input(
+                    type="date", id="fdr_tgl_end_in", value=cur_end,
+                    onchange="Shiny.setInputValue('change_fdr_tgl_end', this.value, {priority: 'event'})",
+                    style="padding: 7px 12px; border-radius: 8px; border: 1.5px solid #CBD5E0; font-weight: 700; font-size: 12.5px; background: white; width: 100%;"
+                ),
+                style="flex: 1; min-width: 170px;"
+            ),
+            ui.div(
+                ui.tags.button(
+                    "🔄 Reset Filter",
+                    type="button",
+                    onclick="""
+                        if (document.getElementById('fdr_tgl_start_in')) document.getElementById('fdr_tgl_start_in').value = '';
+                        if (document.getElementById('fdr_tgl_end_in')) document.getElementById('fdr_tgl_end_in').value = '';
+                        Shiny.setInputValue('btn_reset_fdr_filter', Math.random(), {priority: 'event'});
+                    """,
+                    style="background: #EDF2F7; color: #2D3748; border: 1.5px solid #CBD5E0; border-radius: 8px; font-weight: 700; font-size: 12px; padding: 8px 14px; cursor: pointer; height: 37px;"
+                ),
+                style="display: flex; align-items: flex-end;"
+            ),
+            style="display: flex; gap: 1rem; flex-wrap: wrap; width: 100%; align-items: flex-end;"
         ),
-        ui.output_ui("fdr_action_btn_ui"),
-        style="width: 100%; background: white; padding: 1.5rem; border-radius: 12px; border: 1px solid #E2E8F0; margin-bottom: 1.5rem;"
+        style="width: 100%; background: white; padding: 1.5rem; border-radius: 12px; border: 1px solid #E2E8F0; margin-bottom: 1.5rem; box-shadow: 0 2px 8px rgba(0,0,0,0.02);"
     )
 
-    results_section = ui.output_ui("fdr_results_container")
-
     return ui.div(
-        upload_section,
-        results_section,
+        control_section,
+        ui.output_ui("fdr_results_container"),
         style="width: 100%; padding: 1rem;"
     )
 
