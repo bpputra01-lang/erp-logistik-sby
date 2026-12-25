@@ -450,10 +450,14 @@ class AppState:
         self.cca_target_bins_schedule = reactive.Value([])     # BIN yang dipilih untuk schedule
 
         # --- CYCLE COUNT MONITORING STATE ---
-        self.ccm_branch = reactive.Value("HUB JAKARTA")
-        self.ccm_month = reactive.Value("Januari")
-        self.ccm_year = reactive.Value("2026")
+        self.CCM_SPV_PIN = os.environ.get("CCM_SPV_PIN", "logistik")  # Ubah PIN SPV Logistic di sini / env
+        self.ccm_upload_unlocked = reactive.Value(False)       # Status kunci PIN upload jadwal
+        self.ccm_branch = reactive.Value("")
+        self.ccm_month = reactive.Value("")
+        self.ccm_year = reactive.Value("")
         self.ccm_schedule_data = reactive.Value([])            # Data jadwal dari Supabase
+        self.ccm_schedule_eval_rows = reactive.Value([])       # Data jadwal + Status (✅/❌) + Realisasi CC untuk Tab 1
+        self.ccm_tab1_filter_status = reactive.Value("SEMUA")  # Filter status tampilan tabel Tab 1
         self.ccm_branches_status = reactive.Value({})          # Status upload tiap cabang
 
         # 16 Metrics State untuk Tab 2
@@ -12857,11 +12861,31 @@ class AppState:
             print(f"Auto-save step {step_no} error (non-fatal):", e)
 
     # ==============================================================================
-    # LOGIKA BARU: CYCLE COUNT MONITORING (UPLOAD JADWAL & 16 METRICS CALCULATION)
+    # LOGIKA BARU: CYCLE COUNT MONITORING (PIN SPV, UPLOAD JADWAL & 16 METRICS)
     # ==============================================================================
+    def verify_ccm_spv_pin(self, pin_input: str):
+        """Validasi PIN SPV Logistic untuk membuka akses Upload & Hapus Jadwal"""
+        entered = str(pin_input or "").strip()
+        if not entered:
+            return False, "Masukkan PIN SPV Logistic terlebih dahulu!"
+        if entered == str(self.CCM_SPV_PIN).strip():
+            self.ccm_upload_unlocked.set(True)
+            return True, "✅ Akses SPV Logistic terbuka! Silakan upload jadwal Cycle Count."
+        return False, "❌ PIN salah! Fitur upload & hapus jadwal hanya untuk SPV Logistic."
+
+    def lock_ccm_spv_upload(self):
+        """Mengunci kembali akses Upload Jadwal SPV Logistic"""
+        self.ccm_upload_unlocked.set(False)
+
     def upload_cycle_count_schedule(self, file_info, branch: str, month: str, year: str):
         """Membaca file jadwal format Kalender Matrix maupun Flat Table"""
         try:
+            if not self.ccm_upload_unlocked():
+                return False, "🔒 Akses terkunci! Masukkan PIN SPV Logistic terlebih dahulu untuk upload jadwal."
+
+            if not str(branch or "").strip() or not str(month or "").strip() or not str(year or "").strip():
+                return False, "⚠️ Pilih Cabang, Bulan, dan Tahun terlebih dahulu sebelum upload jadwal!"
+
             if not file_info:
                 return False, "File jadwal wajib diupload!"
 
@@ -13046,14 +13070,24 @@ class AppState:
     def load_cycle_count_monitoring_data(self):
         """Kalkulasi 16 Metrik Lengkap dari Supabase untuk Dashboard Tab 2"""
         try:
+            branch = str(self.ccm_branch() or "").strip().upper()
+            month = str(self.ccm_month() or "").strip()
+            year_str = str(self.ccm_year() or "").strip()
+
+            # Jika salah satu filter masih blank, hentikan dengan aman tanpa query ke Supabase
+            if not branch or not month or not year_str:
+                self.ccm_schedule_data.set([])
+                self.ccm_schedule_eval_rows.set([])
+                self.ccm_branches_status.set({})
+                self.ccm_processed.set(False)
+                return False, "Silakan pilih Cabang, Bulan, dan Tahun terlebih dahulu."
+
             import json
             client = get_supabase()
             if not client:
                 return False, "Koneksi database gagal!"
 
-            branch = self.ccm_branch().upper()
-            month = self.ccm_month()
-            year = safe_int(self.ccm_year(), 2026)
+            year = safe_int(year_str, 2026)
             
             # Filter tanggal khusus Net Sales
             tgl_s = str(self.ccm_filter_tgl_start()).strip()
@@ -13084,7 +13118,7 @@ class AppState:
             if not isinstance(raw_schedule_items, list):
                 raw_schedule_items = []
 
-            # Ambil semua slot BIN yang terjadwal
+            # Ambil semua slot BIN yang terjadwal beserta note-nya
             planned_items = []
             for it in raw_schedule_items:
                 if isinstance(it, str):
@@ -13094,11 +13128,16 @@ class AppState:
 
                 b_str = str(it.get("target_bin", "")).strip().upper()
                 tgl_val = str(it.get("tanggal", ""))[:10]
+                note_val = str(it.get("note", "-")).strip() or "-"
                 if b_str:
                     for single_b in b_str.split(","):
                         clean_b = single_b.strip().upper()
                         if clean_b:
-                            planned_items.append({"bin": clean_b, "tanggal": tgl_val})
+                            planned_items.append({
+                                "bin": clean_b,
+                                "tanggal": tgl_val,
+                                "note": note_val
+                            })
 
             total_planned_bins = len(planned_items)
             self.ccm_schedule_data.set(raw_schedule_items)
@@ -13124,9 +13163,8 @@ class AppState:
                              .execute()
             executed_records = exec_res.data or []
 
-            executed_bin_date_pairs = set()  # {(BIN, TANGGAL_EKSEKUSI)}
-            all_executed_bins = set()        # {BIN}
-            bin_to_exec_dates = {}           # {BIN: [dates]}
+            bin_unique_exec_dates = {}       # {BIN: set([dates])} -> 1 hari dihitung 1 eksekusi unik
+            bin_exec_date_times = {}         # {(BIN, date): "HH:MM"} -> menyimpan jam realisasi WIB
             total_miss_location_qty = 0
             seen_miss_sessions = set()       # Anti double-count
 
@@ -13142,8 +13180,10 @@ class AppState:
                     else:
                         dt_parsed = dt_parsed.tz_convert("Asia/Jakarta")
                     dt_created = dt_parsed.strftime("%Y-%m-%d")
+                    time_created = dt_parsed.strftime("%H:%M")
                 except Exception:
                     dt_created = str(raw_ts)[:10]
+                    time_created = ""
 
                 # Filter hanya bulan & tahun yang sedang dipilih
                 if not dt_created.startswith(target_ym):
@@ -13160,11 +13200,9 @@ class AppState:
 
                 clean_tbins = sorted([str(b).strip().upper() for b in tbins if str(b).strip()])
                 for b_clean in clean_tbins:
-                    executed_bin_date_pairs.add((b_clean, dt_created))
-                    all_executed_bins.add(b_clean)
-                    if b_clean not in bin_to_exec_dates:
-                        bin_to_exec_dates[b_clean] = []
-                    bin_to_exec_dates[b_clean].append(dt_created)
+                    bin_unique_exec_dates.setdefault(b_clean, set()).add(dt_created)
+                    if time_created:
+                        bin_exec_date_times.setdefault((b_clean, dt_created), time_created)
 
                 # Ambil qty_miss_loc hanya dari step_no == 2 (hindari double count dengan step 6)
                 step_no = safe_int(ex.get("step_no", 0))
@@ -13182,37 +13220,100 @@ class AppState:
                             total_miss_location_qty += safe_int(summary.get("qty_miss_loc", 0))
 
             # ------------------------------------------------------------------
-            # Evaluasi Per-Slot BIN: MATCH (Tepat Waktu & Lebih Awal), UNMATCH, & BLANK
+            # Evaluasi Per-Slot BIN (FIFO Kronologis 1-to-1 per BIN):
+            # Urutkan Jadwal (S) & Realisasi Unik (E) dari tanggal terawal -> akhir,
+            # lalu pasangkan 1-to-1 (S[0] <-> E[0], S[1] <-> E[1], S[2] <-> E[2], ...):
+            # - E[i] == S[i] -> MATCH (Tepat Jadwal) -> ✅ SESUAI JADWAL
+            # - E[i] <  S[i] -> MATCH (Early)        -> ✅ EARLY (SESUAI)
+            # - E[i] >  S[i] -> UNMATCH (Lewat)      -> ❌ TERLEWAT (UNMATCH)
+            # - Tidak ada E[i] -> BLANK              -> ❌ (lewat/hari ini) / ⏳ (belum jatuh tempo)
             # ------------------------------------------------------------------
+            today_wib = datetime.now(WIB).strftime("%Y-%m-%d")
+            slots_by_bin = {}
+            for idx_p, p in enumerate(planned_items):
+                slots_by_bin.setdefault(p["bin"], []).append(idx_p)
+
+            slot_eval_results = [None] * len(planned_items)
             match_list = []
             unmatch_list = []
             blank_list = []
 
-            for p in planned_items:
-                b = p["bin"]
-                p_date = p["tanggal"]  # Tanggal jadwal / deadline
+            for b_name, idx_list in slots_by_bin.items():
+                idx_list_sorted = sorted(idx_list, key=lambda idx_i: planned_items[idx_i]["tanggal"])
+                sorted_exec_dates = sorted(list(bin_unique_exec_dates.get(b_name, set())))
 
-                exec_dates = bin_to_exec_dates.get(b, [])
+                for pos, idx_i in enumerate(idx_list_sorted):
+                    p_date = planned_items[idx_i]["tanggal"]
+                    note_txt = planned_items[idx_i]["note"]
 
-                if not exec_dates:
-                    # Belum pernah dikerjakan sama sekali -> BLANK
-                    blank_list.append(b)
-                else:
-                    earliest_exec = min(exec_dates)
+                    if pos < len(sorted_exec_dates):
+                        e_date = sorted_exec_dates[pos]
+                        t_str = bin_exec_date_times.get((b_name, e_date), "")
+                        time_part = f" ({t_str} WIB)" if t_str else ""
 
-                    # 🌟 KONDISI 1: Dikerjakan tepat waktu ATAU LEBIH AWAL dari jadwal (Early Finish)
-                    # Misal jadwal tgl 11 Nov tapi sudah dikerjakan tgl 10 Nov (earliest_exec <= p_date)
-                    # Di tanggal 11 Nov tetap MATCH, TIDAK AKAN masuk Unmatch ataupun Blank!
-                    if any(d <= p_date for d in exec_dates):
-                        if earliest_exec < p_date:
-                            match_list.append(f"{b} (Jadwal: {p_date}, Selesai Lebih Awal: {earliest_exec})")
+                        try:
+                            diff_days = (pd.to_datetime(e_date) - pd.to_datetime(p_date)).days
+                        except Exception:
+                            diff_days = 0
+
+                        if e_date == p_date:
+                            slot_eval_results[idx_i] = {
+                                "tanggal": p_date,
+                                "target_bin": b_name,
+                                "note": note_txt,
+                                "status_code": "MATCH",
+                                "match_type": "ON_TIME",
+                                "status_badge": "✅ SESUAI JADWAL",
+                                "realisasi": f"{e_date}{time_part}"
+                            }
+                            match_list.append(f"{b_name} ({p_date})")
+
+                        elif e_date < p_date:
+                            early_info = f" • Lebih awal {abs(diff_days)} hari" if diff_days < 0 else ""
+                            slot_eval_results[idx_i] = {
+                                "tanggal": p_date,
+                                "target_bin": b_name,
+                                "note": note_txt,
+                                "status_code": "MATCH",
+                                "match_type": "EARLY",
+                                "status_badge": "✅ EARLY (SESUAI)",
+                                "realisasi": f"{e_date}{time_part}{early_info}"
+                            }
+                            match_list.append(f"{b_name} (Jadwal: {p_date}, Early: {e_date})")
+
                         else:
-                            match_list.append(b)
-                    
-                    # 🌟 KONDISI 2: Dikerjakan TERLAMBAT (Lewat dari tanggal jadwal)
+                            telat_info = f" • Telat {diff_days} hari" if diff_days > 0 else ""
+                            slot_eval_results[idx_i] = {
+                                "tanggal": p_date,
+                                "target_bin": b_name,
+                                "note": note_txt,
+                                "status_code": "UNMATCH",
+                                "match_type": "LATE",
+                                "status_badge": "❌ TERLEWAT (UNMATCH)",
+                                "realisasi": f"{e_date}{time_part}{telat_info}"
+                            }
+                            unmatch_list.append(f"{b_name} (Jadwal: {p_date}, Realisasi: {e_date})")
+
                     else:
-                        act_dates_str = ", ".join(exec_dates)
-                        unmatch_list.append(f"{b} (Jadwal: {p_date}, Terlambat Realisasi: {act_dates_str})")
+                        if p_date < today_wib:
+                            badge_txt = "❌ TERLEWAT (BELUM CC)"
+                        elif p_date == today_wib:
+                            badge_txt = "❌ BELUM SCAN (HARI INI)"
+                        else:
+                            badge_txt = "⏳ BELUM JATUH TEMPO"
+
+                        slot_eval_results[idx_i] = {
+                            "tanggal": p_date,
+                            "target_bin": b_name,
+                            "note": note_txt,
+                            "status_code": "BLANK",
+                            "match_type": "BLANK",
+                            "status_badge": badge_txt,
+                            "realisasi": "- (Belum ada realisasi)"
+                        }
+                        blank_list.append(f"{b_name} ({p_date})")
+
+            self.ccm_schedule_eval_rows.set([r for r in slot_eval_results if r is not None])
 
             count_match = len(match_list)
             count_unmatch = len(unmatch_list)
@@ -13632,6 +13733,12 @@ class AppState:
     def delete_cycle_count_schedule(self, branch: str, month: str, year: str):
         """Menghapus seluruh jadwal cabang terpilih pada bulan dan tahun aktif dari Supabase & RAM"""
         try:
+            if not self.ccm_upload_unlocked():
+                return False, "🔒 Akses terkunci! Masukkan PIN SPV Logistic terlebih dahulu untuk menghapus jadwal."
+
+            if not str(branch or "").strip() or not str(month or "").strip() or not str(year or "").strip():
+                return False, "⚠️ Pilih Cabang, Bulan, dan Tahun terlebih dahulu!"
+
             client = get_supabase()
             if not client:
                 return False, "Koneksi ke Supabase gagal!"
@@ -13643,6 +13750,7 @@ class AppState:
 
             # 2. Kosongkan data preview di memori jika sedang melihat jadwal tersebut
             self.ccm_schedule_data.set([])
+            self.ccm_schedule_eval_rows.set([])
 
             # 3. Muat ulang status cabang & metrik monitoring
             self.load_cycle_count_monitoring_data()
@@ -13706,13 +13814,18 @@ class AppState:
     def refresh_ccm_net_sales_only(self):
         """Memperbarui Net Sales & BTSB secara instan saat tanggal diubah"""
         try:
+            branch = str(self.ccm_branch() or "").strip().upper()
+            month = str(self.ccm_month() or "").strip()
+            year_str = str(self.ccm_year() or "").strip()
+
+            if not branch or not month or not year_str:
+                return False, "Silakan pilih Cabang, Bulan, dan Tahun terlebih dahulu."
+
             client = get_supabase()
             if not client:
                 return False, "Koneksi database Supabase gagal!"
 
-            branch = self.ccm_branch().upper()
-            month = self.ccm_month()
-            year = safe_int(self.ccm_year(), 2026)
+            year = safe_int(year_str, 2026)
             tgl_s = str(self.ccm_filter_tgl_start()).strip()
             tgl_e = str(self.ccm_filter_tgl_end()).strip()
 

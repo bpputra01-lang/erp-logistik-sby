@@ -8189,7 +8189,94 @@ def server(input: Inputs, output: Outputs, session: Session):
     # ==========================================================================
     # CYCLE COUNT MONITORING: CONTROLLER & EVENT LISTENERS
     # ==========================================================================
-    
+
+    # Auto-load saat menu Cycle Count Monitoring dibuka pertama kali
+    @reactive.Effect
+    def _auto_load_ccm_on_menu():
+        if state.main_menu() in ["Cycle Count Monitoring", "cycle_count_monitoring", "cycle-count-monitoring"]:
+            if not state.ccm_processed():
+                state.load_cycle_count_monitoring_data()
+
+    # 🔒 Handler PIN SPV Logistic untuk Upload & Hapus Jadwal
+    @reactive.Effect
+    @reactive.event(input.btn_verify_ccm_spv_pin)
+    def _on_verify_ccm_spv_pin():
+        pin_val = input.btn_verify_ccm_spv_pin()
+        succ, msg = state.verify_ccm_spv_pin(pin_val)
+        if succ:
+            ui.notification_show(msg, type="message", duration=4)
+        else:
+            state.error_modal_message.set(msg)
+            state.show_error_modal.set(True)
+
+    @reactive.Effect
+    @reactive.event(input.btn_lock_ccm_spv_pin)
+    def _on_lock_ccm_spv_pin():
+        state.lock_ccm_spv_upload()
+        ui.notification_show("🔒 Akses Upload Jadwal SPV Logistic dikunci kembali.", type="warning", duration=3)
+
+    @render.ui
+    def ccm_spv_upload_gate_ui():
+        if not state.ccm_upload_unlocked():
+            return ui.div(
+                ui.div(
+                    ui.div(
+                        ui.tags.i(class_="fa-solid fa-lock", style="color: #B7791F; font-size: 20px; margin-right: 12px;"),
+                        ui.div(
+                            ui.h5("🔒 Upload Jadwal Terkunci (Khusus SPV Logistic)", style="font-size: 14px; font-weight: 800; color: #744210; margin: 0 0 2px 0;"),
+                            ui.p("Masukkan PIN SPV Logistic untuk membuka form upload dan penghapusan jadwal Cycle Count.", style="font-size: 12px; color: #975A16; margin: 0;")
+                        ),
+                        style="display: flex; align-items: center;"
+                    ),
+                    style="margin-bottom: 12px;"
+                ),
+                ui.div(
+                    ui.tags.input(
+                        id="ccm_spv_pin_input",
+                        type="password",
+                        placeholder="Masukkan PIN SPV Logistic...",
+                        onkeydown="if (event.key === 'Enter') { event.preventDefault(); document.getElementById('btn_unlock_ccm_spv').click(); }",
+                        style="flex: 1; min-width: 220px; padding: 9px 14px; border-radius: 8px; border: 1.5px solid #D69E2E; font-size: 13px; font-weight: 700; background: #FFFFFF; outline: none;"
+                    ),
+                    ui.tags.button(
+                        ui.tags.span(ui.tags.i(class_="fa-solid fa-unlock-keyhole", style="margin-right: 6px;"), "BUKA AKSES UPLOAD"),
+                        id="btn_unlock_ccm_spv",
+                        type="button",
+                        onclick="Shiny.setInputValue('btn_verify_ccm_spv_pin', document.getElementById('ccm_spv_pin_input').value, {priority: 'event'});",
+                        class_="btn-red-gradient",
+                        style="padding: 9px 18px; font-size: 12.5px; white-space: nowrap;"
+                    ),
+                    style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;"
+                ),
+                style="background: #FEFCBF; border: 1.5px solid #F6E05E; border-radius: 10px; padding: 1.15rem 1.25rem;"
+            )
+
+        return ui.div(
+            ui.div(
+                ui.div(
+                    ui.tags.i(class_="fa-solid fa-shield-check", style="color: #059669; font-size: 16px; margin-right: 8px;"),
+                    ui.span("🔓 Mode SPV Logistic Aktif — Upload & Kelola Jadwal Terbuka", style="font-weight: 800; font-size: 12.5px; color: #065F46;"),
+                    style="display: flex; align-items: center;"
+                ),
+                ui.tags.button(
+                    ui.tags.span(ui.tags.i(class_="fa-solid fa-lock", style="margin-right: 5px;"), "Kunci Kembali"),
+                    type="button",
+                    onclick="Shiny.setInputValue('btn_lock_ccm_spv_pin', Math.random(), {priority: 'event'});",
+                    style="background: #FFFFFF; color: #065F46; border: 1.5px solid #6EE7B7; border-radius: 6px; padding: 5px 12px; font-size: 11.5px; font-weight: 800; cursor: pointer;"
+                ),
+                style="display: flex; justify-content: space-between; align-items: center; background: #D1FAE5; border: 1px solid #6EE7B7; padding: 8px 14px; border-radius: 8px; margin-bottom: 1rem; flex-wrap: wrap; gap: 8px;"
+            ),
+            custom_uploader_box("uploader_ccm_schedule", "Pilih File Jadwal (.xlsx / .csv)"),
+            ui.div(
+                ui.tags.button(
+                    ui.tags.span(ui.tags.i(class_="fa-solid fa-cloud-arrow-up", style="margin-right: 6px;"), "SIMPAN JADWAL KE SUPABASE"),
+                    onclick="window.showGlobalSpinner(); Shiny.setInputValue('btn_submit_ccm_schedule', Math.random(), {priority: 'event'})",
+                    class_="btn-red-gradient"
+                ),
+                style="display: flex; justify-content: flex-end; width: 100%; margin-top: 0.5rem;"
+            )
+        )
+
     # 🌟 1. Menangani Tombol "SINKRONISASI MONITORING" di pojok kanan atas
     @reactive.Effect
     @reactive.event(input.btn_refresh_ccm_data)
@@ -8201,7 +8288,6 @@ def server(input: Inputs, output: Outputs, session: Session):
         else:
             state.error_modal_message.set(msg)
             state.show_error_modal.set(True)
-
     @reactive.Effect
     @reactive.event(input.change_ccm_branch)
     def _on_ccm_br_chg():
@@ -8264,6 +8350,11 @@ def server(input: Inputs, output: Outputs, session: Session):
     @reactive.Effect
     @reactive.event(input.btn_open_del_ccm_schedule_modal)
     def _open_del_ccm_schedule_modal():
+        if not state.ccm_upload_unlocked():
+            state.error_modal_message.set("🔒 Akses terkunci! Masukkan PIN SPV Logistic terlebih dahulu untuk menghapus jadwal.")
+            state.show_error_modal.set(True)
+            return
+
         br = state.ccm_branch()
         mo = state.ccm_month()
         yr = state.ccm_year()
@@ -8322,6 +8413,11 @@ def server(input: Inputs, output: Outputs, session: Session):
     # Status Cabang Upload Jadwal
     @render.ui
     def ccm_status_cabang_cards_ui():
+        if not state.ccm_month() or not state.ccm_year():
+            return ui.p(
+                "Pilih Cabang, Bulan, dan Tahun di atas terlebih dahulu untuk melihat status kelengkapan jadwal.",
+                style="color: #718096; font-style: italic; text-align: center; padding: 1rem; background: #F8FAFC; border-radius: 8px; border: 1px dashed #CBD5E0;"
+            )
         stat_map = state.ccm_branches_status()
         cards = []
         for br, is_up in stat_map.items():
@@ -8335,15 +8431,108 @@ def server(input: Inputs, output: Outputs, session: Session):
             )
         return ui.div(*cards, style="display: flex; gap: 10px; flex-wrap: wrap;")
 
-    # Preview Tabel Jadwal
+    @reactive.Effect
+    @reactive.event(input.change_ccm_tab1_status_filter)
+    def _on_ccm_tab1_status_filter():
+        state.ccm_tab1_filter_status.set(input.change_ccm_tab1_status_filter() or "SEMUA")
+
+    # Preview Tabel Jadwal + Status Centang/Silang + Realisasi CC
     @render.ui
     def ccm_schedule_table_ui():
-        items = state.ccm_schedule_data()
-        if not items:
-            return ui.p("Belum ada jadwal yang diunggah untuk cabang dan periode ini.", style="color: #718096; font-style: italic; text-align: center; padding: 1.5rem;")
+        from datetime import datetime, timedelta, timezone
+        eval_rows = state.ccm_schedule_eval_rows()
+        if not state.ccm_branch() or not state.ccm_month() or not state.ccm_year():
+            return ui.p(
+                "Silakan pilih Cabang, Bulan, dan Tahun di atas terlebih dahulu.",
+                style="color: #DD6B20; font-weight: 700; font-style: italic; text-align: center; padding: 1.5rem; background: #FFFFF0; border: 1px solid #F6E05E; border-radius: 8px;"
+            )
+        if not eval_rows:
+            return ui.p(
+                "Belum ada jadwal yang diunggah untuk cabang dan periode ini.",
+                style="color: #718096; font-style: italic; text-align: center; padding: 1.5rem;"
+            )
 
-        rows = [[str(it.get("tanggal", "-")), str(it.get("target_bin", "-")), str(it.get("note", "-"))] for it in items]
-        return render_clean_table(["TANGGAL", "TARGET BIN", "NOTE / KETERANGAN"], rows, "tbl_ccm_sched")
+        today_wib = datetime.now(timezone(timedelta(hours=7))).strftime("%Y-%m-%d")
+
+        cnt_all = len(eval_rows)
+        cnt_ontime = sum(1 for r in eval_rows if r.get("status_code") == "MATCH" and r.get("match_type") == "ON_TIME")
+        cnt_early = sum(1 for r in eval_rows if r.get("status_code") == "MATCH" and r.get("match_type") == "EARLY")
+        cnt_unmatch = sum(1 for r in eval_rows if r.get("status_code") == "UNMATCH")
+        cnt_blank_past = sum(1 for r in eval_rows if r.get("status_code") == "BLANK" and r.get("tanggal", "") <= today_wib)
+        cnt_upcoming = sum(1 for r in eval_rows if r.get("status_code") == "BLANK" and r.get("tanggal", "") > today_wib)
+
+        flt = state.ccm_tab1_filter_status()
+        if flt == "MATCH":
+            shown = [r for r in eval_rows if r.get("status_code") == "MATCH"]
+        elif flt == "ON_TIME":
+            shown = [r for r in eval_rows if r.get("status_code") == "MATCH" and r.get("match_type") == "ON_TIME"]
+        elif flt == "EARLY":
+            shown = [r for r in eval_rows if r.get("status_code") == "MATCH" and r.get("match_type") == "EARLY"]
+        elif flt == "TERLEWAT":
+            shown = [
+                r for r in eval_rows
+                if r.get("status_code") == "UNMATCH" or (r.get("status_code") == "BLANK" and r.get("tanggal", "") <= today_wib)
+            ]
+        elif flt == "UNMATCH":
+            shown = [r for r in eval_rows if r.get("status_code") == "UNMATCH"]
+        elif flt == "BLANK":
+            shown = [r for r in eval_rows if r.get("status_code") == "BLANK" and r.get("tanggal", "") <= today_wib]
+        elif flt == "UPCOMING":
+            shown = [r for r in eval_rows if r.get("status_code") == "BLANK" and r.get("tanggal", "") > today_wib]
+        else:
+            shown = eval_rows
+
+        # Strip ringkasan status khusus Tab 1
+        summary_strip = ui.div(
+            ui.span(f"📋 Total Jadwal: {cnt_all} BIN", style="background: #EDF2F7; color: #1A202C; font-weight: 800; font-size: 11.5px; padding: 4px 10px; border-radius: 6px;"),
+            ui.span(f"✅ Tepat Jadwal: {cnt_ontime}", style="background: #D1FAE5; color: #065F46; font-weight: 800; font-size: 11.5px; padding: 4px 10px; border-radius: 6px;"),
+            ui.span(f"✅ Early (Lebih Awal): {cnt_early}", style="background: #CCFBF1; color: #0F766E; font-weight: 800; font-size: 11.5px; padding: 4px 10px; border-radius: 6px;"),
+            ui.span(f"❌ Terlewat (Unmatch): {cnt_unmatch}", style="background: #FEE2E2; color: #991B1B; font-weight: 800; font-size: 11.5px; padding: 4px 10px; border-radius: 6px;"),
+            ui.span(f"❌ Terlewat (Belum CC): {cnt_blank_past}", style="background: #FCE7F3; color: #9D174D; font-weight: 800; font-size: 11.5px; padding: 4px 10px; border-radius: 6px;"),
+            ui.span(f"⏳ Belum Jatuh Tempo: {cnt_upcoming}", style="background: #E0F2FE; color: #075985; font-weight: 800; font-size: 11.5px; padding: 4px 10px; border-radius: 6px;"),
+            style="display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 0.75rem;"
+        )
+
+        rows = []
+        for it in shown:
+            st_code = it.get("status_code", "BLANK")
+            st_badge_txt = it.get("status_badge", "-")
+            real_txt = it.get("realisasi", "-")
+
+            if st_code == "MATCH":
+                if it.get("match_type") == "EARLY":
+                    st_html = f'<span style="background:#CCFBF1; color:#0F766E; font-weight:800; font-size:11.5px; padding:3px 9px; border-radius:5px; border:1px solid #99F6E4;">{st_badge_txt}</span>'
+                    real_html = f'<span style="color:#0F766E; font-weight:700;">{real_txt}</span>'
+                else:
+                    st_html = f'<span style="background:#D1FAE5; color:#065F46; font-weight:800; font-size:11.5px; padding:3px 9px; border-radius:5px; border:1px solid #A7F3D0;">{st_badge_txt}</span>'
+                    real_html = f'<span style="color:#047857; font-weight:700;">{real_txt}</span>'
+            elif st_code == "UNMATCH":
+                st_html = f'<span style="background:#FEE2E2; color:#991B1B; font-weight:800; font-size:11.5px; padding:3px 9px; border-radius:5px; border:1px solid #FECACA;">{st_badge_txt}</span>'
+                real_html = f'<span style="color:#B91C1C; font-weight:700;">{real_txt}</span>'
+            elif "TERLEWAT" in st_badge_txt or "BELUM SCAN" in st_badge_txt:
+                st_html = f'<span style="background:#FFF1F2; color:#BE123C; font-weight:800; font-size:11.5px; padding:3px 9px; border-radius:5px; border:1px solid #FECDD3;">{st_badge_txt}</span>'
+                real_html = f'<span style="color:#718096; font-weight:600;">{real_txt}</span>'
+            else:
+                st_html = f'<span style="background:#EFF6FF; color:#1D4ED8; font-weight:700; font-size:11.5px; padding:3px 9px; border-radius:5px; border:1px solid #BFDBFE;">{st_badge_txt}</span>'
+                real_html = f'<span style="color:#718096;">{real_txt}</span>'
+
+            rows.append([
+                str(it.get("tanggal", "-")),
+                str(it.get("target_bin", "-")),
+                str(it.get("note", "-")),
+                st_html,
+                real_html
+            ])
+
+        return ui.div(
+            summary_strip,
+            render_clean_table(
+                ["TANGGAL JADWAL", "TARGET BIN", "NOTE / KETERANGAN", "STATUS CC", "REALISASI CC"],
+                rows,
+                "tbl_ccm_sched"
+            ),
+            style="width: 100%;"
+        )
 
     # Template Download Jadwal
     @render.download(filename="TEMPLATE_JADWAL_CYCLE_COUNT_MATRIX.xlsx")
@@ -8371,7 +8560,10 @@ def server(input: Inputs, output: Outputs, session: Session):
         # 1. Judul Header Atas Abu-abu
         ws.merge_cells("A1:H1")
         cell_t = ws["A1"]
-        cell_t.value = f"JADWAL CYCLE COUNT {state.ccm_branch().upper()} {state.ccm_month().upper()} {state.ccm_year()}"
+        br_lbl = state.ccm_branch().upper() or "CABANG"
+        mo_lbl = state.ccm_month().upper() or "BULAN"
+        yr_lbl = state.ccm_year() or "TAHUN"
+        cell_t.value = f"JADWAL CYCLE COUNT {br_lbl} {mo_lbl} {yr_lbl}"
         cell_t.font = font_title
         cell_t.fill = gray_fill
         cell_t.alignment = Alignment(horizontal="center", vertical="center")
@@ -8488,6 +8680,14 @@ def server(input: Inputs, output: Outputs, session: Session):
     # ==========================================================================
     @render.ui
     def ccm_16_metrics_grid_ui():
+        if not state.ccm_processed():
+            return ui.div(
+                ui.tags.i(class_="fa-solid fa-filter", style="font-size: 28px; color: #C5A059; margin-bottom: 8px;"),
+                ui.h4("Pilih Cabang, Bulan, dan Tahun Terlebih Dahulu", style="font-size: 15px; font-weight: 800; color: #1A202C; margin: 0 0 4px 0;"),
+                ui.p("KPI Monitoring Cycle Count akan otomatis dihitung setelah Cabang, Bulan, dan Tahun dipilih.", style="color: #718096; font-size: 12.5px; margin: 0;"),
+                style="background: #FFFFFF; border: 2px dashed #CBD5E0; border-radius: 12px; padding: 2.5rem 1.5rem; text-align: center;"
+            )
+
         # Komponen Kartu Modern: Gradien Gelap, Icon Bulat & Glow Border
         def modern_kpi_box(title: str, val_str: str, sub_str: str, border_color: str, icon_class: str):
             badge_icon = ui.div(

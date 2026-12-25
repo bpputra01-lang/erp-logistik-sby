@@ -3939,6 +3939,7 @@ def cycle_count_monitoring_view(state: AppState):
         cur_branch = state.ccm_branch()
         cur_month = state.ccm_month()
         cur_year = state.ccm_year()
+        cur_tab1_flt = state.ccm_tab1_filter_status()
 
     # Filter Global Baris Atas
     filter_bar = ui.div(
@@ -3946,6 +3947,7 @@ def cycle_count_monitoring_view(state: AppState):
             ui.div(
                 ui.span("🏢 Cabang / Branch:", style="font-size: 11px; font-weight: 800; color: #4A5568; margin-bottom: 2px; display: block;"),
                 ui.tags.select(
+                    ui.tags.option("-- Pilih Cabang --", value="", selected=(not cur_branch)),
                     *[ui.tags.option(b, value=b, selected=(b == cur_branch)) for b in BRANCHES],
                     id="ccm_filter_branch",
                     onchange="Shiny.setInputValue('change_ccm_branch', this.value, {priority: 'event'})",
@@ -3956,6 +3958,7 @@ def cycle_count_monitoring_view(state: AppState):
             ui.div(
                 ui.span("📆 Bulan:", style="font-size: 11px; font-weight: 800; color: #4A5568; margin-bottom: 2px; display: block;"),
                 ui.tags.select(
+                    ui.tags.option("-- Pilih Bulan --", value="", selected=(not cur_month)),
                     *[ui.tags.option(m, value=m, selected=(m == cur_month)) for m in MONTHS],
                     id="ccm_filter_month",
                     onchange="Shiny.setInputValue('change_ccm_month', this.value, {priority: 'event'})",
@@ -3966,6 +3969,7 @@ def cycle_count_monitoring_view(state: AppState):
             ui.div(
                 ui.span("🗓️ Tahun:", style="font-size: 11px; font-weight: 800; color: #4A5568; margin-bottom: 2px; display: block;"),
                 ui.tags.select(
+                    ui.tags.option("-- Pilih Tahun --", value="", selected=(not cur_year)),
                     *[ui.tags.option(y, value=y, selected=(y == cur_year)) for y in YEARS],
                     id="ccm_filter_year",
                     onchange="Shiny.setInputValue('change_ccm_year', this.value, {priority: 'event'})",
@@ -3983,12 +3987,12 @@ def cycle_count_monitoring_view(state: AppState):
         style="display: flex; justify-content: space-between; align-items: center; background: white; padding: 1.25rem 1.5rem; border-radius: 12px; border: 1px solid #E2E8F0; margin-bottom: 1.25rem; flex-wrap: wrap; gap: 10px;"
     )
 
-    # TAB 1: UPLOAD & VERIFIKASI JADWAL
+    # TAB 1: UPLOAD & VERIFIKASI JADWAL (DILENGKAPI PIN SPV LOGISTIC + STATUS ✅/❌ + REALISASI CC)
     tab1_upload = ui.div(
         ui.div(
             ui.div(
-                ui.h4("📥 Upload Jadwal Cycle Count Bulanan", style="font-size: 15px; font-weight: 800; color: #1A202C; margin: 0 0 4px 0;"),
-                ui.p("Format file jadwal matriks kalender atau tabel tanggal target BIN.", style="color: #718096; font-size: 12px; margin: 0;"),
+                ui.h4("📥 Upload Jadwal Cycle Count Bulanan (Khusus SPV Logistic)", style="font-size: 15px; font-weight: 800; color: #1A202C; margin: 0 0 4px 0;"),
+                ui.p("Format file jadwal matriks kalender atau tabel tanggal target BIN. Akses upload dilindungi PIN SPV Logistic.", style="color: #718096; font-size: 12px; margin: 0;"),
             ),
             ui.download_button(
                 "btn_dl_ccm_schedule_template",
@@ -3997,29 +4001,42 @@ def cycle_count_monitoring_view(state: AppState):
             ),
             style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem; flex-wrap: wrap; gap: 8px;"
         ),
-        custom_uploader_box("uploader_ccm_schedule", "Pilih File Jadwal (.xlsx / .csv)"),
-        ui.div(
-            ui.tags.button(
-                ui.tags.span(ui.tags.i(class_="fa-solid fa-cloud-arrow-up", style="margin-right: 6px;"), "SIMPAN JADWAL KE SUPABASE"),
-                onclick="window.showGlobalSpinner(); Shiny.setInputValue('btn_submit_ccm_schedule', Math.random(), {priority: 'event'})",
-                class_="btn-red-gradient"
-            ),
-            style="display: flex; justify-content: flex-end; width: 100%; margin-top: 0.5rem;"
-        ),
+        # 🔒 Gate PIN SPV Logistic (Menampilkan Input PIN jika terkunci, atau Uploader jika terbuka)
+        ui.output_ui("ccm_spv_upload_gate_ui"),
         ui.hr(style="margin: 1.5rem 0; border-color: #E2E8F0;"),
         ui.h4("📊 Status Kelengkapan Upload Jadwal Seluruh Cabang", style="font-size: 15px; font-weight: 800; color: #1A202C; margin-bottom: 1rem;"),
         ui.output_ui("ccm_status_cabang_cards_ui"),
         ui.hr(style="margin: 1.5rem 0; border-color: #E2E8F0;"),
         ui.div(
             ui.div(
-                ui.h4("📋 Preview Jadwal Cabang Terpilih", style="font-size: 15px; font-weight: 800; color: #1A202C; margin: 0 0 2px 0;"),
-                ui.p("Jadwal aktif yang tersimpan untuk cabang, bulan, dan tahun terpilih.", style="color: #718096; font-size: 12px; margin: 0;")
+                ui.h4("📋 Jadwal & Realisasi Cycle Count per BIN", style="font-size: 15px; font-weight: 800; color: #1A202C; margin: 0 0 2px 0;"),
+                ui.p("Menampilkan centang (✅) untuk BIN yang sudah di-CC tepat di hari jadwal, tanda silang (❌) untuk yang terlewat, beserta waktu realisasinya.", style="color: #718096; font-size: 12px; margin: 0;")
             ),
-            ui.tags.button(
-                ui.tags.i(class_="fa-solid fa-trash-can", style="margin-right: 6px;"), 
-                "HAPUS JADWAL BULAN INI",
-                onclick="Shiny.setInputValue('btn_open_del_ccm_schedule_modal', Math.random(), {priority: 'event'})",
-                style="background: #FFF5F5; color: #E53E3E; border: 1.5px solid #FEB2B2; padding: 7px 14px; border-radius: 6px; font-weight: 800; font-size: 12px; cursor: pointer; transition: all 0.2s;"
+            ui.div(
+                ui.div(
+                    ui.span("🔍 Filter Status:", style="font-size: 11.5px; font-weight: 800; color: #4A5568; margin-right: 6px;"),
+                    ui.tags.select(
+                        ui.tags.option("SEMUA STATUS", value="SEMUA", selected=(cur_tab1_flt == "SEMUA")),
+                        ui.tags.option("✅ SEMUA MATCH (TEPAT + EARLY)", value="MATCH", selected=(cur_tab1_flt == "MATCH")),
+                        ui.tags.option("✅ TEPAT JADWAL", value="ON_TIME", selected=(cur_tab1_flt == "ON_TIME")),
+                        ui.tags.option("✅ EARLY (LEBIH AWAL)", value="EARLY", selected=(cur_tab1_flt == "EARLY")),
+                        ui.tags.option("❌ TERLEWAT (SEMUA)", value="TERLEWAT", selected=(cur_tab1_flt == "TERLEWAT")),
+                        ui.tags.option("❌ TERLEWAT (UNMATCH / TELAT)", value="UNMATCH", selected=(cur_tab1_flt == "UNMATCH")),
+                        ui.tags.option("❌ TERLEWAT (BELUM CC)", value="BLANK", selected=(cur_tab1_flt == "BLANK")),
+                        ui.tags.option("⏳ BELUM JATUH TEMPO", value="UPCOMING", selected=(cur_tab1_flt == "UPCOMING")),
+                        id="ccm_tab1_status_filter_select",
+                        onchange="Shiny.setInputValue('change_ccm_tab1_status_filter', this.value, {priority: 'event'})",
+                        style="padding: 6px 12px; border-radius: 6px; border: 1.5px solid #CBD5E0; font-weight: 700; font-size: 12px; background: white; cursor: pointer;"
+                    ),
+                    style="display: flex; align-items: center;"
+                ),
+                ui.tags.button(
+                    ui.tags.i(class_="fa-solid fa-trash-can", style="margin-right: 6px;"), 
+                    "HAPUS JADWAL BULAN INI",
+                    onclick="Shiny.setInputValue('btn_open_del_ccm_schedule_modal', Math.random(), {priority: 'event'})",
+                    style="background: #FFF5F5; color: #E53E3E; border: 1.5px solid #FEB2B2; padding: 7px 14px; border-radius: 6px; font-weight: 800; font-size: 12px; cursor: pointer; transition: all 0.2s;"
+                ),
+                style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;"
             ),
             style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.75rem; flex-wrap: wrap; gap: 8px;"
         ),
