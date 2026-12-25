@@ -8223,8 +8223,8 @@ def server(input: Inputs, output: Outputs, session: Session):
                     ui.div(
                         ui.tags.i(class_="fa-solid fa-lock", style="color: #B7791F; font-size: 20px; margin-right: 12px;"),
                         ui.div(
-                            ui.h5("🔒 Upload Jadwal Terkunci (Khusus SPV Logistic)", style="font-size: 14px; font-weight: 800; color: #744210; margin: 0 0 2px 0;"),
-                            ui.p("Masukkan PIN SPV Logistic untuk membuka form upload dan penghapusan jadwal Cycle Count.", style="font-size: 12px; color: #975A16; margin: 0;")
+                            ui.h5("🔒 Upload Jadwal Terkunci (Khusus Tim Logistik)", style="font-size: 14px; font-weight: 800; color: #744210; margin: 0 0 2px 0;"),
+                            ui.p("Akses Khusus. Silahkan hubungi Logistik Area.", style="font-size: 12px; color: #975A16; margin: 0;")
                         ),
                         style="display: flex; align-items: center;"
                     ),
@@ -8233,8 +8233,14 @@ def server(input: Inputs, output: Outputs, session: Session):
                 ui.div(
                     ui.tags.input(
                         id="ccm_spv_pin_input",
+                        name="spv_logistic_pin_nocache",
                         type="password",
-                        placeholder="Masukkan PIN SPV Logistic...",
+                        value="",
+                        autocomplete="new-password",
+                        data_lpignore="true",
+                        readonly=True,
+                        onfocus="this.removeAttribute('readonly');",
+                        placeholder="Masukkan PIN ...",
                         onkeydown="if (event.key === 'Enter') { event.preventDefault(); document.getElementById('btn_unlock_ccm_spv').click(); }",
                         style="flex: 1; min-width: 220px; padding: 9px 14px; border-radius: 8px; border: 1.5px solid #D69E2E; font-size: 13px; font-weight: 700; background: #FFFFFF; outline: none;"
                     ),
@@ -8248,6 +8254,12 @@ def server(input: Inputs, output: Outputs, session: Session):
                     ),
                     style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;"
                 ),
+                ui.tags.script("""
+                    setTimeout(function() {
+                        let el = document.getElementById('ccm_spv_pin_input');
+                        if (el) el.value = '';
+                    }, 50);
+                """),
                 style="background: #FEFCBF; border: 1.5px solid #F6E05E; border-radius: 10px; padding: 1.15rem 1.25rem;"
             )
 
@@ -8351,7 +8363,7 @@ def server(input: Inputs, output: Outputs, session: Session):
     @reactive.event(input.btn_open_del_ccm_schedule_modal)
     def _open_del_ccm_schedule_modal():
         if not state.ccm_upload_unlocked():
-            state.error_modal_message.set("🔒 Akses terkunci! Masukkan PIN SPV Logistic terlebih dahulu untuk menghapus jadwal.")
+            state.error_modal_message.set("🔒 Akses terkunci! Silahkan infokan ke Tim Logistik Area untuk Upload dan Menghapus Jadwal.")
             state.show_error_modal.set(True)
             return
 
