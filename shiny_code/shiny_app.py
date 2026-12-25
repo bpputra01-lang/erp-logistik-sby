@@ -3328,12 +3328,12 @@ def server(input: Inputs, output: Outputs, session: Session):
     # ==========================================================================
     @render.ui
     def bs_header_status_ui():
-        return ui.div(
-            ui.h4("Balancing Stock & Dynamic Distribution", style="font-size: 16px; font-weight: 800; color: #1A202C; margin: 0 0 4px 0;"),
-            ui.p(
-                "Data ditarik dari Google Spreadsheet ('STOCK SURABAYA', 'STOCK ONLINE HUB SBY', 'PREV', 'SALES SURABAYA', 'SALES ONLINE HUB SBY', & 'INSTOCK SURABAYA').",
-                style="color: #718096; font-size: 12px; margin: 0;"
-            )
+        last_ts = state.bs_last_sync_time()
+        if not last_ts or last_ts == "-":
+            return ui.div()
+        return ui.span(
+            f"Last Update: {last_ts}",
+            style="font-size: 11.5px; font-weight: 700; color: #718096;"
         )
 
     @reactive.Effect
@@ -3371,7 +3371,7 @@ def server(input: Inputs, output: Outputs, session: Session):
                 },
                 width="100%"
             ),
-            style="width: 100%; margin-top: 10px;"
+            style="width: 100%;"
         )
 
     # 🌟 ID SUDAH DISAMAKAN: "bs_category_select"
@@ -4430,17 +4430,12 @@ def server(input: Inputs, output: Outputs, session: Session):
             state.show_error_modal.set(True)
     @render.ui
     def pd_header_status_ui():
-        prev_info = f" • Delta vs: {state.pd_prev_sheet_name()}" if state.pd_has_prev() else " • (Belum ada data PREV)"
-        return ui.div(
-            ui.h4("Percentage Display & Refill Toko", style="font-size: 16px; font-weight: 800; color: #1A202C; margin: 0 0 4px 0;"),
-            ui.span(
-                f"Cabang Terpilih: {state.pd_selected_branch()} • Sumber: {state.pd_data_source()}",
-                style="color: #2B6CB0; font-weight: 700; font-size: 12px; display: block; margin-bottom: 2px;"
-            ),
-            ui.span(
-                "Pengecualian BIN: EVENT, REJECT, DEFECT, KARANTINA, PERBAIKAN, RESELLER • Refill: Khusus LOWER BODY (Target 10 pcs).",
-                style="color: #4A5568; font-weight: 600; font-size: 12px;"
-            )
+        last_ts = state.pd_last_sync_time()
+        if not last_ts or last_ts == "-":
+            return ui.div()
+        return ui.span(
+            f"Last Update: {last_ts}",
+            style="font-size: 11.5px; font-weight: 700; color: #718096;"
         )
 
     @render.ui
@@ -5379,6 +5374,16 @@ def server(input: Inputs, output: Outputs, session: Session):
         buf.seek(0)
         yield buf.getvalue()
         
+    @render.ui
+    def ll01_last_sync_ui():
+        last_ts = state.ll01_last_sync()
+        if not last_ts or last_ts == "-":
+            return ui.div()
+        return ui.span(
+            f"Last Update: {last_ts}",
+            style="font-size: 11.5px; font-weight: 700; color: #718096;"
+        )
+
     @reactive.Effect
     @reactive.event(input.btn_refresh_ll01_all)
     def refresh_warehouse_monitor():

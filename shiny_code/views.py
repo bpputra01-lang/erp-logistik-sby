@@ -1417,19 +1417,22 @@ def cross_check_real_system_view(state: AppState):
 def balancing_stock_view(state: AppState):
     top_control_bar = ui.div(
         ui.div(
-            ui.output_ui("bs_header_status_ui"),
             ui.div(
-                ui.tags.button(
-                    ui.tags.span(ui.tags.i(class_="fa-solid fa-file-excel", style="margin-right: 6px; font-size: 14px;"), "SYNC DATA SPREADSHEET"),
-                    onclick="window.showGlobalSpinner(); Shiny.setInputValue('btn_sync_balancing_supabase', Math.random(), {priority: 'event'});",
-                    style="background: linear-gradient(135deg, #10B981 0%, #059669 100%); color: white; font-weight: 800; border: none; padding: 10px 18px; border-radius: 8px; cursor: pointer; font-size: 13px; box-shadow: 0 4px 12px rgba(16, 185, 129, 0.3);"
-                ),
-                style="display: flex; gap: 8px; align-items: center;"
+                ui.output_ui("bs_category_filter_container_ui"),
+                style="flex: 1; min-width: 280px;"
             ),
-            style="display: flex; justify-content: space-between; align-items: center; width: 100%; flex-wrap: wrap; gap: 10px;"
+            ui.div(
+                ui.output_ui("bs_header_status_ui"),
+                ui.tags.button(
+                    ui.tags.span(ui.tags.i(class_="fa-solid fa-arrows-rotate", style="margin-right: 6px; font-size: 14px;"), "SYNC DATA SPREADSHEET"),
+                    onclick="window.showGlobalSpinner(); Shiny.setInputValue('btn_sync_balancing_supabase', Math.random(), {priority: 'event'});",
+                    style="background: linear-gradient(135deg, #10B981 0%, #059669 100%); color: white; font-weight: 800; border: none; padding: 10px 20px; border-radius: 8px; cursor: pointer; font-size: 13px; box-shadow: 0 4px 12px rgba(16, 185, 129, 0.3); white-space: nowrap;"
+                ),
+                style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;"
+            ),
+            style="display: flex; justify-content: space-between; align-items: center; width: 100%; flex-wrap: wrap; gap: 12px;"
         ),
-        ui.output_ui("bs_category_filter_container_ui"),
-        style="background: white; padding: 1.5rem; border-radius: 12px; border: 1px solid #E2E8F0; margin-bottom: 1.25rem; box-shadow: 0 2px 8px rgba(0,0,0,0.02);"
+        style="background: white; padding: 1.25rem 1.5rem; border-radius: 12px; border: 1px solid #E2E8F0; margin-bottom: 1.25rem; box-shadow: 0 2px 8px rgba(0,0,0,0.02);"
     )
 
     results_section = ui.output_ui("balancing_stock_results_container")
@@ -1510,32 +1513,31 @@ def percentage_display_view(state: AppState):
 
     header_section = ui.div(
         ui.div(
-            ui.output_ui("pd_header_status_ui"),
-            # KONTROL PILIH CABANG + TOMBOL SYNC SPREADSHEET
             ui.div(
-                ui.div(
-                    ui.span("Pilih Cabang / Store:", style="font-size: 11px; font-weight: 800; color: #4A5568; margin-bottom: 2px; display: block;"),
-                    ui.input_select(
-                        "pd_branch_selector", None,
-                        choices=branch_choices,
-                        selected=cur_branch,
-                        width="180px"
-                    ),
-                    style="display: flex; flex-direction: column;"
+                ui.span("Pilih Cabang / Store:", style="font-size: 11px; font-weight: 800; color: #4A5568; margin-bottom: 2px; display: block;"),
+                ui.input_select(
+                    "pd_branch_selector", None,
+                    choices=branch_choices,
+                    selected=cur_branch,
+                    width="220px"
                 ),
+                style="display: flex; flex-direction: column;"
+            ),
+            ui.div(
+                ui.output_ui("pd_header_status_ui"),
                 ui.tags.button(
                     ui.tags.span(
-                        ui.tags.i(class_="fa-solid fa-file-excel", style="margin-right: 6px; font-size: 13px;"),
+                        ui.tags.i(class_="fa-solid fa-arrows-rotate", style="margin-right: 6px; font-size: 14px;"),
                         "SYNC DATA SPREADSHEET"
                     ),
                     onclick="window.showGlobalSpinner(); Shiny.setInputValue('btn_fetch_stock_jezpro_pd', Math.random(), {priority: 'event'});",
-                    style="background: linear-gradient(135deg, #10B981 0%, #059669 100%); color: white; font-weight: 800; border: none; padding: 9px 18px; border-radius: 8px; cursor: pointer; font-size: 12px; height: 38px; margin-top: 16px; box-shadow: 0 4px 12px rgba(16, 185, 129, 0.3);"
+                    style="background: linear-gradient(135deg, #10B981 0%, #059669 100%); color: white; font-weight: 800; border: none; padding: 10px 20px; border-radius: 8px; cursor: pointer; font-size: 13px; box-shadow: 0 4px 12px rgba(16, 185, 129, 0.3); white-space: nowrap;"
                 ),
-                style="display: flex; gap: 8px; align-items: flex-start; flex-wrap: wrap;"
+                style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;"
             ),
-            style="display: flex; justify-content: space-between; align-items: center; width: 100%; flex-wrap: wrap; gap: 10px;"
+            style="display: flex; justify-content: space-between; align-items: center; width: 100%; flex-wrap: wrap; gap: 12px;"
         ),
-        style="background: white; padding: 1.5rem; border-radius: 12px; border: 1px solid #E2E8F0; margin-bottom: 1.5rem; box-shadow: 0 2px 8px rgba(0,0,0,0.02);"
+        style="background: white; padding: 1.25rem 1.5rem; border-radius: 12px; border: 1px solid #E2E8F0; margin-bottom: 1.5rem; box-shadow: 0 2px 8px rgba(0,0,0,0.02);"
     )
 
     results_section = ui.output_ui("percentage_display_results_container")
@@ -2534,59 +2536,70 @@ def render_sap_ll01_summary_tree(state: AppState):
 def warehouse_activity_monitor_view(state: AppState):
     
     # 1. BARIS FILTER GLOBAL TUNGGAL (POSISI DI ATAS SEBELUM SUMMARY)
-    # 1. BARIS FILTER GLOBAL TUNGGAL (SMART DEBOUNCE SEARCH & TRIGGER AFTER END DATE)
     global_filter_bar = ui.div(
         ui.div(
-            ui.span("Choose branch:", style="font-size: 11px; font-weight: 800; color: #4A5568; margin-bottom: 2px; display: block;"),
-            ui.tags.select(
-                *[ui.tags.option(opt, value=opt, selected=(opt == state.ll01_global_store())) for opt in [
-                    "SEMUA", 
-                    "JEZ SURABAYA", "JEZ KEDIRI", "JEZ MALANG", 
-                    "JEZ JEMBER", "JEZ SIDOARJO", "JEZ SEMARANG",
-                    "HUB JAKARTA", "ONLINE HUB SURABAYA", "ONLINE HUB MALANG"
-                ]],
-                id="ll01_global_store",
-                onchange="Shiny.setInputValue('change_ll01_global_store', this.value, {priority: 'event'})",
-                style="padding: 6px 12px; border-radius: 6px; border: 1.5px solid #CBD5E0; font-weight: 700; font-size: 12px; background: white; cursor: pointer; min-width: 180px;"
+            ui.div(
+                ui.span("Choose branch:", style="font-size: 11px; font-weight: 800; color: #4A5568; margin-bottom: 2px; display: block;"),
+                ui.tags.select(
+                    *[ui.tags.option(opt, value=opt, selected=(opt == state.ll01_global_store())) for opt in [
+                        "SEMUA", 
+                        "JEZ SURABAYA", "JEZ KEDIRI", "JEZ MALANG", 
+                        "JEZ JEMBER", "JEZ SIDOARJO", "JEZ SEMARANG",
+                        "HUB JAKARTA", "ONLINE HUB SURABAYA", "ONLINE HUB MALANG"
+                    ]],
+                    id="ll01_global_store",
+                    onchange="Shiny.setInputValue('change_ll01_global_store', this.value, {priority: 'event'})",
+                    style="padding: 6px 12px; border-radius: 6px; border: 1.5px solid #CBD5E0; font-weight: 700; font-size: 12px; background: white; cursor: pointer; min-width: 180px;"
+                ),
+                style="display: flex; flex-direction: column;"
             ),
-            style="display: flex; flex-direction: column;"
-        ),
-        ui.div(
-            ui.span("Start Date:", style="font-size: 11px; font-weight: 800; color: #4A5568; margin-bottom: 2px; display: block;"),
-            ui.tags.input(
-                type="date", 
-                id="ll01_global_tgl_start", 
-                value=state.ll01_global_tgl_start(),
-                onchange="""
-                    let s = this.value;
-                    let e = document.getElementById('ll01_global_tgl_end').value;
-                    // Hanya kirim jika tanggal dihapus (reset) atau jika end date sudah terisi
-                    if (!s || e) {
+            ui.div(
+                ui.span("Start Date:", style="font-size: 11px; font-weight: 800; color: #4A5568; margin-bottom: 2px; display: block;"),
+                ui.tags.input(
+                    type="date", 
+                    id="ll01_global_tgl_start", 
+                    value=state.ll01_global_tgl_start(),
+                    onchange="""
+                        let s = this.value;
+                        let e = document.getElementById('ll01_global_tgl_end').value;
+                        if (!s || e) {
+                            Shiny.setInputValue('change_ll01_global_dates', {start: s, end: e}, {priority: 'event'});
+                        }
+                    """, 
+                    style="padding: 5px 8px; border-radius: 6px; border: 1.5px solid #CBD5E0; font-weight: 700; font-size: 12px; background: white;"
+                ),
+                style="display: flex; flex-direction: column;"
+            ),
+            ui.div(
+                ui.span("End Date:", style="font-size: 11px; font-weight: 800; color: #4A5568; margin-bottom: 2px; display: block;"),
+                ui.tags.input(
+                    type="date", 
+                    id="ll01_global_tgl_end", 
+                    value=state.ll01_global_tgl_end(),
+                    onchange="""
+                        let s = document.getElementById('ll01_global_tgl_start').value;
+                        let e = this.value;
                         Shiny.setInputValue('change_ll01_global_dates', {start: s, end: e}, {priority: 'event'});
-                    }
-                """, 
-                style="padding: 5px 8px; border-radius: 6px; border: 1.5px solid #CBD5E0; font-weight: 700; font-size: 12px; background: white;"
+                    """, 
+                    style="padding: 5px 8px; border-radius: 6px; border: 1.5px solid #CBD5E0; font-weight: 700; font-size: 12px; background: white;"
+                ),
+                style="display: flex; flex-direction: column;"
             ),
-            style="display: flex; flex-direction: column;"
+            style="display: flex; gap: 15px; align-items: flex-end; flex-wrap: wrap;"
         ),
         ui.div(
-            ui.span("End Date:", style="font-size: 11px; font-weight: 800; color: #4A5568; margin-bottom: 2px; display: block;"),
-            ui.tags.input(
-                type="date", 
-                id="ll01_global_tgl_end", 
-                value=state.ll01_global_tgl_end(),
-                onchange="""
-                    // Trigger filter hanya setelah memilih End Date
-                    let s = document.getElementById('ll01_global_tgl_start').value;
-                    let e = this.value;
-                    Shiny.setInputValue('change_ll01_global_dates', {start: s, end: e}, {priority: 'event'});
-                """, 
-                style="padding: 5px 8px; border-radius: 6px; border: 1.5px solid #CBD5E0; font-weight: 700; font-size: 12px; background: white;"
+            ui.output_ui("ll01_last_sync_ui"),
+            ui.tags.button(
+                ui.tags.span(
+                    ui.tags.i(class_="fa-solid fa-arrows-rotate", style="margin-right: 6px; font-size: 14px;"),
+                    "SYNC DATA SPREADSHEET"
+                ),
+                onclick="window.showGlobalSpinner(); Shiny.setInputValue('btn_refresh_ll01_all', Math.random(), {priority: 'event'});",
+                style="background: linear-gradient(135deg, #10B981 0%, #059669 100%); color: white; font-weight: 800; border: none; padding: 10px 20px; border-radius: 8px; cursor: pointer; font-size: 13px; box-shadow: 0 4px 12px rgba(16, 185, 129, 0.3); white-space: nowrap;"
             ),
-            style="display: flex; flex-direction: column;"
+            style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;"
         ),
-        
-        style="display: flex; gap: 15px; align-items: flex-end; flex-wrap: wrap; background: #FFFFFF; padding: 15px 20px; border-radius: 12px; border: 2px solid #CBD5E0; margin-bottom: 1.25rem; width: 100%; box-shadow: 0 4px 12px rgba(0,0,0,0.03);"
+        style="display: flex; justify-content: space-between; align-items: flex-end; flex-wrap: wrap; gap: 12px; background: #FFFFFF; padding: 1.25rem 1.5rem; border-radius: 12px; border: 1px solid #E2E8F0; margin-bottom: 1.25rem; width: 100%; box-shadow: 0 2px 8px rgba(0,0,0,0.02);"
     )
     # ==========================================================================
     # TAB 1: ALL WAITING (STAGING TRANSIT) - ACUAN STATUS JEZPRO
@@ -2866,22 +2879,8 @@ def warehouse_activity_monitor_view(state: AppState):
     # RETURN UTAMA (Di bagian paling bawah fungsi warehouse_activity_monitor_view)
     # ==========================================================================
     return ui.div(
-        ui.div(
-            ui.div(
-                ui.h4("Warehouse Activity Monitor", style="font-size: 16px; font-weight: 800; color: #1A202C; margin: 0 0 4px 0;"),
-            ),
-            ui.tags.button(
-                ui.tags.i(class_="fa-solid fa-arrows-rotate", style="margin-right: 6px;"), "REFRESH DATA CLOUD",
-                # KEMBALIKAN window.showGlobalSpinner() DI SINI:
-                onclick="window.showGlobalSpinner(); Shiny.setInputValue('btn_refresh_ll01_all', Math.random(), {priority: 'event'});",
-                style="background: linear-gradient(135deg, #10B981 0%, #059669 100%); color: white; border: none; padding: 8px 16px; border-radius: 6px; font-weight: 800; font-size: 12px; cursor: pointer; box-shadow: 0 4px 10px rgba(16, 185, 129, 0.3);"
-            ),
-            style="display: flex; justify-content: space-between; align-items: center; background: white; padding: 1.25rem 1.5rem; border-radius: 12px; border: 1px solid #E2E8F0; margin-bottom: 1.25rem; flex-wrap: wrap; gap: 10px;"
-        ),
-        
         global_filter_bar,
         render_sap_ll01_summary_tree(state),
-
         ui.navset_card_tab(
             ui.nav_panel("1. ALL WAITING", tab1_staging),
             ui.nav_panel("2. TRANSFER ORDER", tab2_transfer),
