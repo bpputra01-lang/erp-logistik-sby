@@ -3867,30 +3867,22 @@ def render_executive_overview_modal(title_menu: str, branch: str, metrics: dict)
 def fdr_controller_view(state: AppState):
     control_section = ui.div(
         ui.div(
-            ui.div(
-                ui.h4("⚡ FDR Controller (Helper Online: WAITING_ONLINE & DONE_ONLINE)", style="font-size: 16px; font-weight: 800; color: #1A202C; margin: 0 0 4px 0;"),
-                ui.p(
-                    "Aturan Target Manifest (Cut-off 18:00 WIB): Order masuk 00:00 (24:00 kemarin) s/d 14:00 wajib manifest hari ini | "
-                    "Order masuk > 14:00 s/d 23:59 wajib manifest keesokan harinya.",
-                    style="color: #718096; font-size: 12.5px; margin: 0;"
-                ),
-            ),
-            ui.tags.button(
-                ui.tags.span(
-                    ui.tags.i(class_="fa-solid fa-arrows-rotate", style="margin-right: 6px; font-size: 14px;"),
-                    "SYNC DATA SPREADSHEET"
-                ),
-                onclick="window.showGlobalSpinner(); Shiny.setInputValue('btn_sync_fdr_spreadsheet', Math.random(), {priority: 'event'});",
-                style="background: linear-gradient(135deg, #10B981 0%, #059669 100%); color: white; font-weight: 800; border: none; padding: 10px 20px; border-radius: 8px; cursor: pointer; font-size: 13px; box-shadow: 0 4px 12px rgba(16, 185, 129, 0.3); white-space: nowrap;"
-            ),
-            style="display: flex; justify-content: space-between; align-items: center; width: 100%; flex-wrap: wrap; gap: 10px; margin-bottom: 1rem;"
-        ),
-        ui.output_ui("fdr_gsheet_status_ui"),
-        ui.div(
             ui.output_ui("fdr_store_filter_ui"),
-            style="display: flex; gap: 1rem; flex-wrap: wrap; width: 100%; align-items: flex-end;"
+            ui.div(
+                ui.output_ui("fdr_gsheet_status_ui"),
+                ui.tags.button(
+                    ui.tags.span(
+                        ui.tags.i(class_="fa-solid fa-arrows-rotate", style="margin-right: 6px; font-size: 14px;"),
+                        "SYNC DATA SPREADSHEET"
+                    ),
+                    onclick="window.showGlobalSpinner(); Shiny.setInputValue('btn_sync_fdr_spreadsheet', Math.random(), {priority: 'event'});",
+                    style="background: linear-gradient(135deg, #10B981 0%, #059669 100%); color: white; font-weight: 800; border: none; padding: 10px 20px; border-radius: 8px; cursor: pointer; font-size: 13px; box-shadow: 0 4px 12px rgba(16, 185, 129, 0.3); white-space: nowrap;"
+                ),
+                style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;"
+            ),
+            style="display: flex; justify-content: space-between; align-items: flex-end; width: 100%; flex-wrap: wrap; gap: 12px;"
         ),
-        style="width: 100%; background: white; padding: 1.5rem; border-radius: 12px; border: 1px solid #E2E8F0; margin-bottom: 1.5rem; box-shadow: 0 2px 8px rgba(0,0,0,0.02);"
+        style="width: 100%; background: white; padding: 1.25rem 1.5rem; border-radius: 12px; border: 1px solid #E2E8F0; margin-bottom: 1.5rem; box-shadow: 0 2px 8px rgba(0,0,0,0.02);"
     )
 
     return ui.div(

@@ -7931,12 +7931,12 @@ def server(input: Inputs, output: Outputs, session: Session):
     # ==========================================================================
     @render.ui
     def fdr_gsheet_status_ui():
-        info_txt = state.fdr_gsheet_status_text()
         last_ts = state.fdr_last_sync_time()
-        return ui.div(
-            ui.span(info_txt, style="font-size: 12px; font-weight: 700; color: #2B6CB0;"),
-            ui.span(f"Last Sync: {last_ts}", style="font-size: 11px; font-weight: 700; color: #718096;") if last_ts != "-" else ui.div(),
-            style="background: #F8FAFC; border: 1px solid #CBD5E0; border-radius: 8px; padding: 8px 12px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 1rem;"
+        if last_ts == "-":
+            return ui.div()
+        return ui.span(
+            f"Last Sync: {last_ts}",
+            style="font-size: 11.5px; font-weight: 700; color: #718096;"
         )
 
     @render.ui
