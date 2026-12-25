@@ -480,6 +480,7 @@ class AppState:
         self.ccm_m_btsb_abs_pct = reactive.Value(0.0)
         self.ccm_m_btsb_sub_pct = reactive.Value(0.0)
         self.ccm_processed = reactive.Value(False)
+        self.ccm_has_schedule = reactive.Value(False)
 
         # Filter Tanggal Khusus Tab 2 Monitoring
         self.ccm_filter_tgl_start = reactive.Value("")
@@ -13079,6 +13080,7 @@ class AppState:
                 self.ccm_schedule_data.set([])
                 self.ccm_schedule_eval_rows.set([])
                 self.ccm_branches_status.set({})
+                self.ccm_has_schedule.set(False)
                 self.ccm_processed.set(False)
                 return False, "Silakan pilih Cabang, Bulan, dan Tahun terlebih dahulu."
 
@@ -13229,107 +13231,146 @@ class AppState:
             # - Tidak ada E[i] -> BLANK              -> ❌ (lewat/hari ini) / ⏳ (belum jatuh tempo)
             # ------------------------------------------------------------------
             today_wib = datetime.now(WIB).strftime("%Y-%m-%d")
-            slots_by_bin = {}
-            for idx_p, p in enumerate(planned_items):
-                slots_by_bin.setdefault(p["bin"], []).append(idx_p)
+            has_schedule = (total_planned_bins > 0)
+            self.ccm_has_schedule.set(has_schedule)
 
-            slot_eval_results = [None] * len(planned_items)
             match_list = []
             unmatch_list = []
             blank_list = []
 
-            for b_name, idx_list in slots_by_bin.items():
-                idx_list_sorted = sorted(idx_list, key=lambda idx_i: planned_items[idx_i]["tanggal"])
-                sorted_exec_dates = sorted(list(bin_unique_exec_dates.get(b_name, set())))
+            if has_schedule:
+                # 1. MODE JADWAL (Semua cabang yang sudah upload jadwal)
+                slots_by_bin = {}
+                for idx_p, p in enumerate(planned_items):
+                    slots_by_bin.setdefault(p["bin"], []).append(idx_p)
 
-                for pos, idx_i in enumerate(idx_list_sorted):
-                    p_date = planned_items[idx_i]["tanggal"]
-                    note_txt = planned_items[idx_i]["note"]
+                slot_eval_results = [None] * len(planned_items)
 
-                    if pos < len(sorted_exec_dates):
-                        e_date = sorted_exec_dates[pos]
-                        t_str = bin_exec_date_times.get((b_name, e_date), "")
-                        time_part = f" ({t_str} WIB)" if t_str else ""
+                for b_name, idx_list in slots_by_bin.items():
+                    idx_list_sorted = sorted(idx_list, key=lambda idx_i: planned_items[idx_i]["tanggal"])
+                    sorted_exec_dates = sorted(list(bin_unique_exec_dates.get(b_name, set())))
 
-                        try:
-                            diff_days = (pd.to_datetime(e_date) - pd.to_datetime(p_date)).days
-                        except Exception:
-                            diff_days = 0
+                    for pos, idx_i in enumerate(idx_list_sorted):
+                        p_date = planned_items[idx_i]["tanggal"]
+                        note_txt = planned_items[idx_i]["note"]
 
-                        if e_date == p_date:
-                            slot_eval_results[idx_i] = {
-                                "tanggal": p_date,
-                                "target_bin": b_name,
-                                "note": note_txt,
-                                "status_code": "MATCH",
-                                "match_type": "ON_TIME",
-                                "status_badge": "✅ SESUAI JADWAL",
-                                "realisasi": f"{e_date}{time_part}"
-                            }
-                            match_list.append(f"{b_name} ({p_date})")
+                        if pos < len(sorted_exec_dates):
+                            e_date = sorted_exec_dates[pos]
+                            t_str = bin_exec_date_times.get((b_name, e_date), "")
+                            time_part = f" ({t_str} WIB)" if t_str else ""
 
-                        elif e_date < p_date:
-                            early_info = f" • Lebih awal {abs(diff_days)} hari" if diff_days < 0 else ""
-                            slot_eval_results[idx_i] = {
-                                "tanggal": p_date,
-                                "target_bin": b_name,
-                                "note": note_txt,
-                                "status_code": "MATCH",
-                                "match_type": "EARLY",
-                                "status_badge": "✅ EARLY (SESUAI)",
-                                "realisasi": f"{e_date}{time_part}{early_info}"
-                            }
-                            match_list.append(f"{b_name} (Jadwal: {p_date}, Early: {e_date})")
+                            try:
+                                diff_days = (pd.to_datetime(e_date) - pd.to_datetime(p_date)).days
+                            except Exception:
+                                diff_days = 0
+
+                            if e_date == p_date:
+                                slot_eval_results[idx_i] = {
+                                    "tanggal": p_date,
+                                    "target_bin": b_name,
+                                    "note": note_txt,
+                                    "status_code": "MATCH",
+                                    "match_type": "ON_TIME",
+                                    "status_badge": "✅ SESUAI JADWAL",
+                                    "realisasi": f"{e_date}{time_part}"
+                                }
+                                match_list.append(f"{b_name} ({p_date})")
+
+                            elif e_date < p_date:
+                                early_info = f" • Lebih awal {abs(diff_days)} hari" if diff_days < 0 else ""
+                                slot_eval_results[idx_i] = {
+                                    "tanggal": p_date,
+                                    "target_bin": b_name,
+                                    "note": note_txt,
+                                    "status_code": "MATCH",
+                                    "match_type": "EARLY",
+                                    "status_badge": "✅ EARLY (SESUAI)",
+                                    "realisasi": f"{e_date}{time_part}{early_info}"
+                                }
+                                match_list.append(f"{b_name} (Jadwal: {p_date}, Early: {e_date})")
+
+                            else:
+                                telat_info = f" • Telat {diff_days} hari" if diff_days > 0 else ""
+                                slot_eval_results[idx_i] = {
+                                    "tanggal": p_date,
+                                    "target_bin": b_name,
+                                    "note": note_txt,
+                                    "status_code": "UNMATCH",
+                                    "match_type": "LATE",
+                                    "status_badge": "❌ TERLEWAT (UNMATCH)",
+                                    "realisasi": f"{e_date}{time_part}{telat_info}"
+                                }
+                                unmatch_list.append(f"{b_name} (Jadwal: {p_date}, Realisasi: {e_date})")
 
                         else:
-                            telat_info = f" • Telat {diff_days} hari" if diff_days > 0 else ""
+                            if p_date < today_wib:
+                                badge_txt = "❌ TERLEWAT (BELUM CC)"
+                            elif p_date == today_wib:
+                                badge_txt = "❌ BELUM SCAN (HARI INI)"
+                            else:
+                                badge_txt = "⏳ BELUM JATUH TEMPO"
+
                             slot_eval_results[idx_i] = {
                                 "tanggal": p_date,
                                 "target_bin": b_name,
                                 "note": note_txt,
-                                "status_code": "UNMATCH",
-                                "match_type": "LATE",
-                                "status_badge": "❌ TERLEWAT (UNMATCH)",
-                                "realisasi": f"{e_date}{time_part}{telat_info}"
+                                "status_code": "BLANK",
+                                "match_type": "BLANK",
+                                "status_badge": badge_txt,
+                                "realisasi": "- (Belum ada realisasi)"
                             }
-                            unmatch_list.append(f"{b_name} (Jadwal: {p_date}, Realisasi: {e_date})")
+                            blank_list.append(f"{b_name} ({p_date})")
 
-                    else:
-                        if p_date < today_wib:
-                            badge_txt = "❌ TERLEWAT (BELUM CC)"
-                        elif p_date == today_wib:
-                            badge_txt = "❌ BELUM SCAN (HARI INI)"
-                        else:
-                            badge_txt = "⏳ BELUM JATUH TEMPO"
+                self.ccm_schedule_eval_rows.set([r for r in slot_eval_results if r is not None])
 
-                        slot_eval_results[idx_i] = {
-                            "tanggal": p_date,
-                            "target_bin": b_name,
-                            "note": note_txt,
-                            "status_code": "BLANK",
-                            "match_type": "BLANK",
-                            "status_badge": badge_txt,
-                            "realisasi": "- (Belum ada realisasi)"
-                        }
-                        blank_list.append(f"{b_name} ({p_date})")
+                count_match = len(match_list)
+                count_unmatch = len(unmatch_list)
+                count_blank = len(blank_list)
 
-            self.ccm_schedule_eval_rows.set([r for r in slot_eval_results if r is not None])
+                bin_done_count = count_match + count_unmatch
+                bin_not_yet_count = count_blank
 
-            count_match = len(match_list)
-            count_unmatch = len(unmatch_list)
-            count_blank = len(blank_list)
-
-            bin_done_count = count_match + count_unmatch
-            bin_not_yet_count = count_blank
-
-            if total_planned_bins > 0:
                 pct_prog = round((bin_done_count / total_planned_bins) * 100.0, 1)
                 pct_match = round((count_match / total_planned_bins) * 100.0, 1)
                 pct_unmatch = round((count_unmatch / total_planned_bins) * 100.0, 1)
                 pct_blank = round(max(0.0, 100.0 - pct_match - pct_unmatch), 1)
-            else:
-                pct_prog, pct_match, pct_unmatch, pct_blank = 0.0, 0.0, 0.0, 100.0
 
+            elif branch == "SURABAYA":
+                # 2. MODE TANPA JADWAL (KHUSUS SURABAYA)
+                no_sched_rows = []
+                for b_name in sorted(bin_unique_exec_dates.keys()):
+                    dates_sorted = sorted(list(bin_unique_exec_dates[b_name]))
+                    latest_dt = dates_sorted[-1]
+                    real_parts = []
+                    for d_exec in dates_sorted:
+                        t_str = bin_exec_date_times.get((b_name, d_exec), "")
+                        real_parts.append(f"{d_exec} ({t_str} WIB)" if t_str else d_exec)
+
+                    no_sched_rows.append({
+                        "tanggal": latest_dt,
+                        "target_bin": b_name,
+                        "note": "Tanpa Jadwal (Running Cycle Count)",
+                        "status_code": "MATCH",
+                        "match_type": "ON_TIME",
+                        "status_badge": "✅ DONE CC (TANPA JADWAL)",
+                        "realisasi": ", ".join(real_parts)
+                    })
+                    match_list.append(f"{b_name} ({latest_dt})")
+
+                no_sched_rows.sort(key=lambda r: (r["tanggal"], r["target_bin"]), reverse=True)
+                self.ccm_schedule_eval_rows.set(no_sched_rows)
+
+                bin_done_count = len(bin_unique_exec_dates)
+                bin_not_yet_count = 0
+                pct_prog, pct_match, pct_unmatch, pct_blank = 0.0, 0.0, 0.0, 0.0
+
+            else:
+                # 3. CABANG LAIN BELUM UPLOAD JADWAL (TETAP SEPERTI SEMULA)
+                self.ccm_schedule_eval_rows.set([])
+                bin_done_count = 0
+                bin_not_yet_count = 0
+                pct_prog, pct_match, pct_unmatch, pct_blank = 0.0, 0.0, 0.0, 100.0
+                
             self.ccm_match_bins_list.set(match_list)
             self.ccm_unmatch_bins_list.set(unmatch_list)
             self.ccm_blank_bins_list.set(blank_list)

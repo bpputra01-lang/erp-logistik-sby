@@ -8433,7 +8433,13 @@ def server(input: Inputs, output: Outputs, session: Session):
         stat_map = state.ccm_branches_status()
         cards = []
         for br, is_up in stat_map.items():
-            badge = ui.span("✅ SUDAH UPLOAD", style="background: #C6F6D5; color: #22543D; font-weight: 800; font-size: 11px; padding: 4px 8px; border-radius: 4px;") if is_up else ui.span("❌ BELUM UPLOAD", style="background: #FED7D7; color: #9B2C2C; font-weight: 800; font-size: 11px; padding: 4px 8px; border-radius: 4px;")
+            if is_up:
+                badge = ui.span("✅ SUDAH UPLOAD", style="background: #C6F6D5; color: #22543D; font-weight: 800; font-size: 11px; padding: 4px 8px; border-radius: 4px;")
+            elif br == "SURABAYA":
+                badge = ui.span("ℹ️ TANPA JADWAL", style="background: #EBF8FF; color: #2B6CB0; font-weight: 800; font-size: 11px; padding: 4px 8px; border-radius: 4px;")
+            else:
+                badge = ui.span("❌ BELUM UPLOAD", style="background: #FED7D7; color: #9B2C2C; font-weight: 800; font-size: 11px; padding: 4px 8px; border-radius: 4px;")
+
             cards.append(
                 ui.div(
                     ui.strong(br, style="font-size: 13px; color: #1A202C; display: block; margin-bottom: 4px;"),
@@ -8494,17 +8500,23 @@ def server(input: Inputs, output: Outputs, session: Session):
         else:
             shown = eval_rows
 
-        # Strip ringkasan status khusus Tab 1
-        summary_strip = ui.div(
-            ui.span(f"📋 Total Jadwal: {cnt_all} BIN", style="background: #EDF2F7; color: #1A202C; font-weight: 800; font-size: 11.5px; padding: 4px 10px; border-radius: 6px;"),
-            ui.span(f"✅ Tepat Jadwal: {cnt_ontime}", style="background: #D1FAE5; color: #065F46; font-weight: 800; font-size: 11.5px; padding: 4px 10px; border-radius: 6px;"),
-            ui.span(f"✅ Early (Lebih Awal): {cnt_early}", style="background: #CCFBF1; color: #0F766E; font-weight: 800; font-size: 11.5px; padding: 4px 10px; border-radius: 6px;"),
-            ui.span(f"❌ Terlewat (Unmatch): {cnt_unmatch}", style="background: #FEE2E2; color: #991B1B; font-weight: 800; font-size: 11.5px; padding: 4px 10px; border-radius: 6px;"),
-            ui.span(f"❌ Terlewat (Belum CC): {cnt_blank_past}", style="background: #FCE7F3; color: #9D174D; font-weight: 800; font-size: 11.5px; padding: 4px 10px; border-radius: 6px;"),
-            ui.span(f"⏳ Belum Jatuh Tempo: {cnt_upcoming}", style="background: #E0F2FE; color: #075985; font-weight: 800; font-size: 11.5px; padding: 4px 10px; border-radius: 6px;"),
-            style="display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 0.75rem;"
-        )
+        is_sby_no_sched = (str(state.ccm_branch() or "").strip().upper() == "SURABAYA" and not state.ccm_has_schedule())
 
+        if is_sby_no_sched:
+            summary_strip = ui.div(
+                ui.span(f"ℹ️ Mode Tanpa Jadwal (SURABAYA) • Total BIN Done (Menu Cycle Count): {len(eval_rows)} BIN", style="background: #EBF8FF; color: #1E40AF; font-weight: 800; font-size: 12px; padding: 5px 12px; border-radius: 6px; border: 1px solid #BFDBFE;"),
+                style="display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 0.75rem;"
+            )
+        else:
+            summary_strip = ui.div(
+                ui.span(f"📋 Total Jadwal: {cnt_all} BIN", style="background: #EDF2F7; color: #1A202C; font-weight: 800; font-size: 11.5px; padding: 4px 10px; border-radius: 6px;"),
+                ui.span(f"✅ Tepat Jadwal: {cnt_ontime}", style="background: #D1FAE5; color: #065F46; font-weight: 800; font-size: 11.5px; padding: 4px 10px; border-radius: 6px;"),
+                ui.span(f"✅ Early (Lebih Awal): {cnt_early}", style="background: #CCFBF1; color: #0F766E; font-weight: 800; font-size: 11.5px; padding: 4px 10px; border-radius: 6px;"),
+                ui.span(f"❌ Terlewat (Unmatch): {cnt_unmatch}", style="background: #FEE2E2; color: #991B1B; font-weight: 800; font-size: 11.5px; padding: 4px 10px; border-radius: 6px;"),
+                ui.span(f"❌ Terlewat (Belum CC): {cnt_blank_past}", style="background: #FCE7F3; color: #9D174D; font-weight: 800; font-size: 11.5px; padding: 4px 10px; border-radius: 6px;"),
+                ui.span(f"⏳ Belum Jatuh Tempo: {cnt_upcoming}", style="background: #E0F2FE; color: #075985; font-weight: 800; font-size: 11.5px; padding: 4px 10px; border-radius: 6px;"),
+                style="display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 0.75rem;"
+            )
         rows = []
         for it in shown:
             st_code = it.get("status_code", "BLANK")
@@ -8732,19 +8744,27 @@ def server(input: Inputs, output: Outputs, session: Session):
                 """
             )
 
+        is_sby_no_sched = (str(state.ccm_branch() or "").strip().upper() == "SURABAYA" and not state.ccm_has_schedule())
+        sub_done    = "Diambil dari Menu Cycle Count" if is_sby_no_sched else "Selesai Terverifikasi"
+        sub_not     = "Tidak Menggunakan Jadwal" if is_sby_no_sched else "Menunggu Pelaksanaan"
+        sub_prog    = "Tanpa Target Jadwal" if is_sby_no_sched else "Pencapaian Jadwal"
+        sub_match   = "Tanpa Target Jadwal" if is_sby_no_sched else "Sesuai Jadwal Harian"
+        sub_unmatch = "Tanpa Target Jadwal" if is_sby_no_sched else "Tidak Sesuai Rencana"
+        sub_blank   = "Tanpa Target Jadwal" if is_sby_no_sched else "Jadwal Tanpa Realisasi"
+
         # Baris 1: Progress & Match Plan (Tema: Blue / Emerald / Cyan)
         row1 = ui.div(
-            modern_kpi_box("TOTAL BIN DONE CYCLE COUNT", f"{state.ccm_m_bin_done():,} BIN", "Selesai Terverifikasi", "#38BDF8", "fa-solid fa-boxes-stacked"),
-            modern_kpi_box("TOTAL BIN NOT CYCLE COUNT YET", f"{state.ccm_m_bin_not_yet():,} BIN", "Menunggu Pelaksanaan", "#FB923C", "fa-solid fa-hourglass-half"),
-            modern_kpi_box("%PROGRESS CYCLE COUNT", f"{state.ccm_m_prog_cc():.1f}%", "Pencapaian Jadwal", "#10B981", "fa-solid fa-chart-line"),
-            modern_kpi_box("%MATCH PLAN Vs ACTION", f"{state.ccm_m_match_plan():.1f}%", "Sesuai Jadwal Harian", "#06B6D4", "fa-solid fa-circle-check"),
+            modern_kpi_box("TOTAL BIN DONE CYCLE COUNT", f"{state.ccm_m_bin_done():,} BIN", sub_done, "#38BDF8", "fa-solid fa-boxes-stacked"),
+            modern_kpi_box("TOTAL BIN NOT CYCLE COUNT YET", f"{state.ccm_m_bin_not_yet():,} BIN", sub_not, "#FB923C", "fa-solid fa-hourglass-half"),
+            modern_kpi_box("%PROGRESS CYCLE COUNT", f"{state.ccm_m_prog_cc():.1f}%", sub_prog, "#10B981", "fa-solid fa-chart-line"),
+            modern_kpi_box("%MATCH PLAN Vs ACTION", f"{state.ccm_m_match_plan():.1f}%", sub_match, "#06B6D4", "fa-solid fa-circle-check"),
             style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; width: 100%; margin-bottom: 1rem;"
         )
 
         # Baris 2: Unmatch, Blank, Miss Location & Accuracy (Tema: Rose / Purple / Amber)
         row2 = ui.div(
-            modern_kpi_box("%UNMATCH PLAN Vs ACTION", f"{state.ccm_m_unmatch_plan():.1f}%", "Tidak Sesuai Rencana", "#F43F5E", "fa-solid fa-triangle-exclamation"),
-            modern_kpi_box("%BLANK", f"{state.ccm_m_blank():.1f}%", "Jadwal Tanpa Realisasi", "#A855F7", "fa-solid fa-calendar-xmark"),
+            modern_kpi_box("%UNMATCH PLAN Vs ACTION", f"{state.ccm_m_unmatch_plan():.1f}%", sub_unmatch, "#F43F5E", "fa-solid fa-triangle-exclamation"),
+            modern_kpi_box("%BLANK", f"{state.ccm_m_blank():.1f}%", sub_blank, "#A855F7", "fa-solid fa-calendar-xmark"),
             modern_kpi_box("TOTAL MISS LOCATION", f"{state.ccm_m_total_miss_loc():,} PCS", "Salah Letak Rak", "#EF4444", "fa-solid fa-people-carry-box"),
             modern_kpi_box("%ACCURACY to TOTAL STOCK", f"{state.ccm_m_accuracy_stock():.2f}%", "Rasio Miss vs Total Stok", "#F59E0B", "fa-solid fa-bullseye"),
             style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; width: 100%; margin-bottom: 1rem;"
@@ -8841,19 +8861,23 @@ def server(input: Inputs, output: Outputs, session: Session):
             style="display: flex; width: 100%; background: #E2E8F0; border-radius: 6px; overflow: hidden; height: 10px; margin-bottom: 1rem;"
         )
 
-        # 2. Kotak Analisis Status Jadwal (3 Kolom Sejajar & Simetris)
+        is_sby_no_sched = (str(state.ccm_branch() or "").strip().upper() == "SURABAYA" and not state.ccm_has_schedule())
+
         card_match = ui.div(
             ui.div(
                 ui.div(
                     ui.tags.i(class_="fa-solid fa-circle-check", style="color: #10B981; font-size: 14px; margin-right: 6px;"),
-                    ui.span("MATCH PLAN", style="font-weight: 800; font-size: 12px; color: #065F46;"),
+                    ui.span("BIN DONE (TANPA JADWAL)" if is_sby_no_sched else "MATCH PLAN", style="font-weight: 800; font-size: 12px; color: #065F46;"),
                     style="display: flex; align-items: center;"
                 ),
-                ui.span(f"{pct_match:.1f}%", style="font-weight: 900; font-size: 13px; color: #10B981; background: #D1FAE5; padding: 2px 7px; border-radius: 4px;"),
+                ui.span(f"{len(match_bins)} BIN" if is_sby_no_sched else f"{pct_match:.1f}%", style="font-weight: 900; font-size: 13px; color: #10B981; background: #D1FAE5; padding: 2px 7px; border-radius: 4px;"),
                 style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;"
             ),
-            ui.p(f"{len(match_bins)} BIN selesai tepat tanggal jadwal.", style="font-size: 11.5px; color: #718096; margin: 0 0 8px 0;"),
-            render_clean_chip_list(match_bins, "#ECFDF5", "#A7F3D0", "#065F46", "Tidak ada BIN match"),
+            ui.p(
+                f"{len(match_bins)} BIN telah di-running di menu Cycle Count." if is_sby_no_sched else f"{len(match_bins)} BIN selesai tepat tanggal jadwal.",
+                style="font-size: 11.5px; color: #718096; margin: 0 0 8px 0;"
+            ),
+            render_clean_chip_list(match_bins, "#ECFDF5", "#A7F3D0", "#065F46", "Belum ada BIN di-running" if is_sby_no_sched else "Tidak ada BIN match"),
             style="flex: 1; min-width: 260px; background: #FFFFFF; border: 1.5px solid #E2E8F0; border-top: 3.5px solid #10B981; border-radius: 8px; padding: 12px; box-shadow: 0 2px 4px rgba(0,0,0,0.02);"
         )
 
