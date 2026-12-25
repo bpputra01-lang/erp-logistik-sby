@@ -7996,18 +7996,18 @@ def server(input: Inputs, output: Outputs, session: Session):
 
         # Baris Metrik Utama (Tanpa "Memenuhi FDR")
         summary_cards = ui.div(
-            dark_metric_box("📦 TOTAL UNIQUE (GABUNGAN)", f"{tot_unique:,} ORDER", "#C5A059"),
+            dark_metric_box("📦 TOTAL BELUM MANIFEST (GABUNGAN)", f"{tot_unique:,} ORDER", "#C5A059"),
             dark_metric_box("⏳ WAITING ONLINE (TAB 1)", f"{wait_cnt:,} ORDER", "#3182CE"),
-            dark_metric_box("⚡ WAJIB MANIFEST HARI INI", f"{due_today_cnt:,} ORDER", "#F59E0B"),
-            dark_metric_box("🚨 OVERDUE (LEWAT TARGET)", f"{state.fdr_overdue():,} ORDER", "#E53E3E"),
+            dark_metric_box("📦 DONE ONLINE (BELUM MANIFEST)", f"{done_cnt:,} ORDER", "#38BDF8"),
+            dark_metric_box("⚡ WAJIB MANIFEST & DROP HARI INI", f"{due_today_cnt:,} ORDER", "#F59E0B"),
             style="display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 1rem; width: 100%; margin-bottom: 1rem;"
         )
 
         urgency_cards = ui.div(
+            dark_metric_box("🚨 OVERDUE (LEWAT TARGET)", f"{state.fdr_overdue():,} ORDER", "#E53E3E"),
             dark_metric_box("🔥 KRITIS (< 1 JAM)", f"{state.fdr_critical():,} ORDER", "#DD6B20"),
             dark_metric_box("⚠️ MENENGAH (1-3 JAM)", f"{state.fdr_warning():,} ORDER", "#ECC94B"),
             dark_metric_box("🟢 NORMAL (> 3 JAM)", f"{state.fdr_normal():,} ORDER", "#10B981"),
-            dark_metric_box("✅ DONE ONLINE", f"{done_cnt:,} ORDER", "#38BDF8"),
             style="display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 1rem; width: 100%; margin-bottom: 1.25rem;"
         )
 

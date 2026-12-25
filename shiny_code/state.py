@@ -12558,8 +12558,9 @@ class AppState:
         """
         1) Filter Store saja.
         2) Tab 1: Khusus WAITING_ONLINE urut ORDER_TIME terlama -> terbaru (hilang jika sudah Done Online).
-        3) Tab 2: Gabungan WAITING_ONLINE + DONE_ONLINE (jika order sama, ambil dari DONE_ONLINE)
-           untuk cek jam target manifest, sisa durasi, mana yang cepat manifest hari ini & mana yang overdue.
+        3) Tab 2: Gabungan WAITING_ONLINE + DONE_ONLINE (keduanya BELUM MANIFEST).
+           Jika order sama di keduanya, ambil dari DONE_ONLINE.
+           Semua order di Tab 2 dihitung sisa waktu & overdue-nya terhadap jam sekarang (now_wib).
         """
         if self._raw_df_fdr_base is None or self._raw_df_fdr_base.empty:
             return
@@ -12622,60 +12623,50 @@ class AppState:
 
             if is_done:
                 c_done += 1
-                status_order = "✅ DONE ONLINE"
-                ref_cmp = dt_picked if pd.notna(dt_picked) else now_wib
-
-                if pd.notna(target_dt) and pd.notna(ref_cmp):
-                    diff_mins = (target_dt - ref_cmp).total_seconds() / 60.0
-                    durasi_str = self._format_fdr_duration(diff_mins, is_done=True)
-                    if diff_mins >= 0:
-                        urgency_rank = 10
-                        urgency_label = "✅ DONE ONLINE (TEPAT WAKTU)"
-                        ket_drop = "✅ Sudah Done Online (Sebelum Batas)"
-                    else:
-                        urgency_rank = 11
-                        urgency_label = "✅ DONE ONLINE (LEWAT BATAS)"
-                        ket_drop = "⚠️ Done Online Lewat Batas Manifest"
-                else:
-                    diff_mins = 999999.0
-                    durasi_str = "-"
-                    urgency_rank = 10
-                    urgency_label = "✅ DONE ONLINE"
-                    ket_drop = "✅ Sudah Done Online"
+                status_order = "📦 DONE ONLINE (BELUM MANIFEST)"
             else:
                 c_waiting += 1
                 status_order = "⏳ WAITING ONLINE"
 
-                if pd.notna(target_dt):
-                    diff_mins = (target_dt - now_wib).total_seconds() / 60.0
-                    durasi_str = self._format_fdr_duration(diff_mins, is_done=False)
+            # --- HITUNG SISA WAKTU & OVERDUE TERHADAP JAM SEKARANG (UNTUK WAITING & DONE ONLINE) ---
+            if pd.notna(target_dt):
+                diff_mins = (target_dt - now_wib).total_seconds() / 60.0
+                durasi_str = self._format_fdr_duration(diff_mins, is_done=False)
 
-                    if diff_mins < 0:
-                        urgency_rank = 1
-                        urgency_label = "🚨 OVERDUE (LEWAT TARGET)"
-                        ket_drop = "🚨 OVERDUE - Sudah Lewat Target Manifest!"
-                        c_overdue += 1
-                    else:
-                        if pd.notna(target_day) and target_day <= today_norm:
-                            c_due_today += 1
-                            ket_drop = "⚡ WAJIB MANIFEST & DROP HARI INI"
-                        else:
-                            ket_drop = "📅 JADWAL MANIFEST BESOK"
-
-                        if diff_mins <= 60:
-                            urgency_rank, urgency_label = 2, "🔥 KRITIS (< 1 JAM)"
-                            c_critical += 1
-                        elif diff_mins <= 180:
-                            urgency_rank, urgency_label = 3, "⚠️ MENENGAH (1-3 JAM)"
-                            c_warning += 1
-                        else:
-                            urgency_rank, urgency_label = 4, "🟢 NORMAL (> 3 JAM)"
-                            c_normal += 1
+                if diff_mins < 0:
+                    urgency_rank = 1
+                    urgency_label = "🚨 OVERDUE (LEWAT TARGET)"
+                    ket_drop = "🚨 OVERDUE - Sudah Lewat Target Manifest!"
+                    c_overdue += 1
                 else:
-                    diff_mins = 999999.0
-                    durasi_str = "-"
-                    urgency_rank, urgency_label = 5, "❓ TANGGAL TIDAK VALID"
-                    ket_drop = "-"
+                    if pd.notna(target_day) and target_day <= today_norm:
+                        c_due_today += 1
+                        ket_drop = (
+                            "⚡ SIAP DROP & MANIFEST HARI INI"
+                            if is_done else
+                            "⚡ WAJIB PACKING, MANIFEST & DROP HARI INI"
+                        )
+                    else:
+                        ket_drop = (
+                            "📅 SIAP MANIFEST BESOK"
+                            if is_done else
+                            "📅 JADWAL MANIFEST BESOK"
+                        )
+
+                    if diff_mins <= 60:
+                        urgency_rank, urgency_label = 2, "🔥 KRITIS (< 1 JAM)"
+                        c_critical += 1
+                    elif diff_mins <= 180:
+                        urgency_rank, urgency_label = 3, "⚠️ MENENGAH (1-3 JAM)"
+                        c_warning += 1
+                    else:
+                        urgency_rank, urgency_label = 4, "🟢 NORMAL (> 3 JAM)"
+                        c_normal += 1
+            else:
+                diff_mins = 999999.0
+                durasi_str = "-"
+                urgency_rank, urgency_label = 5, "❓ TANGGAL TIDAK VALID"
+                ket_drop = "-"
 
             base_item = {
                 "STATUS ORDER": status_order,
@@ -12701,7 +12692,7 @@ class AppState:
                 "_urgency_rank": urgency_rank
             }
 
-            # Tab 2: Gabungan WAITING_ONLINE + DONE_ONLINE (yang sama sudah diambil dari DONE_ONLINE)
+            # Tab 2: Gabungan WAITING_ONLINE + DONE_ONLINE (keduanya masuk antrean manifest)
             combined_manifest_records.append(base_item)
 
             # Tab 1: HANYA WAITING_ONLINE (jika sudah Done Online -> hilang dari list ini)
