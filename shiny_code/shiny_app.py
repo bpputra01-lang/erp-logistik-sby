@@ -879,7 +879,10 @@ def server(input: Inputs, output: Outputs, session: Session):
                         ui.tags.ul(
                             ui.tags.li(ui.strong("Otomatis Google Spreadsheet:"), " Data Stock Tracking (DONE = Picking, INSTOCK = Putaway) dan Mutasi All (Putaway) ditarik otomatis dari Google Spreadsheet (sumber RTO Out / TF Out dikecualikan pada Toko by SKU, Non-Toko by BIN, dan Non-Toko by SKU)."),
                             ui.tags.li(ui.strong("Upload Manual (Data Stock):"), " Hanya perlu upload File Data Stock untuk lookup Brand (Kolom D), Sub Kategori (Kolom G / Kolom 7), Item Name, dan CURRENT QTY."),
-                            ui.tags.li(ui.strong("Kriteria BIN TOKO:"), " BIN mengandung kata ", ui.code("TOKO"), ", ", ui.code("GL1-A-RSN"), ", ", ui.code("GL1-B-RSN"), ", atau ", ui.code("GL1-C-RSN"), " (diproses BY SKU)."),
+                            ui.tags.li(ui.strong("Kriteria BIN TOKO:"), " BIN mengandung kata ", ui.code("TOKO"), ", ", ui.code("GL1-A-RSN"), ", ", ui.code("GL1-B-RSN"), ", atau ", ui.code("GL1-C-RSN"), " (diproses BY SKU; khusus Sub Kategori mengandung SHOES / SANDALS dipindahkan ke tab NON TOKO BY SKU karena dicek by box di gudang)."),
+                            ui.tags.li(ui.strong("Kriteria BIN NON TOKO:"), " Semua BIN selain yang masuk TOKO, dipisah berdasar Sub Kategori Kolom G: ",
+                                       ui.strong("Mengandung SHOES / SANDALS ➔ BY BIN"), "; ",
+                                       ui.strong("Di luar SHOES & SANDALS (+ SHOES / SANDALS dari BIN TOKO) ➔ BY SKU"), "."),
                             ui.tags.li(ui.strong("Kriteria BIN NON TOKO:"), " Semua BIN selain yang masuk TOKO, dipisah berdasar Sub Kategori Kolom G: ",
                                        ui.strong("Mengandung SHOES / SANDALS ➔ BY BIN"), "; ",
                                        ui.strong("Di luar SHOES & SANDALS ➔ BY SKU"), "."),
@@ -3934,11 +3937,11 @@ def server(input: Inputs, output: Outputs, session: Session):
             style="background: #FFF5F5; color: #E53E3E; font-weight: bold; padding: 1.25rem; border-radius: 8px; text-align: center;"
         )
         empty_nt_sku_final = ui.div(
-            "⚠️ Tidak ada kombinasi BIN & SKU Non-Toko (Selain Shoes & Sandals) yang mengalami Picking dan Putaway secara bersamaan.",
+            "⚠️ Tidak ada kombinasi BIN & SKU Non-Toko (termasuk Toko Shoes & Sandals) yang mengalami Picking dan Putaway secara bersamaan.",
             style="background: #FFF5F5; color: #E53E3E; font-weight: bold; padding: 1.25rem; border-radius: 8px; text-align: center;"
         )
         empty_tk_final = ui.div(
-            "⚠️ Tidak ada kombinasi BIN TOKO & SKU yang mengalami Picking dan Putaway secara bersamaan.",
+            "⚠️ Tidak ada kombinasi BIN TOKO & SKU (di luar Shoes & Sandals) yang mengalami Picking dan Putaway secara bersamaan.",
             style="background: #FFF5F5; color: #E53E3E; font-weight: bold; padding: 1.25rem; border-radius: 8px; text-align: center;"
         )
 
@@ -3953,7 +3956,7 @@ def server(input: Inputs, output: Outputs, session: Session):
             ui.div(
                 dark_metric_box("👟 NON TOKO BY BIN (SHOES/SANDALS)", f"{state.ppa_nt_unique_bin():,} BIN", "#38BDF8"),
                 dark_metric_box("✅ FINAL MATCH (NON TOKO BY BIN)", f"{state.ppa_nt_final_bin():,} BIN", "#10B981"),
-                dark_metric_box("📦 NT BY SKU (NON-SHOES)", f"{state.ppa_nt_sku_unique_cnt():,} SKU", "#805AD5"),
+                dark_metric_box("📦 NT BY SKU (+ TOKO SHOES/SANDALS)", f"{state.ppa_nt_sku_unique_cnt():,} SKU", "#805AD5"),
                 dark_metric_box("✅ FINAL MATCH (NT BY SKU)", f"{state.ppa_nt_sku_final_cnt():,} SKU", "#10B981"),
                 style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1rem; width: 100%; margin-bottom: 1rem;"
             ),
@@ -4003,11 +4006,11 @@ def server(input: Inputs, output: Outputs, session: Session):
                         ui.div(nt_final_ui, style="padding: 0.75rem 0;")
                     ),
                     ui.nav_panel(
-                        f"DETAIL NON TOKO BY SKU - NON SHOES/SANDALS ({state.ppa_nt_sku_detail_cnt()})",
+                        f"DETAIL NON TOKO BY SKU (+ TOKO SHOES/SANDALS) ({state.ppa_nt_sku_detail_cnt()})",
                         ui.div(render_clean_table(state.df_ppa_nt_sku_detail_headers(), state.df_ppa_nt_sku_detail_rows(), "tbl_ppa_nt_sku_detail"), style="padding: 0.75rem 0;")
                     ),
                     ui.nav_panel(
-                        f"LIST NON TOKO BY SKU - NON SHOES/SANDALS ({state.ppa_nt_sku_unique_cnt()})",
+                        f"LIST NON TOKO BY SKU (+ TOKO SHOES/SANDALS) ({state.ppa_nt_sku_unique_cnt()})",
                         ui.div(render_clean_table(state.df_ppa_nt_sku_list_headers(), state.df_ppa_nt_sku_list_rows(), "tbl_ppa_nt_sku_list"), style="padding: 0.75rem 0;")
                     ),
                     ui.nav_panel(

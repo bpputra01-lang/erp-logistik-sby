@@ -3015,8 +3015,8 @@ class AppState:
             return True, (
                 f"Audit berhasil diproses! "
                 f"Non-Toko BY BIN (Shoes/Sandals): {self.ppa_nt_unique_bin():,} BIN | "
-                f"Non-Toko BY SKU (Selain Shoes/Sandals): {self.ppa_nt_sku_unique_cnt():,} SKU | "
-                f"Toko BY SKU: {self.ppa_tk_unique_cnt():,} SKU{soh_note}"
+                f"Non-Toko BY SKU (+ Toko Shoes/Sandals): {self.ppa_nt_sku_unique_cnt():,} SKU | "
+                f"Toko BY SKU (Non-Shoes/Sandals): {self.ppa_tk_unique_cnt():,} SKU{soh_note}"
             )
         except Exception as e:
             import traceback
@@ -3547,8 +3547,8 @@ class AppState:
             return True, (
                 f"Audit berhasil diproses! "
                 f"Non-Toko BY BIN (Shoes/Sandals): {self.ppa_nt_unique_bin():,} BIN | "
-                f"Non-Toko BY SKU (Selain Shoes/Sandals): {self.ppa_nt_sku_unique_cnt():,} SKU | "
-                f"Toko BY SKU: {self.ppa_tk_unique_cnt():,} SKU{soh_note}"
+                f"Non-Toko BY SKU (+ Toko Shoes/Sandals): {self.ppa_nt_sku_unique_cnt():,} SKU | "
+                f"Toko BY SKU (Non-Shoes/Sandals): {self.ppa_tk_unique_cnt():,} SKU{soh_note}"
             )
         except Exception as e:
             import traceback
@@ -3754,18 +3754,46 @@ class AppState:
             return df_det, df_lst, df_fin, lst_curr, fin_curr
 
         # ======================================================================
-        # BAGIAN B: NON TOKO (SELAIN SHOES & SANDALS) -> BY SKU
+        # BAGIAN B: NON TOKO BY SKU (NON TOKO SELAIN SHOES/SANDALS + BIN TOKO SHOES/SANDALS)
         # ======================================================================
-        df_pick_nt_sku = df_pick_all[(~df_pick_all["IS_TOKO"]) & (~df_pick_all["IS_SHOES_SANDALS"])].copy() if not df_pick_all.empty else pd.DataFrame()
-        df_put_nt_sku = df_put_all[(~df_put_all["IS_TOKO"]) & (~df_put_all["IS_SHOES_SANDALS"])].copy() if not df_put_all.empty else pd.DataFrame()
-        df_nt_sku_detail, df_nt_sku_list, df_nt_sku_final, nt_sku_list_curr, nt_sku_final_curr = build_sku_level_views(df_pick_nt_sku, df_put_nt_sku)
+        if not df_pick_all.empty:
+            mask_pick_nt_sku = (
+                ((~df_pick_all["IS_TOKO"]) & (~df_pick_all["IS_SHOES_SANDALS"])) |
+                (df_pick_all["IS_TOKO"] & df_pick_all["IS_SHOES_SANDALS"])
+            )
+            df_pick_nt_sku = df_pick_all[mask_pick_nt_sku].copy()
+        else:
+            df_pick_nt_sku = pd.DataFrame()
+
+        if not df_put_all.empty:
+            mask_put_nt_sku = (
+                ((~df_put_all["IS_TOKO"]) & (~df_put_all["IS_SHOES_SANDALS"])) |
+                (df_put_all["IS_TOKO"] & df_put_all["IS_SHOES_SANDALS"])
+            )
+            df_put_nt_sku = df_put_all[mask_put_nt_sku].copy()
+        else:
+            df_put_nt_sku = pd.DataFrame()
+
+        df_nt_sku_detail, df_nt_sku_list, df_nt_sku_final, nt_sku_list_curr, nt_sku_final_curr = build_sku_level_views(
+            df_pick_nt_sku, df_put_nt_sku
+        )
 
         # ======================================================================
-        # BAGIAN C: TOKO (BIN MENGANDUNG TOKO, GL1-A-RSN, GL1-B-RSN) -> BY SKU
+        # BAGIAN C: TOKO (BIN TOKO, GL1-A/B/C-RSN; SELAIN SHOES & SANDALS) -> BY SKU
         # ======================================================================
-        df_pick_tk = df_pick_all[df_pick_all["IS_TOKO"]].copy() if not df_pick_all.empty else pd.DataFrame()
-        df_put_tk = df_put_all[df_put_all["IS_TOKO"]].copy() if not df_put_all.empty else pd.DataFrame()
-        df_tk_detail, df_tk_list, df_tk_final, tk_list_curr, tk_final_curr = build_sku_level_views(df_pick_tk, df_put_tk)
+        if not df_pick_all.empty:
+            df_pick_tk = df_pick_all[df_pick_all["IS_TOKO"] & (~df_pick_all["IS_SHOES_SANDALS"])].copy()
+        else:
+            df_pick_tk = pd.DataFrame()
+
+        if not df_put_all.empty:
+            df_put_tk = df_put_all[df_put_all["IS_TOKO"] & (~df_put_all["IS_SHOES_SANDALS"])].copy()
+        else:
+            df_put_tk = pd.DataFrame()
+
+        df_tk_detail, df_tk_list, df_tk_final, tk_list_curr, tk_final_curr = build_sku_level_views(
+            df_pick_tk, df_put_tk
+        )
 
         # ======================================================================
         # UPDATE METRIK & STATE REAKTIF
@@ -13370,7 +13398,7 @@ class AppState:
                 bin_done_count = 0
                 bin_not_yet_count = 0
                 pct_prog, pct_match, pct_unmatch, pct_blank = 0.0, 0.0, 0.0, 100.0
-                
+
             self.ccm_match_bins_list.set(match_list)
             self.ccm_unmatch_bins_list.set(unmatch_list)
             self.ccm_blank_bins_list.set(blank_list)
