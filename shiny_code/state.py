@@ -12701,8 +12701,8 @@ class AppState:
 
         # --- TAB 1: KHUSUS WAITING ONLINE (TERLAMA -> TERBARU BERDASARKAN ORDER_TIME) ---
         cols_tab1 = [
-            "NO", "ORDER TIME", "BATAS MANIFEST", "SISA WAKTU / DURASI",
-            "TINGKAT URGENSI", "ORDER NUMBER", "NO RESI",
+            "NO", "ORDER TIME","ORDER NUMBER", "NO RESI", "BATAS MANIFEST", "SISA WAKTU / DURASI",
+            "TINGKAT URGENSI", 
             "PLATFORM", "STORE", "SHIPPING METHOD"
         ]
         if timeline_waiting_records:
