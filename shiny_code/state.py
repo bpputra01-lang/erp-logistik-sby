@@ -45,6 +45,13 @@ class AppState:
         self.error_modal_message = reactive.Value("")
 
         # Database Ongkir
+        self.ongkir_spreadsheet_id = "1HwMH0BpQn0hu-m8xoqNIP_XLnokE_cpixjMbIWSIW60"
+        self.ongkir_sheet_name = "BARANG_DATANG_SURABAYA"
+        self._ongkir_bd_cache = []
+        self._ongkir_bd_last_fetch = 0.0
+        self.ongkir_gsheet_last_sync = reactive.Value("-")
+        self.ongkir_gsheet_status = reactive.Value("Belum sync dari Spreadsheet")
+
         self.data_list = reactive.Value([])
         self.input_supplier = reactive.Value("")
         self.input_ekspedisi = reactive.Value("")
@@ -1240,63 +1247,236 @@ class AppState:
         return "under_development"
 
     # --- Ongkir Methods ---
-    def load_ongkir_data(self):
+    def _fetch_ongkir_barang_datang_from_gsheet(self) -> tuple[list[dict], str]:
+        """Menarik Barang Datang dari Spreadsheet BARANG_DATANG_SURABAYA (Ongkir strictly Kolom I / index 8)."""
+        import re
+
+        sheet_id = self.ongkir_spreadsheet_id
+        tab_name = self.ongkir_sheet_name
+
+        df_raw = pd.DataFrame()
+        gid_map = self._fetch_cs_gid_map_sync(sheet_id)
+        if gid_map:
+            df_raw = self._read_cs_tab_sync(sheet_id, tab_name, gid_map, None, is_log_tab=False)
+
+        if df_raw is None or df_raw.empty:
+            try:
+                xlsx_bytes = self._download_gsheet_xlsx(sheet_id)
+                if xlsx_bytes:
+                    xl = pd.ExcelFile(io.BytesIO(xlsx_bytes), engine="openpyxl")
+                    matched = next((s for s in xl.sheet_names if s.strip().upper() == tab_name.upper()), None)
+                    if matched:
+                        df_raw = pd.read_excel(xl, sheet_name=matched, dtype=str)
+            except Exception as e_xl:
+                print("Ongkir XLSX fallback error:", e_xl)
+
+        if df_raw is None or df_raw.empty:
+            try:
+                df_gs = self._fetch_gsheet_tab_gspread_fallback(sheet_id, tab_name)
+                if df_gs is not None:
+                    df_raw = df_gs
+            except Exception as e_gs:
+                print("Ongkir gspread fallback error:", e_gs)
+
+        if df_raw is None or df_raw.empty:
+            return [], f"Gagal membaca tab '{tab_name}' dari Spreadsheet ({sheet_id}). Pastikan Share 'Anyone with the link (Viewer)' aktif."
+
+        if df_raw.shape[1] < 9:
+            return [], f"Kolom pada tab '{tab_name}' kurang dari 9 kolom (Kolom I tidak ditemukan)."
+
+        def parse_ongkir_money(val) -> int:
+            if val is None or pd.isna(val):
+                return 0
+            if isinstance(val, (int, float)):
+                return 0 if pd.isna(val) else int(round(val))
+            s = str(val).strip()
+            if not s or s.upper() in ("-", "NONE", "NAN", "NULL", "NAT", "DITOLAK"):
+                return 0
+            s_clean = re.sub(r'(?i)rp|\s+', '', s)
+            # Tangani ribuan titik Indonesia (contoh: 33.000, 136.000, 1.250.000)
+            if re.match(r'^-?\d{1,3}(\.\d{3})+$', s_clean):
+                s_clean = s_clean.replace(".", "")
+            elif "," in s_clean and "." in s_clean:
+                if s_clean.rfind(",") > s_clean.rfind("."):
+                    s_clean = s_clean.replace(".", "").replace(",", ".")
+                else:
+                    s_clean = s_clean.replace(",", "")
+            elif re.match(r'^-?\d{1,3}(,\d{3})+$', s_clean):
+                s_clean = s_clean.replace(",", "")
+            else:
+                s_clean = s_clean.replace(",", ".")
+            try:
+                return int(round(float(s_clean)))
+            except Exception:
+                return safe_int(val, 0)
+
+        def parse_dt_bd(val):
+            s = str(val or "").strip()
+            if not s or s.upper() in ("-", "NONE", "NAN", "NAT"):
+                return None
+            if re.match(r"^\d{4}[-/]\d{2}[-/]\d{2}", s):
+                dt = pd.to_datetime(s, errors="coerce")
+            else:
+                dt = pd.to_datetime(s, dayfirst=True, errors="coerce")
+                if pd.isna(dt):
+                    dt = pd.to_datetime(s, errors="coerce")
+            if pd.isna(dt):
+                return None
+            if getattr(dt, "tzinfo", None) is not None:
+                dt = dt.tz_convert("Asia/Jakarta").tz_localize(None)
+            return dt
+
+        records = []
+        for idx, row in df_raw.iterrows():
+            kode = str(row.iloc[0] if not pd.isna(row.iloc[0]) else "").strip()         # Col A (0): Kode
+            tgl_raw = row.iloc[1]                                                      # Col B (1): Tanggal dan jam
+            supp = str(row.iloc[5] if not pd.isna(row.iloc[5]) else "").strip().upper()  # Col F (5): Supplier
+            eksp = str(row.iloc[6] if not pd.isna(row.iloc[6]) else "").strip().upper()  # Col G (6): Ekspedisi
+            koli_raw = row.iloc[7]                                                     # Col H (7): Jumlah Koli
+            ongkir_col_i = row.iloc[8]                                                 # Col I (8): Nominal Ongkir (KHUSUS KOLOM I)
+
+            if kode.upper() == "KODE" or supp == "SUPPLIER":
+                continue
+            if not kode and not supp and not eksp:
+                continue
+
+            dt_obj = parse_dt_bd(tgl_raw)
+            tgl_disp = dt_obj.strftime("%d-%m-%Y %H:%M:%S") if dt_obj is not None else str(tgl_raw or "-")
+            tgl_ymd = dt_obj.strftime("%Y-%m-%d") if dt_obj is not None else ""
+            sort_ts = dt_obj.timestamp() if dt_obj is not None else 0.0
+
+            koli_val = parse_ongkir_money(koli_raw)
+            ongkir_val = parse_ongkir_money(ongkir_col_i)
+
+            records.append({
+                "id": f"gsheet_{kode or idx}",
+                "kode": kode,
+                "supplier": supp if supp and supp != "NAN" else "-",
+                "ekspedisi": eksp if eksp and eksp != "NAN" else "-",
+                "total_koli": koli_val,
+                "total_ongkir": ongkir_val,
+                "created_at": tgl_disp,
+                "_date_ymd": tgl_ymd,
+                "_sort_ts": sort_ts,
+                "_source": "GSHEET_BD",
+                "_jenis": "BARANG_DATANG"
+            })
+
+        return records, f"Berhasil memuat {len(records):,} data Barang Datang dari {tab_name}."
+
+    def load_ongkir_data(self, force_refresh: bool = False):
+        combined_rows = []
+        gsheet_ok = True
+        gsheet_msg = ""
+
+        # 1. Barang Datang -> Google Spreadsheet (pakai cache 5 menit kecuali force_refresh=True)
+        try:
+            use_cache = (
+                (not force_refresh)
+                and bool(self._ongkir_bd_cache)
+                and (time.time() - self._ongkir_bd_last_fetch < 300)
+            )
+            if use_cache:
+                bd_rows = list(self._ongkir_bd_cache)
+                gsheet_msg = f"Menggunakan cache Barang Datang ({len(bd_rows):,} baris)."
+            else:
+                bd_rows, gs_msg = self._fetch_ongkir_barang_datang_from_gsheet()
+                gsheet_msg = gs_msg
+                if bd_rows:
+                    self._ongkir_bd_cache = list(bd_rows)
+                    self._ongkir_bd_last_fetch = time.time()
+                    self.ongkir_gsheet_last_sync.set(datetime.now(WIB).strftime("%d-%m-%Y %H:%M:%S WIB"))
+                    self.ongkir_gsheet_status.set(f"✅ {gs_msg}")
+                else:
+                    gsheet_ok = False
+                    self.ongkir_gsheet_status.set(f"⚠️ {gs_msg}")
+
+            if bd_rows:
+                combined_rows.extend(bd_rows)
+        except Exception as e_gs:
+            gsheet_ok = False
+            gsheet_msg = f"Gagal load Spreadsheet: {e_gs}"
+            self.ongkir_gsheet_status.set(f"⚠️ {gsheet_msg}")
+            print("Ongkir GSheet load error:", e_gs)
+
+        # 2. RTO -> Supabase (shipping_costs)
         try:
             client = get_supabase()
             if client:
                 res = client.table("shipping_costs").select("*").execute()
                 if res.data:
                     df = pd.DataFrame(res.data)
-                    # Otomatis ubah tanggal ISO Supabase ke format WIB
                     if "created_at" in df.columns:
                         df = format_datetime_wib(df, "created_at")
-                    self.data_list.set(df.to_dict(orient="records"))
-                else:
-                    self.data_list.set([])
+                    for r in df.to_dict(orient="records"):
+                        supp_up = str(r.get("supplier", "")).strip().upper()
+                        # Hanya ambil RTO dari Supabase agar Barang Datang murni dari Spreadsheet
+                        if "RTO" not in supp_up:
+                            continue
+                        dt_str = str(r.get("created_at", r.get("tanggal", ""))).strip()
+                        try:
+                            dt_p = pd.to_datetime(dt_str, dayfirst=True, errors="coerce")
+                            ymd = dt_p.strftime("%Y-%m-%d") if pd.notna(dt_p) else ""
+                            sts = dt_p.timestamp() if pd.notna(dt_p) else 0.0
+                        except Exception:
+                            ymd, sts = "", 0.0
+                        r["_date_ymd"] = ymd
+                        r["_sort_ts"] = sts
+                        r["_source"] = "SUPABASE_RTO"
+                        r["_jenis"] = "RTO"
+                        combined_rows.append(r)
         except Exception as e:
             print("Supabase load error:", e)
 
+        combined_rows.sort(key=lambda x: float(x.get("_sort_ts", 0.0)), reverse=True)
+        self.data_list.set(combined_rows)
+        return gsheet_ok, (gsheet_msg if gsheet_msg else "Data Ongkir berhasil dimuat.")
+
     def save_single_ongkir(self, supp: str, eksp: str, koli_str: str, ongkir_str: str, tgl_str: str):
-        if not supp.strip(): 
+        if not supp.strip():
             return False, "Nama Supplier Wajib Diisi!"
-        
+
+        sup_clean = supp.upper().strip()
+        if "RTO" not in sup_clean:
+            sup_clean = f"RTO - {sup_clean}"
+
         client = get_supabase()
-        
-        # GUNAKAN +07:00 (WIB) AGAR TANGGAL TIDAK BERGESER +7 JAM
         now_time = datetime.now().strftime("%H:%M:%S")
         iso_timestamp = f"{tgl_str}T{now_time}+07:00"
 
         payload = {
-            "supplier": supp.upper().strip(), 
+            "supplier": sup_clean,
             "ekspedisi": eksp.upper().strip(),
-            "total_koli": safe_int(koli_str, 1), 
+            "total_koli": safe_int(koli_str, 1),
             "total_ongkir": safe_int(ongkir_str, 0),
             "created_at": iso_timestamp
         }
-        
+
         try:
-            res = client.table("shipping_costs").insert(payload).execute()
-            self.load_ongkir_data()
-            return True, "✅ Data Ongkir Berhasil Disimpan ke Supabase!"
-        except Exception as e: 
+            client.table("shipping_costs").insert(payload).execute()
+            self.load_ongkir_data(force_refresh=False)
+            return True, "✅ Data Ongkir RTO Berhasil Disimpan ke Supabase!"
+        except Exception as e:
             return False, f"Gagal Simpan ke Database: {str(e)}"
 
     def batch_upload_csv(self, file_bytes: bytes):
         try:
             df = pd.read_csv(io.BytesIO(file_bytes))
             df.columns = [str(c).strip().upper() for c in df.columns]
-            
+
             required = ["SUPPLIER", "EKSPEDISI", "TOTAL KOLI", "ONGKIR", "TANGGAL_JAM"]
             if not all(col in df.columns for col in required):
                 return False, "Format CSV Salah! Kolom wajib: SUPPLIER, EKSPEDISI, TOTAL KOLI, ONGKIR, TANGGAL_JAM"
-            
+
             batch_data = []
             for _, row in df.iterrows():
                 sup = str(row["SUPPLIER"]).upper().strip() if not pd.isna(row["SUPPLIER"]) else ""
-                if not sup: continue
+                if not sup:
+                    continue
+                if "RTO" not in sup:
+                    sup = f"RTO - {sup}"
                 eks = str(row["EKSPEDISI"]).upper().strip() if not pd.isna(row["EKSPEDISI"]) else ""
-                
-                # Format tanggal WIB (+07:00) agar tidak melompat ke hari berikutnya
+
                 tgl_raw = row["TANGGAL_JAM"]
                 try:
                     dt_parsed = pd.to_datetime(tgl_raw, dayfirst=True)
@@ -1305,99 +1485,115 @@ class AppState:
                     fix_dt = datetime.now().strftime("%Y-%m-%dT%H:%M:%S+07:00")
 
                 batch_data.append({
-                    "supplier": sup, 
-                    "ekspedisi": eks, 
-                    "total_koli": safe_int(row.get("TOTAL KOLI", 1), 1), 
-                    "total_ongkir": safe_int(row.get("ONGKIR", 0), 0), 
+                    "supplier": sup,
+                    "ekspedisi": eks,
+                    "total_koli": safe_int(row.get("TOTAL KOLI", 1), 1),
+                    "total_ongkir": safe_int(row.get("ONGKIR", 0), 0),
                     "created_at": fix_dt
                 })
-                
+
             if batch_data:
                 client = get_supabase()
-                if client: client.table("shipping_costs").insert(batch_data).execute()
-                self.load_ongkir_data()
-                return True, f"🚀 Berhasil Upload {len(batch_data)} Data CSV!"
+                if client:
+                    client.table("shipping_costs").insert(batch_data).execute()
+                self.load_ongkir_data(force_refresh=False)
+                return True, f"🚀 Berhasil Upload {len(batch_data)} Data CSV RTO!"
             return False, "Tidak ada data valid yang diupload."
-        except Exception as e: 
+        except Exception as e:
             return False, f"Gagal Upload Batch: {e}"
 
-    # FITUR SELECT ALL & UNSELECT ALL
+    def toggle_select_id(self, row_id: str):
+        if str(row_id).startswith("gsheet_"):
+            return
+        cur = list(self.selected_ids())
+        if row_id in cur:
+            cur.remove(row_id)
+        else:
+            cur.append(row_id)
+        self.selected_ids.set(cur)
+
+    # FITUR SELECT ALL & UNSELECT ALL (KHUSUS DATA RTO SUPABASE)
     def toggle_select_all_filtered(self):
         filtered_items = self.get_filtered_ongkir()
-        all_ids = [str(x.get("id")) for x in filtered_items if x.get("id") is not None]
-        
+        all_ids = [
+            str(x.get("id")) for x in filtered_items
+            if x.get("id") is not None and x.get("_source") == "SUPABASE_RTO" and not str(x.get("id")).startswith("gsheet_")
+        ]
+
         cur_selected = set(self.selected_ids())
-        # Jika semua data yang terfilter sudah tercentang -> Uncheck semua
         if all_ids and all(item_id in cur_selected for item_id in all_ids):
             self.selected_ids.set([])
         else:
-            # Jika belum semua -> Centang semua
             self.selected_ids.set(all_ids)
-            
+
     def execute_delete(self):
-        s = self.selected_ids()
+        s = [x for x in self.selected_ids() if not str(x).startswith("gsheet_")]
+        if not s:
+            return False, "Tidak ada data RTO (Supabase) yang dipilih."
         try:
             client = get_supabase()
-            if client: client.table("shipping_costs").delete().in_("id", s).execute()
+            if client:
+                client.table("shipping_costs").delete().in_("id", s).execute()
             self.selected_ids.set([])
             self.show_delete_modal.set(False)
-            self.load_ongkir_data()
-            return True, "🗑️ Data Berhasil Dihapus!"
-        except Exception as e: return False, f"Gagal Hapus: {e}"
+            self.load_ongkir_data(force_refresh=False)
+            return True, "🗑️ Data RTO Berhasil Dihapus!"
+        except Exception as e:
+            return False, f"Gagal Hapus: {e}"
 
     def get_filtered_ongkir(self) -> list[dict]:
         res = self.data_list()
-        
+
         # 1. Filter Ekspedisi
         flt_eks = self.filter_ekspedisi()
         if flt_eks != "SEMUA":
-            res = [x for x in res if str(x.get("ekspedisi", "")).upper() == flt_eks.upper()]
-            
+            res = [x for x in res if str(x.get("ekspedisi", "")).strip().upper() == flt_eks.strip().upper()]
+
         # 2. Filter Berdasarkan Tanggal (Tgl Awal s/d Tgl Akhir)
         tgl_start_str = str(self.filter_tgl_start()).strip()
         tgl_end_str = str(self.filter_tgl_end()).strip()
 
         if (tgl_start_str or tgl_end_str) and res:
-            try:
-                dt_start = pd.to_datetime(tgl_start_str).date() if tgl_start_str else None
-            except Exception:
-                dt_start = None
-
-            try:
-                dt_end = pd.to_datetime(tgl_end_str).date() if tgl_end_str else None
-            except Exception:
-                dt_end = None
+            dt_start = pd.to_datetime(tgl_start_str).strftime("%Y-%m-%d") if tgl_start_str else ""
+            dt_end = pd.to_datetime(tgl_end_str).strftime("%Y-%m-%d") if tgl_end_str else ""
 
             filtered_res = []
             for x in res:
-                tgl_raw = str(x.get("created_at", x.get("tanggal", ""))).strip()
-                try:
-                    # Parse tanggal transaksi
-                    dt_transaksi = pd.to_datetime(tgl_raw, dayfirst=True).date()
-                    
-                    if dt_start and dt_transaksi < dt_start:
-                        continue
-                    if dt_end and dt_transaksi > dt_end:
-                        continue
+                ymd = str(x.get("_date_ymd", "")).strip()
+                if not ymd:
+                    tgl_raw = str(x.get("created_at", x.get("tanggal", ""))).strip()
+                    try:
+                        ymd = pd.to_datetime(tgl_raw, dayfirst=True).strftime("%Y-%m-%d")
+                    except Exception:
+                        ymd = ""
+                if not ymd:
                     filtered_res.append(x)
-                except Exception:
-                    filtered_res.append(x)
+                    continue
+                if dt_start and ymd < dt_start:
+                    continue
+                if dt_end and ymd > dt_end:
+                    continue
+                filtered_res.append(x)
             res = filtered_res
 
         return res
 
     def get_list_ekspedisi_options(self) -> list[str]:
-        eksp = list(set([str(x.get("ekspedisi", "")).upper() for x in self.data_list() if x.get("ekspedisi")]))
+        eksp = list(set([
+            str(x.get("ekspedisi", "")).strip().upper()
+            for x in self.data_list()
+            if x.get("ekspedisi") and str(x.get("ekspedisi")).strip() != "-"
+        ]))
         return ["SEMUA"] + sorted(eksp)
 
     # =========================================================================
     # METRIK DATABASE ONGKIR (LENGKAP 9 METRIK: ALL, DATANG, RTO)
     # =========================================================================
     # --- ROW 1: TOTAL KESELURUHAN (ALL) ---
-    def metric_total_biaya_all(self) -> str: 
+    def metric_total_biaya_all(self) -> str:
         return f"Rp {sum([safe_int(x.get('total_ongkir', 0)) for x in self.get_filtered_ongkir()]):,.0f}"
 
-    def metric_total_koli_all(self) -> str: 
+    def metric_total_koli_all(self) -> str:
         return f"{sum([safe_int(x.get('total_koli', x.get('koli', 0))) for x in self.get_filtered_ongkir()]):,.0f} Koli"
 
     def metric_avg_cost_all(self) -> str:
@@ -1406,35 +1602,37 @@ class AppState:
         koli = sum([safe_int(x.get("total_koli", x.get("koli", 0))) for x in data])
         return f"Rp {(biaya / koli) if koli > 0 else 0:,.0f}"
 
-    # --- ROW 2: BARANG DATANG ---
-    def metric_biaya_datang(self) -> str: 
-        data = [x for x in self.get_filtered_ongkir() if 'RTO' not in str(x.get('supplier', '')).upper()]
+    # --- ROW 2: BARANG DATANG (DARI SPREADSHEET) ---
+    def metric_biaya_datang(self) -> str:
+        data = [x for x in self.get_filtered_ongkir() if x.get("_jenis", "RTO" if "RTO" in str(x.get("supplier", "")).upper() else "BARANG_DATANG") == "BARANG_DATANG"]
         return f"Rp {sum([safe_int(x.get('total_ongkir', 0)) for x in data]):,.0f}"
 
-    def metric_koli_datang(self) -> str: 
-        data = [x for x in self.get_filtered_ongkir() if 'RTO' not in str(x.get('supplier', '')).upper()]
+    def metric_koli_datang(self) -> str:
+        data = [x for x in self.get_filtered_ongkir() if x.get("_jenis", "RTO" if "RTO" in str(x.get("supplier", "")).upper() else "BARANG_DATANG") == "BARANG_DATANG"]
         return f"{sum([safe_int(x.get('total_koli', x.get('koli', 0))) for x in data]):,.0f} Koli"
 
     def metric_avg_datang(self) -> str:
-        data = [x for x in self.get_filtered_ongkir() if 'RTO' not in str(x.get('supplier', '')).upper()]
+        data = [x for x in self.get_filtered_ongkir() if x.get("_jenis", "RTO" if "RTO" in str(x.get("supplier", "")).upper() else "BARANG_DATANG") == "BARANG_DATANG"]
         biaya = sum([safe_int(x.get("total_ongkir", 0)) for x in data])
         koli = sum([safe_int(x.get("total_koli", x.get("koli", 0))) for x in data])
         return f"Rp {(biaya / koli) if koli > 0 else 0:,.0f}"
 
-    # --- ROW 3: RTO ---
-    def metric_biaya_rto(self) -> str: 
-        data = [x for x in self.get_filtered_ongkir() if 'RTO' in str(x.get('supplier', '')).upper()]
+    # --- ROW 3: RTO (DARI UPLOAD / INPUT MANUAL SUPABASE) ---
+    def metric_biaya_rto(self) -> str:
+        data = [x for x in self.get_filtered_ongkir() if x.get("_jenis", "RTO" if "RTO" in str(x.get("supplier", "")).upper() else "BARANG_DATANG") == "RTO"]
         return f"Rp {sum([safe_int(x.get('total_ongkir', 0)) for x in data]):,.0f}"
 
-    def metric_koli_rto(self) -> str: 
-        data = [x for x in self.get_filtered_ongkir() if 'RTO' in str(x.get('supplier', '')).upper()]
+    def metric_koli_rto(self) -> str:
+        data = [x for x in self.get_filtered_ongkir() if x.get("_jenis", "RTO" if "RTO" in str(x.get("supplier", "")).upper() else "BARANG_DATANG") == "RTO"]
         return f"{sum([safe_int(x.get('total_koli', x.get('koli', 0))) for x in data]):,.0f} Koli"
 
     def metric_avg_rto(self) -> str:
-        data = [x for x in self.get_filtered_ongkir() if 'RTO' in str(x.get('supplier', '')).upper()]
+        data = [x for x in self.get_filtered_ongkir() if x.get("_jenis", "RTO" if "RTO" in str(x.get("supplier", "")).upper() else "BARANG_DATANG") == "RTO"]
         biaya = sum([safe_int(x.get("total_ongkir", 0)) for x in data])
         koli = sum([safe_int(x.get("total_koli", x.get("koli", 0))) for x in data])
         return f"Rp {(biaya / koli) if koli > 0 else 0:,.0f}"
+
+        
     # --- Stock Minus (Google Spreadsheet: Hanya Kolom A - K) ---
     def _get_sm_workbook_xlsx(self, force_refresh: bool = True):
         sheet_id = self.sm_spreadsheet_id
@@ -1754,7 +1952,7 @@ class AppState:
             return True, f"Stock Minus{lbl} selesai! ({len(df_minus_awal):,} baris minus | Tercover: {tot_cover_val:,} pcs | Sisa Adj: {tot_sisa_val:,} pcs{cov_info})"
         except Exception as e:
             return False, f"Gagal memproses data Stock Minus: {e}"
-            
+
     def process_stock_minus_file(self, file_path_or_bytes, file_name: str):
         try:
             source = file_path_or_bytes if isinstance(file_path_or_bytes, str) else io.BytesIO(file_path_or_bytes)

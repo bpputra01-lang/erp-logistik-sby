@@ -373,11 +373,12 @@ def server(input: Inputs, output: Outputs, session: Session):
         elif cur in ["Database Ongkir In/Out", "Database Ongkir", "dashboard_ongkir"]:
             guide_body = ui.div(
                 ui.tags.details(
-                    ui.tags.summary("📋 Panduan Input & Upload Ongkir"),
+                    ui.tags.summary("📋 Panduan Sumber Data & Upload Ongkir"),
                     ui.div(
                         ui.tags.ul(
-                            ui.tags.li(ui.strong("Input Manual:"), " Masukkan Supplier, Ekspedisi, Total Koli, Total Biaya Ongkir, dan Tanggal Transaksi."),
-                            ui.tags.li(ui.strong("Batch CSV Upload:"), " Format header CSV wajib: SUPPLIER, EKSPEDISI, TOTAL KOLI, ONGKIR, TANGGAL_JAM.")
+                            ui.tags.li(ui.strong("Barang Datang (Otomatis Google Spreadsheet):"), " Ditarik dari sheet BARANG_DATANG_SURABAYA (Tanggal Kolom B, Supplier Kolom F, Ekspedisi Kolom G, Koli Kolom H, Nominal Ongkir Kolom I)."),
+                            ui.tags.li(ui.strong("RTO - Input Manual:"), " Masukkan Supplier/Tujuan RTO, Ekspedisi, Total Koli, Total Biaya Ongkir, dan Tanggal Transaksi."),
+                            ui.tags.li(ui.strong("RTO - Batch CSV Upload:"), " Format header CSV wajib: SUPPLIER, EKSPEDISI, TOTAL KOLI, ONGKIR, TANGGAL_JAM.")
                         ),
                         class_="accordion-content"
                     ), open=True
@@ -1258,6 +1259,18 @@ def server(input: Inputs, output: Outputs, session: Session):
         yield build_full_report_bytes(sheets_list)
         
     @reactive.Effect
+    @reactive.event(input.btn_refresh_ongkir_gsheet)
+    def _refresh_ongkir_gsheet():
+        succ, msg = state.load_ongkir_data(force_refresh=True)
+        ui.insert_ui(ui.tags.script("if (window.hideGlobalSpinner) window.hideGlobalSpinner();"), selector="head", where="beforeEnd")
+        if succ:
+            state.show_success_modal.set(True)
+            ui.notification_show(f"✅ {msg}", type="message", duration=4)
+        else:
+            state.error_modal_message.set(msg)
+            state.show_error_modal.set(True)
+
+    @reactive.Effect
     @reactive.event(input.btn_save_ongkir_manual)
     def _save_manual():
         d = input.btn_save_ongkir_manual()
@@ -1266,7 +1279,7 @@ def server(input: Inputs, output: Outputs, session: Session):
         else:
             state.error_modal_message.set(msg)
             state.show_error_modal.set(True)
-
+            
     @reactive.Effect
     @reactive.event(input.btn_execute_batch_upload)
     def _save_batch():

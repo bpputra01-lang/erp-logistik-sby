@@ -1039,44 +1039,60 @@ def putaway_view(state: AppState):
 # ==============================================================================
 def ongkir_tab2_view(state: AppState):
     filtered_data = state.get_filtered_ongkir()
-    filtered_ids = [str(r.get("id")) for r in filtered_data if r.get("id") is not None]
-    
-    is_all_selected = len(filtered_ids) > 0 and all(item_id in set(state.selected_ids()) for item_id in filtered_ids)
-    selected_count = len(state.selected_ids())
+    rto_ids = [
+        str(r.get("id")) for r in filtered_data
+        if r.get("id") is not None and r.get("_source") == "SUPABASE_RTO" and not str(r.get("id")).startswith("gsheet_")
+    ]
+
+    is_all_selected = len(rto_ids) > 0 and all(item_id in set(state.selected_ids()) for item_id in rto_ids)
+    selected_count = len([x for x in state.selected_ids() if not str(x).startswith("gsheet_")])
 
     del_btn_ui = ui.tags.button(
-        f"🗑️ HAPUS ({selected_count}) DATA", 
-        onclick="Shiny.setInputValue('btn_open_delete_modal', Math.random(), {priority: 'event'})", 
+        f"🗑️ HAPUS ({selected_count}) DATA RTO",
+        onclick="Shiny.setInputValue('btn_open_delete_modal', Math.random(), {priority: 'event'})",
         style="background: #E53E3E; color: white; border: none; padding: 6px 14px; border-radius: 6px; font-weight: bold; cursor: pointer; font-size: 13px;"
     ) if selected_count > 0 else ui.div()
 
-    btn_select_all_text = "☑️ Batal Pilih Semua" if is_all_selected else "☑️ Pilih Semua"
+    btn_select_all_text = "☑️ Batal Pilih RTO" if is_all_selected else "☑️ Pilih Semua RTO"
     select_all_btn = ui.tags.button(
         btn_select_all_text,
         onclick="Shiny.setInputValue('btn_toggle_select_all', Math.random(), {priority: 'event'});",
         style="background: #EDF2F7; color: #2D3748; border: 1.5px solid #CBD5E0; border-radius: 6px; font-weight: 700; font-size: 12px; padding: 6px 12px; cursor: pointer;"
-    ) if len(filtered_ids) > 0 else ui.div()
+    ) if len(rto_ids) > 0 else ui.div()
 
     select_options = [ui.tags.option(opt, value=opt, selected=(opt == state.filter_ekspedisi())) for opt in state.get_list_ekspedisi_options()]
 
-    table_rows = [
-        ui.tags.tr(
-            ui.tags.td(
-                ui.tags.input(
-                    type="checkbox", 
-                    checked=(str(r.get("id", "")) in set(state.selected_ids())), 
-                    onchange=f"Shiny.setInputValue('toggle_row_id', '{r.get('id', '')}', {{priority: 'event'}})",
-                    style="cursor: pointer; transform: scale(1.15);"
-                ),
-                style="text-align: center;"
-            ),
-            ui.tags.td(str(r.get("created_at", r.get("tanggal", "")))), 
-            ui.tags.td(str(r.get("supplier", ""))), 
+    table_rows = []
+    for r in filtered_data:
+        is_gsheet = (r.get("_source") == "GSHEET_BD") or str(r.get("id", "")).startswith("gsheet_")
+        jenis = r.get("_jenis", "BARANG_DATANG" if is_gsheet else "RTO")
+
+        chk_cell = (
+            ui.tags.span("🔒", title="Data dari Google Spreadsheet (Read-Only)", style="font-size: 13px; color: #718096;")
+            if is_gsheet else
+            ui.tags.input(
+                type="checkbox",
+                checked=(str(r.get("id", "")) in set(state.selected_ids())),
+                onchange=f"Shiny.setInputValue('toggle_row_id', '{r.get('id', '')}', {{priority: 'event'}})",
+                style="cursor: pointer; transform: scale(1.15);"
+            )
+        )
+
+        tipe_badge = (
+            ui.span("📦 BARANG DATANG", style="background: #D1FAE5; color: #065F46; font-weight: 800; font-size: 10.5px; padding: 3px 8px; border-radius: 4px; border: 1px solid #A7F3D0;")
+            if jenis == "BARANG_DATANG" else
+            ui.span("🔄 RTO", style="background: #FEE2E2; color: #991B1B; font-weight: 800; font-size: 10.5px; padding: 3px 8px; border-radius: 4px; border: 1px solid #FECACA;")
+        )
+
+        table_rows.append(ui.tags.tr(
+            ui.tags.td(chk_cell, style="text-align: center;"),
+            ui.tags.td(tipe_badge, style="text-align: center;"),
+            ui.tags.td(str(r.get("created_at", r.get("tanggal", "")))),
+            ui.tags.td(str(r.get("supplier", ""))),
             ui.tags.td(str(r.get("ekspedisi", ""))),
-            ui.tags.td(str(safe_int(r.get("total_koli", r.get("koli", 0))))), 
-            ui.tags.td(f"Rp {safe_int(r.get('total_ongkir', 0)):,}")
-        ) for r in filtered_data
-    ]
+            ui.tags.td(str(safe_int(r.get("total_koli", r.get("koli", 0)))), style="text-align: center; font-weight: 700;"),
+            ui.tags.td(f"Rp {safe_int(r.get('total_ongkir', 0)):,}", style="text-align: right; font-weight: 700;")
+        ))
 
     has_date_filter = bool(state.filter_tgl_start() or state.filter_tgl_end())
     reset_tgl_btn = ui.tags.button(
@@ -1085,16 +1101,31 @@ def ongkir_tab2_view(state: AppState):
         style="background: #EDF2F7; color: #4A5568; border: 1.5px solid #CBD5E0; border-radius: 8px; font-weight: 700; font-size: 12px; padding: 5px 10px; cursor: pointer; margin-left: 6px;"
     ) if has_date_filter else ui.div()
 
+    sync_bar = ui.div(
+        ui.div(
+            ui.span("📦 Barang Datang: Google Spreadsheet (BARANG_DATANG_SURABAYA • Ongkir Kolom I) | 🔄 RTO: Upload/Input Supabase", style="font-size: 12px; font-weight: 800; color: #1A202C; display: block;"),
+            ui.span(f"{state.ongkir_gsheet_status()} • Last Sync: {state.ongkir_gsheet_last_sync()}", style="font-size: 11.5px; font-weight: 600; color: #2B6CB0;")
+        ),
+        ui.tags.button(
+            ui.tags.span(ui.tags.i(class_="fa-solid fa-arrows-rotate", style="margin-right: 6px; font-size: 13px;"), "SYNC BARANG DATANG (SPREADSHEET)"),
+            onclick="window.showGlobalSpinner(); Shiny.setInputValue('btn_refresh_ongkir_gsheet', Math.random(), {priority: 'event'});",
+            style="background: linear-gradient(135deg, #10B981 0%, #059669 100%); color: white; font-weight: 800; border: none; padding: 8px 16px; border-radius: 8px; cursor: pointer; font-size: 12px; box-shadow: 0 3px 10px rgba(16, 185, 129, 0.25); white-space: nowrap;"
+        ),
+        style="display: flex; justify-content: space-between; align-items: center; background: #F0FDF4; border: 1.5px solid #A7F3D0; border-radius: 10px; padding: 10px 14px; margin-top: 1.25rem; flex-wrap: wrap; gap: 10px;"
+    )
+
     return ui.div(
+        sync_bar,
+
         # --- KONTROL FILTER & BUTTONS ---
         ui.div(
             ui.div(
                 ui.div(
                     ui.span("EKSPEDISI:", style="font-size: 12px; font-weight: 800; color: #111111; margin-right: 6px;"),
                     ui.tags.select(
-                        *select_options, 
-                        id="select_filter_ekspedisi", 
-                        onchange="Shiny.setInputValue('change_filter_ekspedisi', this.value, {priority: 'event'})", 
+                        *select_options,
+                        id="select_filter_ekspedisi",
+                        onchange="Shiny.setInputValue('change_filter_ekspedisi', this.value, {priority: 'event'})",
                         style="background-color: #FFFFFF !important; color: #000000 !important; border: 2px solid #1A202C !important; border-radius: 8px !important; font-weight: 800 !important; width: 150px; padding: 5px 8px; cursor: pointer; font-size: 12px;"
                     ),
                     style="display: flex; align-items: center;"
@@ -1123,34 +1154,29 @@ def ongkir_tab2_view(state: AppState):
                 ),
                 reset_tgl_btn,
                 style="display: flex; align-items: center; flex-wrap: wrap; gap: 6px;"
-            ), 
+            ),
             ui.div(
                 select_all_btn,
                 del_btn_ui,
                 style="display: flex; align-items: center; gap: 8px;"
             ),
-            style="display: flex; justify-content: space-between; align-items: center; width: 100%; margin-top: 1.5rem; margin-bottom: 1rem; flex-wrap: wrap; gap: 10px;"
+            style="display: flex; justify-content: space-between; align-items: center; width: 100%; margin-top: 1rem; margin-bottom: 1rem; flex-wrap: wrap; gap: 10px;"
         ),
 
-        # --- 3 ROW METRIC BOXES LENGKAP (PERSIS DENGAN KODE STREAMLIT) ---
+        # --- 3 ROW METRIC BOXES LENGKAP ---
         ui.div(
-            # ROW 1: TOTAL KESELURUHAN (ALL)
             ui.div(
                 ongkir_dark_card("💰 TOTAL BIAYA ALL", state.metric_total_biaya_all(), "#38BDF8", "#38BDF8"),
                 ongkir_dark_card("📦 TOTAL KOLI ALL", state.metric_total_koli_all(), "#38BDF8", "#FFFFFF"),
                 ongkir_dark_card("📊 AVG COST ALL", state.metric_avg_cost_all(), "#38BDF8", "#38BDF8"),
                 style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 1rem; width: 100%; margin-bottom: 1rem;"
             ),
-
-            # ROW 2: BARANG DATANG (HIJAU NEON #00EB93)
             ui.div(
                 ongkir_dark_card("🚚 BIAYA BARANG DATANG", state.metric_biaya_datang(), "#00EB93", "#00EB93"),
                 ongkir_dark_card("📦 KOLI BARANG DATANG", state.metric_koli_datang(), "#00EB93", "#00EB93"),
                 ongkir_dark_card("📊 AVG COST BARANG DATANG", state.metric_avg_datang(), "#00EB93", "#00EB93"),
                 style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 1rem; width: 100%; margin-bottom: 1rem;"
             ),
-
-            # ROW 3: RTO (MERAH NEON #FF4B4B)
             ui.div(
                 ongkir_dark_card("🔄 BIAYA RTO", state.metric_biaya_rto(), "#FF4B4B", "#FF4B4B"),
                 ongkir_dark_card("📦 KOLI RTO", state.metric_koli_rto(), "#FF4B4B", "#FF4B4B"),
@@ -1167,27 +1193,28 @@ def ongkir_tab2_view(state: AppState):
                     ui.tags.tr(
                         ui.tags.th(
                             ui.tags.input(
-                                type="checkbox", 
+                                type="checkbox",
                                 checked=is_all_selected,
                                 onchange="Shiny.setInputValue('btn_toggle_select_all', Math.random(), {priority: 'event'});",
-                                title="Pilih Semua / Batal Semua",
+                                title="Pilih Semua Data RTO / Batal Semua",
                                 style="cursor: pointer; transform: scale(1.2);"
                             ),
                             style="text-align: center; width: 45px;"
-                        ), 
-                        ui.tags.th("TANGGAL"), 
-                        ui.tags.th("SUPPLIER"), 
-                        ui.tags.th("EKSPEDISI"), 
-                        ui.tags.th("KOLI"), 
-                        ui.tags.th("TOTAL ONGKIR")
-                    ), 
+                        ),
+                        ui.tags.th("TIPE", style="text-align: center;"),
+                        ui.tags.th("TANGGAL"),
+                        ui.tags.th("SUPPLIER"),
+                        ui.tags.th("EKSPEDISI"),
+                        ui.tags.th("KOLI", style="text-align: center;"),
+                        ui.tags.th("TOTAL ONGKIR", style="text-align: right;")
+                    ),
                     style="background-color: #CBD5E0 !important;"
-                ), 
+                ),
                 ui.tags.tbody(*table_rows) if len(table_rows) > 0 else ui.tags.tr(
-                    ui.tags.td("Tidak ada transaksi ongkir.", colspan="6", style="text-align: center; color: #718096; padding: 2rem;")
-                ), 
+                    ui.tags.td("Tidak ada transaksi ongkir.", colspan="7", style="text-align: center; color: #718096; padding: 2rem;")
+                ),
                 class_="custom-clean-table"
-            ), 
+            ),
             style="background: #FFFFFF; border-radius: 16px; border: 2.5px solid #1A202C; padding: 1rem; width: 100%; box-shadow: 0 10px 25px rgba(0,0,0,0.04); overflow-x: auto;"
         ),
         style="width: 100%;"
@@ -1195,30 +1222,34 @@ def ongkir_tab2_view(state: AppState):
 
 def main_dashboard_view(state: AppState):
     STYLE_LABEL_CSS = "font-size: 11px; font-weight: 800; color: #1A202C; margin-bottom: 2px; letter-spacing: 0.5px; display: block;"
+    info_rto = ui.div(
+        ui.span("ℹ️ Catatan: Form Input Manual & Batch CSV Upload di bawah digunakan khusus untuk data RTO (Barang Datang otomatis ditarik dari Google Spreadsheet).", style="font-size: 12.5px; font-weight: 700; color: #9B2C2C;"),
+        style="background: #FFF5F5; border: 1.5px solid #FEB2B2; border-radius: 10px; padding: 10px 14px; margin-top: 1rem;"
+    )
     tab1_content = ui.div(
         ui.div(
-            ui.div(ui.span("📝", style="font-size: 20px; margin-right: 8px;"), ui.h4("Input Transaksi Manual", style="font-size: 16px; font-weight: bold; color: #1A202C; margin: 0;"), style="display: flex; align-items: center; margin-bottom: 0.75rem;"),
+            ui.div(ui.span("📝", style="font-size: 20px; margin-right: 8px;"), ui.h4("Input Transaksi RTO Manual", style="font-size: 16px; font-weight: bold; color: #1A202C; margin: 0;"), style="display: flex; align-items: center; margin-bottom: 0.75rem;"),
             ui.hr(style="border-color: #CBD5E0; margin-bottom: 1rem;"),
-            ui.div(ui.span("NAMA SUPPLIER", style=STYLE_LABEL_CSS), ui.tags.input(id="input_supplier", type="text", placeholder="Masukkan Nama Supplier...", style="background-color: #FFFFFF; color: #111111; border: 2px solid #4A5568; border-radius: 8px; font-weight: 600; padding: 0.6rem 0.8rem; width: 100%; outline: none;"), style="margin-bottom: 0.75rem; width: 100%;"),
+            ui.div(ui.span("NAMA SUPPLIER / TUJUAN RTO", style=STYLE_LABEL_CSS), ui.tags.input(id="input_supplier", type="text", placeholder="Contoh: RTO SEMARANG...", style="background-color: #FFFFFF; color: #111111; border: 2px solid #4A5568; border-radius: 8px; font-weight: 600; padding: 0.6rem 0.8rem; width: 100%; outline: none;"), style="margin-bottom: 0.75rem; width: 100%;"),
             ui.div(ui.div(ui.span("EKSPEDISI", style=STYLE_LABEL_CSS), ui.tags.input(id="input_ekspedisi", type="text", placeholder="Nama Ekspedisi...", style="background-color: #FFFFFF; color: #111111; border: 2px solid #4A5568; border-radius: 8px; font-weight: 600; padding: 0.6rem 0.8rem; width: 100%; outline: none;"), style="flex: 1; margin-right: 8px;"), ui.div(ui.span("TOTAL KOLI", style=STYLE_LABEL_CSS), ui.tags.input(id="input_koli", type="number", value="1", placeholder="Jumlah Koli", style="background-color: #FFFFFF; color: #111111; border: 2px solid #4A5568; border-radius: 8px; font-weight: 600; padding: 0.6rem 0.8rem; width: 100%; outline: none;"), style="flex: 1;"), style="display: flex; width: 100%; margin-bottom: 0.75rem;"),
             ui.div(ui.div(ui.span("TOTAL ONGKIR (RP)", style=STYLE_LABEL_CSS), ui.tags.input(id="input_ongkir", type="number", value="0", placeholder="Rp 0", style="background-color: #FFFFFF; color: #111111; border: 2px solid #4A5568; border-radius: 8px; font-weight: 600; padding: 0.6rem 0.8rem; width: 100%; outline: none;"), style="flex: 1; margin-right: 8px;"), ui.div(ui.span("TANGGAL", style=STYLE_LABEL_CSS), ui.tags.input(id="input_tgl", type="date", value=datetime.now().strftime("%Y-%m-%d"), style="background-color: #FFFFFF; color: #111111; border: 2px solid #4A5568; border-radius: 8px; font-weight: 600; padding: 0.6rem 0.8rem; width: 100%; outline: none;"), style="flex: 1;"), style="display: flex; width: 100%; margin-bottom: 1.25rem;"),
-            ui.tags.button("🚀 SIMPAN DATA ONGKIR", onclick="document.body.classList.add('process-running'); Shiny.setInputValue('btn_save_ongkir_manual', {supplier: document.getElementById('input_supplier').value, ekspedisi: document.getElementById('input_ekspedisi').value, koli: document.getElementById('input_koli').value, ongkir: document.getElementById('input_ongkir').value, tgl: document.getElementById('input_tgl').value}, {priority: 'event'});", class_="btn-red-gradient", style="width: 100%; height: 48px; font-size: 14px;"),
+            ui.tags.button("🚀 SIMPAN DATA ONGKIR RTO", onclick="document.body.classList.add('process-running'); Shiny.setInputValue('btn_save_ongkir_manual', {supplier: document.getElementById('input_supplier').value, ekspedisi: document.getElementById('input_ekspedisi').value, koli: document.getElementById('input_koli').value, ongkir: document.getElementById('input_ongkir').value, tgl: document.getElementById('input_tgl').value}, {priority: 'event'});", class_="btn-red-gradient", style="width: 100%; height: 48px; font-size: 14px;"),
             style="background: #FFFFFF; border-radius: 16px; border: 2px solid #CBD5E0; box-shadow: 0 10px 25px rgba(0,0,0,0.03); padding: 1.8rem; flex: 1; min-width: 320px;"
         ),
         ui.div(
-            ui.div(ui.span("📁", style="font-size: 20px; margin-right: 8px;"), ui.h4("Batch CSV Upload", style="font-size: 16px; font-weight: bold; color: #1A202C; margin: 0;"), style="display: flex; align-items: center; margin-bottom: 0.75rem;"),
+            ui.div(ui.span("📁", style="font-size: 20px; margin-right: 8px;"), ui.h4("Batch CSV Upload (RTO)", style="font-size: 16px; font-weight: bold; color: #1A202C; margin: 0;"), style="display: flex; align-items: center; margin-bottom: 0.75rem;"),
             ui.hr(style="border-color: #CBD5E0; margin-bottom: 1rem;"),
-            ui.div(ui.div(ui.span("☁️", style="font-size: 24px;"), style="padding: 10px; background: #E2E8F0; border-radius: 50%; width: 50px; height: 50px; display: flex; align-items: center; justify-content: center; margin-bottom: 8px;"), ui.span("atau tarik & lepaskan file CSV di sini", style="font-size: 13px; color: #4A5568; font-weight: bold; margin-bottom: 10px;"), ui.input_file("upload_csv_batch", None, accept=[".csv"], multiple=False, button_label="Pilih File CSV", placeholder="Pilih file CSV..."), class_="csv-batch-box"),
-            ui.tags.button("⚡ EXECUTE BATCH UPLOAD", onclick="document.body.classList.add('process-running'); Shiny.setInputValue('btn_execute_batch_upload', Math.random(), {priority: 'event'});", style="background: #1A202C; color: #FFFFFF !important; font-weight: 800; border-radius: 10px; cursor: pointer; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15); width: 100%; height: 48px; border: none; font-size: 14px;"),
+            ui.div(ui.div(ui.span("☁️", style="font-size: 24px;"), style="padding: 10px; background: #E2E8F0; border-radius: 50%; width: 50px; height: 50px; display: flex; align-items: center; justify-content: center; margin-bottom: 8px;"), ui.span("atau tarik & lepaskan file CSV RTO di sini", style="font-size: 13px; color: #4A5568; font-weight: bold; margin-bottom: 10px;"), ui.input_file("upload_csv_batch", None, accept=[".csv"], multiple=False, button_label="Pilih File CSV", placeholder="Pilih file CSV..."), class_="csv-batch-box"),
+            ui.tags.button("⚡ EXECUTE BATCH UPLOAD RTO", onclick="document.body.classList.add('process-running'); Shiny.setInputValue('btn_execute_batch_upload', Math.random(), {priority: 'event'});", style="background: #1A202C; color: #FFFFFF !important; font-weight: 800; border-radius: 10px; cursor: pointer; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15); width: 100%; height: 48px; border: none; font-size: 14px;"),
             style="background: #FFFFFF; border-radius: 16px; border: 2px solid #CBD5E0; box-shadow: 0 10px 25px rgba(0,0,0,0.03); padding: 1.8rem; flex: 1; min-width: 320px;"
-        ), style="display: flex; flex-wrap: wrap; gap: 1.25rem; width: 100%; margin-top: 1.5rem;"
+        ), style="display: flex; flex-wrap: wrap; gap: 1.25rem; width: 100%; margin-top: 1rem;"
     )
 
     return ui.div(
         ui.navset_card_tab(
-            ui.nav_panel("📥 INPUT & BATCH DATA", tab1_content), 
+            ui.nav_panel("📥 INPUT & BATCH DATA (RTO)", ui.div(info_rto, tab1_content)),
             ui.nav_panel("📊 SUMMARY & HISTORY", ui.output_ui("ongkir_tab2_dynamic_ui"))
-        ), 
+        ),
         style="width: 100%; background-color: #F7FAFC; min-height: 100vh; padding: 1rem;"
     )
 
