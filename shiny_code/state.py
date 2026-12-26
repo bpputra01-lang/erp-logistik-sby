@@ -942,8 +942,8 @@ class AppState:
             "Sumber otomatis Google Spreadsheet (WAITING_ONLINE & DONE_ONLINE). Klik 'SYNC DATA SPREADSHEET' untuk menarik data."
         )
 
-        # Jam batas manifest default (sesuai pilihan 18:00 WIB di screenshot Anda)
-        self.fdr_manifest_cutoff = "18:00"
+        # Jam batas manifest default (23:59 WIB)
+        self.fdr_manifest_cutoff = "23:59"
 
         # Filter UI FDR (Hanya Filter Store)
         self.fdr_filter_store = reactive.Value("SEMUA")
@@ -12605,13 +12605,13 @@ class AppState:
         if sel_store != "SEMUA":
             df = df[df["STORE"] == sel_store].copy()
 
-        # 2. Jam batas target manifest (default 18:00 WIB)
-        cutoff_str = str(getattr(self, "fdr_manifest_cutoff", "18:00") or "18:00").strip()
+        # 2. Jam batas target manifest (default 23:59 WIB)
+        cutoff_str = str(getattr(self, "fdr_manifest_cutoff", "23:59") or "23:59").strip()
         try:
             hh, mm = map(int, cutoff_str.split(":"))
             ss = 59 if (hh == 23 and mm == 59) else 0
         except Exception:
-            hh, mm, ss = 18, 0, 0
+            hh, mm, ss = 23, 59, 59
 
         now_wib = pd.Timestamp.now(tz="Asia/Jakarta").tz_localize(None)
         today_norm = now_wib.normalize()
