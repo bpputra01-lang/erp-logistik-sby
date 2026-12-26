@@ -113,15 +113,6 @@ def server(input: Inputs, output: Outputs, session: Session):
     def _toggle_select_all():
         state.toggle_select_all_filtered()
 
-    @reactive.Effect
-    @reactive.event(input.btn_fetch_stock_minus_jezpro)
-    def _fetch_stock_minus_jezpro():
-        succ, msg = state.trigger_pc_sync_and_load()
-        if succ:
-            state.show_success_modal.set(True)
-        else:
-            state.error_modal_message.set(msg)
-            state.show_error_modal.set(True)
 
     @reactive.Effect
     @reactive.event(input.close_error_modal_event)
@@ -955,28 +946,7 @@ def server(input: Inputs, output: Outputs, session: Session):
             footer=ui.modal_button("Tutup", class_="btn-red-gradient")
         ))
 
-        
-
-        
-    @render.ui
-    def stock_minus_action_btn_ui():
-        f = input.upload_stock_file() if "upload_stock_file" in input else None
-        if f and len(f) > 0:
-            return ui.div(
-                ui.tags.button(
-                    ui.tags.span(ui.tags.i(class_="fa-solid fa-play", style="margin-right: 6px; font-size: 14px;"), "PROSES DATA"), 
-                    onclick="window.showGlobalSpinner(); Shiny.setInputValue('btn_process_stock_minus', Math.random(), {priority: 'event'});", 
-                    class_="btn-red-gradient"
-                ), 
-                style="display: flex; justify-content: flex-end; width: 100%; margin-top: 1rem;"
-            )
-        return ui.div(
-            ui.tags.button(
-                ui.tags.i(class_="fa-solid fa-lock", style="margin-right: 6px; font-size: 14px;"), 
-                "PILIH FILE UNTUK MEMULAI", disabled=True, class_="btn-locked"
-            ), 
-            style="display: flex; justify-content: flex-end; width: 100%; margin-top: 1rem;"
-        )
+    
     @render.ui
     def putaway_action_btn_ui():
         f_ds, f_as = input.ds_putaway_file() if "ds_putaway_file" in input else None, input.asal_putaway_file() if "asal_putaway_file" in input else None
@@ -1060,17 +1030,158 @@ def server(input: Inputs, output: Outputs, session: Session):
             style="width: 100%; background: white; padding: 1.5rem; border-radius: 12px; border: 1px solid #E2E8F0;"
         )
 
+    # ==========================================================================
+    # STOCK MINUS (GOOGLE SPREADSHEET: JEZ SURABAYA, SEMARANG, SIDOARJO)
+    # ==========================================================================
+    @reactive.Effect
+    @reactive.event(input.sm_branch_selector)
+    async def _on_sm_branch_change():
+        br = input.sm_branch_selector()
+        if br and br != state.sm_selected_branch():
+            state.sm_selected_branch.set(br)
+            if state.stock_minus_processed():
+                succ, msg = await state.load_stock_minus_from_gsheet_async(
+                    branch_name=br, force_refresh=False
+                )
+                ui.insert_ui(ui.tags.script("if (window.hideGlobalSpinner) window.hideGlobalSpinner();"), selector="head", where="beforeEnd")
+                if succ:
+                    ui.notification_show(f"🏬 Menampilkan Stock Minus {br} dari Spreadsheet", type="message", duration=3)
+                else:
+                    ui.notification_show(f"⚠️ {msg}", type="warning", duration=5)
+
+    @reactive.Effect
+    @reactive.event(input.btn_sync_stock_minus_gsheet)
+    async def _sync_stock_minus_gsheet():
+        current_br = state.sm_selected_branch()
+        succ, msg = await state.load_stock_minus_from_gsheet_async(
+            branch_name=current_br, force_refresh=True
+        )
+        ui.insert_ui(ui.tags.script("if (window.hideGlobalSpinner) window.hideGlobalSpinner();"), selector="head", where="beforeEnd")
+        if succ:
+            state.show_success_modal.set(True)
+            ui.notification_show(f"✅ {msg}", type="message", duration=4)
+        else:
+            state.error_modal_message.set(msg)
+            state.show_error_modal.set(True)
+
+    @render.ui
+    def sm_header_status_ui():
+        last_ts = state.sm_last_sync_time()
+        if not last_ts or last_ts == "-":
+            return ui.div()
+        return ui.span(
+            f"Last Update: {last_ts}",
+            style="font-size: 11.5px; font-weight: 700; color: #718096;"
+        )
+
     @render.ui
     def stock_minus_results_container():
-        if not state.stock_minus_processed(): return ui.div()
+        if not state.stock_minus_processed():
+            return ui.div(
+                ui.div(
+                    ui.tags.i(class_="fa-solid fa-cloud-arrow-down", style="font-size: 32px; color: #10B981; margin-bottom: 10px;"),
+                    ui.h4("Data Stock Minus Belum Dimuat", style="font-size: 15px; font-weight: 800; color: #1A202C; margin: 0 0 6px 0;"),
+                    ui.p("Pilih cabang (JEZ SURABAYA, JEZ SEMARANG, atau JEZ SIDOARJO) lalu klik tombol 'SYNC DATA SPREADSHEET' di atas.", style="color: #718096; font-size: 13px; margin: 0;"),
+                    style="text-align: center; padding: 3rem 1.5rem;"
+                ),
+                style="background: white; border-radius: 12px; border: 2px dashed #CBD5E0;"
+            )
+
         return ui.div(
-            ui.div(ui.div(ui.div("TOTAL QTY MINUS", style="color: #A0AEC0; font-size: 11px; font-weight: bold;"), ui.div(f"{state.total_qty_minus()}", style="color: #E53E3E; font-size: 22px; font-weight: bold;"), style="background: #1A1A1A; padding: 1rem; border-radius: 8px; border-left: 4px solid #E53E3E; text-align: center;"), ui.div(ui.div("TERCOVER", style="color: #A0AEC0; font-size: 11px; font-weight: bold;"), ui.div(f"{state.total_tercover()}", style="color: #38A169; font-size: 22px; font-weight: bold;"), style="background: #1A1A1A; padding: 1rem; border-radius: 8px; border-left: 4px solid #38A169; text-align: center;"), ui.div(ui.div("SISA ADJ", style="color: #A0AEC0; font-size: 11px; font-weight: bold;"), ui.div(f"{state.total_sisa_adj()}", style="color: #DD6B20; font-size: 22px; font-weight: bold;"), style="background: #1A1A1A; padding: 1rem; border-radius: 8px; border-left: 4px solid #DD6B20; text-align: center;"), style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 0.75rem; width: 100%; margin-bottom: 1.25rem;"),
+            ui.div(
+                ui.div(
+                    ui.div("TOTAL QTY MINUS", style="color: #A0AEC0; font-size: 11px; font-weight: bold;"),
+                    ui.div(f"{state.total_qty_minus()}", style="color: #E53E3E; font-size: 22px; font-weight: bold;"),
+                    style="background: #1A1A1A; padding: 1rem; border-radius: 8px; border-left: 4px solid #E53E3E; text-align: center;"
+                ),
+                ui.div(
+                    ui.div("TERCOVER", style="color: #A0AEC0; font-size: 11px; font-weight: bold;"),
+                    ui.div(f"{state.total_tercover()}", style="color: #38A169; font-size: 22px; font-weight: bold;"),
+                    style="background: #1A1A1A; padding: 1rem; border-radius: 8px; border-left: 4px solid #38A169; text-align: center;"
+                ),
+                ui.div(
+                    ui.div("SISA ADJ", style="color: #A0AEC0; font-size: 11px; font-weight: bold;"),
+                    ui.div(f"{state.total_sisa_adj()}", style="color: #DD6B20; font-size: 22px; font-weight: bold;"),
+                    style="background: #1A1A1A; padding: 1rem; border-radius: 8px; border-left: 4px solid #DD6B20; text-align: center;"
+                ),
+                style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 0.75rem; width: 100%; margin-bottom: 1.25rem;"
+            ),
             ui.navset_card_tab(
-                ui.nav_panel("MINUS AWAL", ui.div(ui.div(ui.download_button("btn_dl_minus_awal", ui.tags.span(ui.tags.i(class_="fa-solid fa-download", style="margin-right: 6px; font-size: 14px;"), "Download Excel"), style="background-color: #10B981; color: white; font-weight: bold; border-radius: 6px; border: none; padding: 6px 14px; cursor: pointer;"), style="display: flex; justify-content: flex-end; width: 100%; margin-bottom: 0.5rem;"), render_clean_table(state.df_minus_awal_headers(), state.df_minus_awal_rows()), style="padding: 0.75rem 0;")),
-                ui.nav_panel("TEMPLATE SET UP", ui.div(ui.div(ui.download_button("btn_dl_set_up", ui.tags.span(ui.tags.i(class_="fa-solid fa-download", style="margin-right: 6px; font-size: 14px;"), "Download Excel"), style="background-color: #10B981; color: white; font-weight: bold; border-radius: 6px; border: none; padding: 6px 14px; cursor: pointer;"), style="display: flex; justify-content: flex-end; width: 100%; margin-bottom: 0.5rem;"), render_clean_table(state.df_set_up_headers(), state.df_set_up_rows()), style="padding: 0.75rem 0;")),
-                ui.nav_panel("JUSTIFIKASI", ui.div(ui.div(ui.download_button("btn_dl_justifikasi", ui.tags.span(ui.tags.i(class_="fa-solid fa-download", style="margin-right: 6px; font-size: 14px;"), "Download Excel"), style="background-color: #10B981; color: white; font-weight: bold; border-radius: 6px; border: none; padding: 6px 14px; cursor: pointer;"), style="display: flex; justify-content: flex-end; width: 100%; margin-bottom: 0.5rem;"), render_clean_table(state.df_need_adj_headers(), state.df_need_adj_rows()), style="padding: 0.75rem 0;"))
-            ), style="width: 100%;"
+                ui.nav_panel(
+                    "MINUS AWAL",
+                    ui.div(
+                        ui.div(
+                            ui.download_button(
+                                "btn_dl_minus_awal",
+                                ui.tags.span(ui.tags.i(class_="fa-solid fa-download", style="margin-right: 6px; font-size: 14px;"), "Download Excel"),
+                                style="background-color: #10B981; color: white; font-weight: bold; border-radius: 6px; border: none; padding: 6px 14px; cursor: pointer;"
+                            ),
+                            style="display: flex; justify-content: flex-end; width: 100%; margin-bottom: 0.5rem;"
+                        ),
+                        render_clean_table(state.df_minus_awal_headers(), state.df_minus_awal_rows(), "tbl_sm_minus_awal"),
+                        style="padding: 0.75rem 0;"
+                    )
+                ),
+                ui.nav_panel(
+                    "TEMPLATE SET UP",
+                    ui.div(
+                        ui.div(
+                            ui.download_button(
+                                "btn_dl_set_up",
+                                ui.tags.span(ui.tags.i(class_="fa-solid fa-download", style="margin-right: 6px; font-size: 14px;"), "Download Excel"),
+                                style="background-color: #10B981; color: white; font-weight: bold; border-radius: 6px; border: none; padding: 6px 14px; cursor: pointer;"
+                            ),
+                            style="display: flex; justify-content: flex-end; width: 100%; margin-bottom: 0.5rem;"
+                        ),
+                        render_clean_table(state.df_set_up_headers(), state.df_set_up_rows(), "tbl_sm_set_up"),
+                        style="padding: 0.75rem 0;"
+                    )
+                ),
+                ui.nav_panel(
+                    "JUSTIFIKASI",
+                    ui.div(
+                        ui.div(
+                            ui.download_button(
+                                "btn_dl_justifikasi",
+                                ui.tags.span(ui.tags.i(class_="fa-solid fa-download", style="margin-right: 6px; font-size: 14px;"), "Download Excel"),
+                                style="background-color: #10B981; color: white; font-weight: bold; border-radius: 6px; border: none; padding: 6px 14px; cursor: pointer;"
+                            ),
+                            style="display: flex; justify-content: flex-end; width: 100%; margin-bottom: 0.5rem;"
+                        ),
+                        render_clean_table(state.df_need_adj_headers(), state.df_need_adj_rows(), "tbl_sm_justifikasi"),
+                        style="padding: 0.75rem 0;"
+                    )
+                )
+            ),
+            style="width: 100%;"
         )
+
+    @render.download(filename=lambda: f"Data_Minus_Awal_{state.sm_selected_branch().replace(' ', '_')}.xlsx")
+    def btn_dl_minus_awal():
+        buf = io.BytesIO()
+        df = state._raw_df_minus_awal if not state._raw_df_minus_awal.empty else pd.DataFrame(columns=state.df_minus_awal_headers())
+        with pd.ExcelWriter(buf, engine='openpyxl') as writer:
+            df.to_excel(writer, index=False)
+        buf.seek(0)
+        yield buf.getvalue()
+
+    @render.download(filename=lambda: f"Template_Set_Up_{state.sm_selected_branch().replace(' ', '_')}.xlsx")
+    def btn_dl_set_up():
+        buf = io.BytesIO()
+        df = state._raw_df_set_up if not state._raw_df_set_up.empty else pd.DataFrame(columns=["BIN AWAL", "BIN TUJUAN", "SKU", "QUANTITY", "NOTES"])
+        with pd.ExcelWriter(buf, engine='openpyxl') as writer:
+            df.to_excel(writer, index=False)
+        buf.seek(0)
+        yield buf.getvalue()
+
+    @render.download(filename=lambda: f"Data_Justifikasi_{state.sm_selected_branch().replace(' ', '_')}.xlsx")
+    def btn_dl_justifikasi():
+        buf = io.BytesIO()
+        df = state._raw_df_need_adj if not state._raw_df_need_adj.empty else pd.DataFrame(columns=state.df_need_adj_headers())
+        with pd.ExcelWriter(buf, engine='openpyxl') as writer:
+            df.to_excel(writer, index=False)
+        buf.seek(0)
+        yield buf.getvalue()
 
     @render.ui
     def putaway_results_container():
@@ -1201,23 +1312,7 @@ def server(input: Inputs, output: Outputs, session: Session):
             state.show_error_modal.set(True)
             ui.notification_show(msg, type="error", duration=4)
 
-    @reactive.Effect
-    @reactive.event(input.btn_process_stock_minus)
-    def _proc_stock_file():
-        f = input.upload_stock_file()
-        if not f:
-            state.error_modal_message.set("Pilih file Stock Minus terlebih dahulu!")
-            state.show_error_modal.set(True)
-            return
-        
-        # Oper langsung file path dari temp folder shiny (tidak perlu fp.read() memakan RAM)
-        succ, msg = state.process_stock_minus_file(f[0]["datapath"], f[0]["name"])
-        if succ: 
-            state.show_success_modal.set(True)
-        else:
-            state.error_modal_message.set(msg)
-            state.show_error_modal.set(True)
-
+    
     @render.download(filename="Data_Minus_Awal.xlsx")
     def btn_dl_minus_awal():
         buf = io.BytesIO()

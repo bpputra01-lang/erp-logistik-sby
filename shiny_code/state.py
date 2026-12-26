@@ -76,6 +76,13 @@ class AppState:
         self._raw_df_set_up = pd.DataFrame()
         self._raw_df_need_adj = pd.DataFrame()
 
+        # Stock Minus (Google Spreadsheet)
+        self.sm_spreadsheet_id = "1ZC23E0aM1UL2wTAZnDYvJAQzojr6zW-TshNEsF65eHg"
+        self._sm_gsheet_xlsx_bytes = None
+        self._sm_gsheet_last_fetch = 0.0
+        self.sm_selected_branch = reactive.Value("JEZ SURABAYA")
+        self.sm_last_sync_time = reactive.Value("-")
+
         # Putaway System
         self.area_putaway = reactive.Value("")
         self.putaway_processed = reactive.Value(False)
@@ -1428,38 +1435,162 @@ class AppState:
         biaya = sum([safe_int(x.get("total_ongkir", 0)) for x in data])
         koli = sum([safe_int(x.get("total_koli", x.get("koli", 0))) for x in data])
         return f"Rp {(biaya / koli) if koli > 0 else 0:,.0f}"
-    # --- Stock Minus Processing (SUPER FAST & IMMUNE TO COLUMN SPACES) ---
-    def process_stock_minus_file(self, file_path_or_bytes, file_name: str):
+    # --- Stock Minus (Google Spreadsheet: Hanya Kolom A - K) ---
+    def _get_sm_workbook_xlsx(self, force_refresh: bool = True):
+        sheet_id = self.sm_spreadsheet_id
+        xlsx_bytes = None
+        if (not force_refresh) and self._sm_gsheet_xlsx_bytes and (time.time() - self._sm_gsheet_last_fetch < 300):
+            xlsx_bytes = self._sm_gsheet_xlsx_bytes
+        else:
+            try:
+                xlsx_bytes = self._download_gsheet_xlsx(sheet_id)
+                if xlsx_bytes:
+                    self._sm_gsheet_xlsx_bytes = xlsx_bytes
+                    self._sm_gsheet_last_fetch = time.time()
+            except Exception as e_dl:
+                print("SM XLSX GSheet download error:", e_dl)
+                xlsx_bytes = None
+
+        if not xlsx_bytes:
+            return None
+        return pd.ExcelFile(io.BytesIO(xlsx_bytes), engine="openpyxl")
+
+    async def load_stock_minus_from_gsheet_async(self, branch_name: str = None, force_refresh: bool = True):
+        """
+        Menarik data Stock Minus dari Google Spreadsheet:
+        1ZC23E0aM1UL2wTAZnDYvJAQzojr6zW-TshNEsF65eHg
+        Filter cabang: JEZ SURABAYA, JEZ SEMARANG, JEZ SIDOARJO.
+        Hanya mengambil Kolom A s/d Kolom K (11 kolom pertama).
+        """
         try:
-            # 1. Fast Excel Reader (Calamine engine jika ada, fallback openpyxl)
-            if isinstance(file_path_or_bytes, str):
-                source = file_path_or_bytes
-            else:
-                source = io.BytesIO(file_path_or_bytes)
+            import sys
 
-            if file_name.lower().endswith(('.xlsx', '.xls')):
-                try:
-                    df = pd.read_excel(source, engine="calamine")
-                except Exception:
-                    df = pd.read_excel(source, engine="openpyxl")
-            else:
-                df = pd.read_csv(source)
+            valid_branches = ["JEZ SURABAYA", "JEZ SEMARANG", "JEZ SIDOARJO"]
+            branch = str(branch_name or self.sm_selected_branch() or "JEZ SURABAYA").strip().upper()
+            if branch not in valid_branches:
+                branch = "JEZ SURABAYA"
 
+            self.sm_selected_branch.set(branch)
+            is_browser = (sys.platform == "emscripten")
+
+            df_raw = None
+            df_log = pd.DataFrame()
+            err_detail = ""
+
+            if is_browser:
+                df_raw, err_detail = await self._fetch_cs_tab_browser(self.sm_spreadsheet_id, branch, is_log_tab=False)
+                df_log, _ = await self._fetch_cs_tab_browser(self.sm_spreadsheet_id, "SNAPSHOT_LOG", is_log_tab=True)
+            else:
+                xl = self._get_sm_workbook_xlsx(force_refresh=force_refresh)
+                if xl is not None:
+                    matched_tab = next((s for s in xl.sheet_names if s.strip().upper() == branch), None)
+                    if matched_tab:
+                        df_raw = pd.read_excel(xl, sheet_name=matched_tab, dtype=str)
+                    matched_log = next((s for s in xl.sheet_names if s.strip().upper() == "SNAPSHOT_LOG"), None)
+                    if matched_log:
+                        df_log = pd.read_excel(xl, sheet_name=matched_log, dtype=str)
+
+                if df_raw is None:
+                    gid_map = self._fetch_cs_gid_map_sync(self.sm_spreadsheet_id)
+                    if gid_map and branch in gid_map:
+                        df_raw = self._read_cs_tab_sync(self.sm_spreadsheet_id, branch, gid_map, None, is_log_tab=False)
+                        if "SNAPSHOT_LOG" in gid_map:
+                            df_log = self._read_cs_tab_sync(self.sm_spreadsheet_id, "SNAPSHOT_LOG", gid_map, None, is_log_tab=True)
+
+                if df_raw is None:
+                    try:
+                        df_raw = self._fetch_gsheet_tab_gspread_fallback(self.sm_spreadsheet_id, branch)
+                        df_log_fb = self._fetch_gsheet_tab_gspread_fallback(self.sm_spreadsheet_id, "SNAPSHOT_LOG")
+                        if df_log_fb is not None:
+                            df_log = df_log_fb
+                    except Exception as e_fb:
+                        err_detail = str(e_fb)
+
+            if df_raw is None:
+                detail = f" Detail: {err_detail}" if err_detail else ""
+                return False, (
+                    f"Gagal membaca tab '{branch}' dari Google Spreadsheet ({self.sm_spreadsheet_id})! "
+                    f"Pastikan akses Share Spreadsheet 'Anyone with the link (Viewer)' aktif.{detail}"
+                )
+
+            # Ambil waktu update dari SNAPSHOT_LOG jika tersedia
+            sync_ts = ""
+            if df_log is not None and not df_log.empty:
+                df_l = df_log.copy()
+                df_l.columns = [str(c).strip().lower() for c in df_l.columns]
+                if "branch" in df_l.columns and "updated_at" in df_l.columns:
+                    m_log = df_l[df_l["branch"].fillna("").astype(str).str.strip().str.upper() == branch]
+                    if not m_log.empty:
+                        sync_ts = str(m_log["updated_at"].iloc[0]).strip()
+
+            wib_str = (f"{sync_ts} WIB" if sync_ts and "WIB" not in sync_ts.upper() else sync_ts) or datetime.now(WIB).strftime("%d/%m/%Y %H:%M:%S WIB")
+            self.sm_last_sync_time.set(wib_str)
+
+            # AMBIL HANYA KOLOM A SAMPAI KOLOM K (INDEX 0..10)
+            df_ak = df_raw.iloc[:, :11].copy()
+            return self._process_stock_minus_df(df_ak, branch_label=branch)
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            return False, f"Gagal memuat Stock Minus dari Spreadsheet: {e}"
+
+    def _process_stock_minus_df(self, df_in: pd.DataFrame, branch_label: str = ""):
+        try:
+            # Pastikan hanya Kolom A - K (maksimal 11 kolom)
+            df = df_in.iloc[:, :11].copy()
             df.columns = [str(c).strip().upper() for c in df.columns]
-            col_sku, col_bin = 'SKU', 'BIN'
-            col_qty = next((c for c in df.columns if 'QTY SYSTEM' in c or 'QTY SYS' in c), None)
-            if col_qty is None: 
-                return False, "Kolom 'QTY SYSTEM' tidak ditemukan!"
 
-            # 2. Vektorisasi kolom
-            df[col_qty] = pd.to_numeric(df[col_qty], errors='coerce').fillna(0)
-            df[col_sku] = df[col_sku].astype(str).str.strip().str.upper()
-            df[col_bin] = df[col_bin].astype(str).str.strip().str.upper()
+            if df.shape[1] < 10:
+                return False, f"Jumlah kolom kurang dari 10 (terdeteksi {df.shape[1]} kolom)!"
+
+            col_bin = 'BIN' if 'BIN' in df.columns else df.columns[1]
+            col_sku = 'SKU' if 'SKU' in df.columns else df.columns[2]
+            col_qty = next((c for c in df.columns if 'QTY SYSTEM' in c or 'QTY SYS' in c), None)
+            if col_qty is None:
+                col_qty = df.columns[9]
+
+            # Jika tab ada tetapi belum ada baris minus (0 baris)
+            if df.empty:
+                df_empty_ak = pd.DataFrame(columns=df.columns.tolist())
+                df_empty_setup = pd.DataFrame(columns=["BIN AWAL", "BIN TUJUAN", "SKU", "QUANTITY", "NOTES"])
+
+                self.total_qty_minus.set(0)
+                self.total_tercover.set(0)
+                self.total_sisa_adj.set(0)
+
+                self._raw_df_minus_awal = df_empty_ak.copy()
+                self._raw_df_set_up = df_empty_setup.copy()
+                self._raw_df_need_adj = df_empty_ak.copy()
+
+                self.df_minus_awal_headers.set(df_empty_ak.columns.tolist())
+                self.df_minus_awal_rows.set([])
+                self.df_set_up_headers.set(df_empty_setup.columns.tolist())
+                self.df_set_up_rows.set([])
+                self.df_need_adj_headers.set(df_empty_ak.columns.tolist())
+                self.df_need_adj_rows.set([])
+
+                self.stock_minus_processed.set(True)
+                lbl = f" ({branch_label})" if branch_label else ""
+                return True, f"Data Stock Minus{lbl} berhasil dimuat! (0 item minus)"
+
+            # Bersihkan tipe data
+            qty_num = pd.to_numeric(
+                df[col_qty].fillna("0").astype(str).str.strip().str.replace(",", "", regex=False),
+                errors='coerce'
+            ).fillna(0)
+            df[col_qty] = qty_num.apply(lambda x: int(x) if float(x).is_integer() else x)
+
+            df[col_sku] = (
+                df[col_sku].fillna("").astype(str).str.strip().str.upper()
+                .str.replace(r'\.0$', '', regex=True)
+            )
+            df[col_bin] = df[col_bin].fillna("").astype(str).str.strip().str.upper()
+
+            df = df[(df[col_sku] != "") & (df[col_sku] != "NAN") & (df[col_bin] != "")].copy()
 
             df_minus_awal = df[df[col_qty] < 0].copy()
             df_positif = df[df[col_qty] > 0]
 
-            # 3. Super Fast Inventory Dict via Series.items() (Aman dari spasi kolom)
             pos_agg = df_positif.groupby([col_sku, col_bin])[col_qty].sum()
             inventory = {}
             for (s, b), q in pos_agg.items():
@@ -1468,16 +1599,15 @@ class AppState:
                 inventory[s][b] = q
 
             prior_bins = [
-                "RAK ACC LT.1", "STAGGING INBOUND", "STAGGING OUTBOUND", 
-                "KARANTINA DC", "KARANTINA STORE 02", "STAGGING REFUND", 
-                "STAGING GAGAL QC", "STAGGING LT.3", "STAGGING OUTBOUND SEMARANG", 
+                "RAK ACC LT.1", "STAGGING INBOUND", "STAGGING OUTBOUND",
+                "KARANTINA DC", "KARANTINA STORE 02", "STAGGING REFUND",
+                "STAGING GAGAL QC", "STAGGING LT.3", "STAGGING OUTBOUND SEMARANG",
                 "STAGGING OUTBOUND SIDOARJO", "STAGGING LT.2", "LT.4"
             ]
-            
+
             set_up_results = []
             df_need_adj_list = []
 
-            # 4. Loop hanya pada baris MINUS dengan to_dict('records') (Aman dari spasi & instan)
             minus_records = df_minus_awal.to_dict(orient='records')
             for row in minus_records:
                 sku = row[col_sku]
@@ -1490,33 +1620,35 @@ class AppState:
                     while sisa_minus > 0:
                         bin_solusi = ""
                         if bin_asal == "TOKO":
-                            if sku_stock.get("STAGGING LT.2", 0) > 0: bin_solusi = "STAGGING LT.2"
-                            elif sku_stock.get("LT.2", 0) > 0: bin_solusi = "LT.2"
-                        elif bin_asal in ["STAGGING LT.2", "LT.2"] and sku_stock.get("TOKO", 0) > 0: 
+                            if sku_stock.get("STAGGING LT.2", 0) > 0:
+                                bin_solusi = "STAGGING LT.2"
+                            elif sku_stock.get("LT.2", 0) > 0:
+                                bin_solusi = "LT.2"
+                        elif bin_asal in ["STAGGING LT.2", "LT.2"] and sku_stock.get("TOKO", 0) > 0:
                             bin_solusi = "TOKO"
 
                         if not bin_solusi:
                             for b in prior_bins:
-                                if sku_stock.get(b, 0) > 0: 
+                                if sku_stock.get(b, 0) > 0:
                                     bin_solusi = b
                                     break
 
                         if not bin_solusi:
                             for b, q in sku_stock.items():
-                                if b != "REJECT DEFECT" and q > 0: 
+                                if b != "REJECT DEFECT" and q > 0:
                                     bin_solusi = b
                                     break
 
-                        if not bin_solusi: 
+                        if not bin_solusi:
                             break
                         else:
                             qty_tersedia = sku_stock[bin_solusi]
                             ambil = min(sisa_minus, qty_tersedia)
                             set_up_results.append({
-                                "BIN AWAL": bin_solusi, 
-                                "BIN TUJUAN": bin_asal, 
-                                "SKU": sku, 
-                                "QUANTITY": ambil, 
+                                "BIN AWAL": bin_solusi,
+                                "BIN TUJUAN": bin_asal,
+                                "SKU": sku,
+                                "QUANTITY": ambil,
                                 "NOTES": "STOCK MINUS"
                             })
                             sku_stock[bin_solusi] -= ambil
@@ -1527,11 +1659,11 @@ class AppState:
                     row_adj[col_qty] = -sisa_minus
                     df_need_adj_list.append(row_adj)
 
-            # 5. Bangun DataFrame Hasil
-            df_s = pd.DataFrame(set_up_results)
-            df_n = pd.DataFrame(df_need_adj_list)
+            setup_cols = ["BIN AWAL", "BIN TUJUAN", "SKU", "QUANTITY", "NOTES"]
+            df_s = pd.DataFrame(set_up_results) if set_up_results else pd.DataFrame(columns=setup_cols)
+            df_n = pd.DataFrame(df_need_adj_list) if df_need_adj_list else pd.DataFrame(columns=df.columns.tolist())
 
-            self.total_qty_minus.set(int(abs(df_minus_awal[col_qty].sum())))
+            self.total_qty_minus.set(int(abs(df_minus_awal[col_qty].sum())) if not df_minus_awal.empty else 0)
             self.total_tercover.set(int(df_s["QUANTITY"].sum()) if not df_s.empty else 0)
             self.total_sisa_adj.set(int(abs(df_n[col_qty].sum())) if not df_n.empty and col_qty in df_n.columns else 0)
 
@@ -1539,18 +1671,32 @@ class AppState:
             self._raw_df_set_up = df_s
             self._raw_df_need_adj = df_n
 
-            self.df_minus_awal_headers.set(df_minus_awal.columns.tolist() if not df_minus_awal.empty else [])
+            self.df_minus_awal_headers.set(df_minus_awal.columns.tolist())
             self.df_minus_awal_rows.set(df_minus_awal.fillna("").astype(str).values.tolist() if not df_minus_awal.empty else [])
-            self.df_set_up_headers.set(df_s.columns.tolist() if not df_s.empty else [])
+            self.df_set_up_headers.set(df_s.columns.tolist())
             self.df_set_up_rows.set(df_s.fillna("").astype(str).values.tolist() if not df_s.empty else [])
-            self.df_need_adj_headers.set(df_n.columns.tolist() if not df_n.empty else [])
+            self.df_need_adj_headers.set(df_n.columns.tolist())
             self.df_need_adj_rows.set(df_n.fillna("").astype(str).values.tolist() if not df_n.empty else [])
 
             self.stock_minus_processed.set(True)
-            return True, "Data Stock Minus berhasil diproses!"
+            lbl = f" ({branch_label})" if branch_label else ""
+            return True, f"Data Stock Minus{lbl} berhasil dimuat! ({len(df_minus_awal):,} baris minus, Kolom A-K)"
+        except Exception as e:
+            return False, f"Gagal memproses data Stock Minus: {e}"
+
+    def process_stock_minus_file(self, file_path_or_bytes, file_name: str):
+        try:
+            source = file_path_or_bytes if isinstance(file_path_or_bytes, str) else io.BytesIO(file_path_or_bytes)
+            if file_name.lower().endswith(('.xlsx', '.xls')):
+                try:
+                    df = pd.read_excel(source, engine="calamine", dtype=str)
+                except Exception:
+                    df = pd.read_excel(source, engine="openpyxl", dtype=str)
+            else:
+                df = pd.read_csv(source, dtype=str)
+            return self._process_stock_minus_df(df)
         except Exception as e:
             return False, f"Gagal memproses file: {e}"
-
             
     # --- Putaway Compare Processing ---
     def process_putaway_compare(self, ds_bytes: bytes, ds_name: str, asal_bytes: bytes, asal_name: str):

@@ -964,23 +964,51 @@ def compare_system_view(state: AppState):
     )
 
 # ==============================================================================
-# VIEW 2: STOCK MINUS (BERSIH & KEMBALI KE ASLI)
+# VIEW 2: STOCK MINUS (OTOMATIS GOOGLE SPREADSHEET KOLOM A-K + FILTER CABANG)
 # ==============================================================================
 def stock_minus_view(state: AppState):
-    return ui.div(
+    branch_choices = [
+        "JEZ SURABAYA",
+        "JEZ SEMARANG",
+        "JEZ SIDOARJO"
+    ]
+
+    with reactive.isolate():
+        cur_branch = state.sm_selected_branch()
+        if cur_branch not in branch_choices:
+            cur_branch = "JEZ SURABAYA"
+
+    header_section = ui.div(
         ui.div(
-            ui.span("Upload File STOCK MINUS", style="font-weight: bold; color: #1A202C; font-size: 14px; margin-bottom: 0.25rem; display: block;"),
             ui.div(
-                ui.input_file(
-                    "upload_stock_file", None, accept=[".xlsx", ".xls"], multiple=False, 
-                    button_label=ui.tags.span(ui.tags.i(class_="fa-solid fa-upload", style="margin-right: 6px; font-size: 14px;"), "Upload"), 
-                    placeholder="200MB per file • XLSX, XLS"
-                ), 
-                class_="reflex-upload-container"
+                ui.span("Pilih Cabang / Store:", style="font-size: 11px; font-weight: 800; color: #4A5568; margin-bottom: 2px; display: block;"),
+                ui.input_select(
+                    "sm_branch_selector", None,
+                    choices=branch_choices,
+                    selected=cur_branch,
+                    width="240px"
+                ),
+                style="display: flex; flex-direction: column;"
             ),
-            ui.output_ui("stock_minus_action_btn_ui"),
-            style="width: 100%; background: white; padding: 1.25rem; border-radius: 10px; border: 1px solid #E2E8F0; margin-bottom: 1.25rem;"
+            ui.div(
+                ui.output_ui("sm_header_status_ui"),
+                ui.tags.button(
+                    ui.tags.span(
+                        ui.tags.i(class_="fa-solid fa-arrows-rotate", style="margin-right: 6px; font-size: 14px;"),
+                        "SYNC DATA SPREADSHEET"
+                    ),
+                    onclick="window.showGlobalSpinner(); Shiny.setInputValue('btn_sync_stock_minus_gsheet', Math.random(), {priority: 'event'});",
+                    style="background: linear-gradient(135deg, #10B981 0%, #059669 100%); color: white; font-weight: 800; border: none; padding: 10px 20px; border-radius: 8px; cursor: pointer; font-size: 13px; box-shadow: 0 4px 12px rgba(16, 185, 129, 0.3); white-space: nowrap;"
+                ),
+                style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;"
+            ),
+            style="display: flex; justify-content: space-between; align-items: center; width: 100%; flex-wrap: wrap; gap: 12px;"
         ),
+        style="background: white; padding: 1.25rem 1.5rem; border-radius: 12px; border: 1px solid #E2E8F0; margin-bottom: 1.5rem; box-shadow: 0 2px 8px rgba(0,0,0,0.02);"
+    )
+
+    return ui.div(
+        header_section,
         ui.output_ui("stock_minus_results_container"),
         style="width: 100%; padding: 1rem;"
     )
