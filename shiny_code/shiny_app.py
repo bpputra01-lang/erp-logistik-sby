@@ -1257,18 +1257,6 @@ def server(input: Inputs, output: Outputs, session: Session):
             ("PERLU_CEK_MANUAL", getattr(state, "_raw_df_cs_manual", pd.DataFrame())),
         ]
         yield build_full_report_bytes(sheets_list)
-        
-    @reactive.Effect
-    @reactive.event(input.btn_refresh_ongkir_gsheet)
-    def _refresh_ongkir_gsheet():
-        succ, msg = state.load_ongkir_data(force_refresh=True)
-        ui.insert_ui(ui.tags.script("if (window.hideGlobalSpinner) window.hideGlobalSpinner();"), selector="head", where="beforeEnd")
-        if succ:
-            state.show_success_modal.set(True)
-            ui.notification_show(f"✅ {msg}", type="message", duration=4)
-        else:
-            state.error_modal_message.set(msg)
-            state.show_error_modal.set(True)
 
     @reactive.Effect
     @reactive.event(input.btn_refresh_ongkir_gsheet)
