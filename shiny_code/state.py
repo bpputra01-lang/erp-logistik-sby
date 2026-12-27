@@ -2435,6 +2435,53 @@ class AppState:
 
             preferred_sku_map = {}
             item_name_map = {}
+            attr_to_sku_map = {}
+
+            def norm_attr_val(val) -> str:
+                return re.sub(r"[^A-Z0-9]", "", str(val or "").upper())
+
+            def register_sku_attr(sku_key: str, brand_val: str, name_val: str, var_val: str):
+                if not sku_key:
+                    return
+                b_n = norm_attr_val(brand_val)
+                n_n = norm_attr_val(name_val)
+                v_n = norm_attr_val(var_val)
+                if not n_n:
+                    return
+                full_art_n = n_n if (b_n and n_n.startswith(b_n)) else f"{b_n}{n_n}"
+                for k in [
+                    (full_art_n, v_n),
+                    (n_n, v_n),
+                    (b_n, n_n, v_n),
+                ]:
+                    if k not in attr_to_sku_map:
+                        attr_to_sku_map[k] = sku_key
+
+            def lookup_sku_by_attr(brand_val: str, art_val: str, color_val: str, size_val: str) -> str:
+                b_n = norm_attr_val(brand_val)
+                a_n = norm_attr_val(art_val)
+                c_n = norm_attr_val(color_val)
+                s_n = norm_attr_val(size_val)
+                if not a_n:
+                    return ""
+                full_art_n = a_n if (b_n and a_n.startswith(b_n)) else f"{b_n}{a_n}"
+                candidates = [
+                    (full_art_n, f"{c_n}{s_n}"),
+                    (full_art_n, f"{s_n}{c_n}"),
+                    (a_n, f"{c_n}{s_n}"),
+                    (a_n, f"{s_n}{c_n}"),
+                    (b_n, a_n, f"{c_n}{s_n}"),
+                    (b_n, a_n, f"{s_n}{c_n}"),
+                    (f"{full_art_n}{c_n}", s_n),
+                    (f"{a_n}{c_n}", s_n),
+                    (full_art_n, s_n),
+                    (a_n, s_n),
+                    (b_n, a_n, s_n),
+                ]
+                for cand in candidates:
+                    if cand in attr_to_sku_map:
+                        return attr_to_sku_map[cand]
+                return ""
 
             def register_sku_meta(sku_raw: str, name_val: str = ""):
                 s_c = clean_sku_val(sku_raw)
@@ -2459,14 +2506,16 @@ class AppState:
                 q_raw = df_stk[qty_col_name] if qty_col_name else df_stk.iloc[:, 9]
                 q_ser = to_num_series(q_raw)
 
+                br_ser = get_col_flex(df_stk, ["BRAND", "MERK"], ["BRAND", "MERK"], 3).fillna("").astype(str).str.strip()
                 nm_ser = get_col_flex(df_stk, ["ITEM NAME", "ARTIKEL"], ["ITEM NAME", "ARTIKEL"], 4).fillna("").astype(str).str.strip()
                 vr_ser = get_col_flex(df_stk, ["VARIANT", "SIZE"], ["VARIANT", "SIZE"], 5).fillna("").astype(str).str.strip()
 
-                for s_v, nm_v, vr_v in zip(s_ser, nm_ser, vr_ser):
+                for s_v, br_v, nm_v, vr_v in zip(s_ser, br_ser, nm_ser, vr_ser):
                     if not s_v:
                         continue
                     full_nm = f"{nm_v} [{vr_v}]" if (vr_v and vr_v not in ("-", "NAN", "NONE")) else nm_v
                     register_sku_meta(s_v, full_nm)
+                    register_sku_attr(norm_sku_key(s_v), br_v, nm_v, vr_v)
 
                 df_m = pd.DataFrame({"SKU_KEY": s_ser.apply(norm_sku_key), "QTY": q_ser})
                 df_m = df_m[df_m["SKU_KEY"] != ""]
@@ -2497,10 +2546,34 @@ class AppState:
 
             df_tfin_clean = pd.DataFrame(columns=["NO_TF", "SKU_KEY", "BIN", "QTY"])
             if df_tfin_raw is not None and not df_tfin_raw.empty and not discrepancies.empty:
-                ti_no = get_col_flex(df_tfin_raw, ["NO TF"], ["NO TF"], 0).fillna("-").astype(str).str.strip()
-                ti_sku = get_col_flex(df_tfin_raw, ["SKU"], ["SKU", "BARCODE"], 3).apply(norm_sku_key)
-                ti_bin = get_col_flex(df_tfin_raw, ["BIN"], ["BIN"], 5).apply(clean_bin_val)
-                ti_qty = to_num_series(get_col_flex(df_tfin_raw, ["QTY TF"], ["QTY TF"], 6))
+                tfin_cols_up = {str(c).strip().upper() for c in df_tfin_raw.columns}
+                is_new_tfin_format = ("KODE" in tfin_cols_up or "QTY TERIMA" in tfin_cols_up)
+
+                if is_new_tfin_format:
+                    ti_no = get_col_flex(df_tfin_raw, ["KODE", "NO TF"], ["KODE", "NO TF"], 1).fillna("-").astype(str).str.strip()
+                    ti_qty = to_num_series(get_col_flex(df_tfin_raw, ["QTY TERIMA", "QTY TF"], ["QTY TERIMA", "QTY"], 8))
+                    if "BIN" in tfin_cols_up:
+                        ti_bin = get_col_flex(df_tfin_raw, ["BIN"], ["BIN"], 5).apply(clean_bin_val)
+                    else:
+                        ti_bin = pd.Series("TF_IN", index=df_tfin_raw.index)
+
+                    if "SKU" in tfin_cols_up or "BARCODE" in tfin_cols_up:
+                        ti_sku = get_col_flex(df_tfin_raw, ["SKU", "BARCODE"], ["SKU", "BARCODE"], 3).apply(norm_sku_key)
+                    else:
+                        ti_brand = get_col_flex(df_tfin_raw, ["BRAND"], ["BRAND"], 4).fillna("").astype(str)
+                        ti_art = get_col_flex(df_tfin_raw, ["ARTIKEL", "ITEM NAME"], ["ARTIKEL", "ITEM NAME"], 5).fillna("").astype(str)
+                        ti_color = get_col_flex(df_tfin_raw, ["WARNA", "COLOR"], ["WARNA", "COLOR"], 6).fillna("").astype(str)
+                        ti_size = get_col_flex(df_tfin_raw, ["SIZE", "VARIANT"], ["SIZE", "VARIANT"], 7).fillna("").astype(str)
+                        ti_sku = pd.Series(
+                            [lookup_sku_by_attr(b, a, c, sz) for b, a, c, sz in zip(ti_brand, ti_art, ti_color, ti_size)],
+                            index=df_tfin_raw.index
+                        )
+                else:
+                    ti_no = get_col_flex(df_tfin_raw, ["NO TF"], ["NO TF"], 0).fillna("-").astype(str).str.strip()
+                    ti_sku = get_col_flex(df_tfin_raw, ["SKU"], ["SKU", "BARCODE"], 3).apply(norm_sku_key)
+                    ti_bin = get_col_flex(df_tfin_raw, ["BIN"], ["BIN"], 5).apply(clean_bin_val)
+                    ti_qty = to_num_series(get_col_flex(df_tfin_raw, ["QTY TF"], ["QTY TF"], 6))
+
                 df_tfin_clean = pd.DataFrame({"NO_TF": ti_no, "SKU_KEY": ti_sku, "BIN": ti_bin, "QTY": ti_qty})
                 df_tfin_clean = df_tfin_clean[(df_tfin_clean["SKU_KEY"] != "") & (df_tfin_clean["QTY"] > 0)]
 
