@@ -2444,18 +2444,29 @@ class AppState:
                 if not sku_key:
                     return
                 b_n = norm_attr_val(brand_val)
-                n_n = norm_attr_val(name_val)
+                raw_name = str(name_val or "").strip()
+                n_n = norm_attr_val(raw_name)
                 v_n = norm_attr_val(var_val)
                 if not n_n:
                     return
-                full_art_n = n_n if (b_n and n_n.startswith(b_n)) else f"{b_n}{n_n}"
-                for k in [
-                    (full_art_n, v_n),
-                    (n_n, v_n),
-                    (b_n, n_n, v_n),
-                ]:
-                    if k not in attr_to_sku_map:
-                        attr_to_sku_map[k] = sku_key
+
+                name_variants = [n_n]
+                # Lepas kode produk di depan ITEM NAME (misal: "11010115 HORIZON FG - BLACK/SILVER")
+                parts = raw_name.split(None, 1)
+                if len(parts) == 2:
+                    n_no_code = norm_attr_val(parts[1])
+                    if n_no_code and n_no_code not in name_variants:
+                        name_variants.append(n_no_code)
+
+                for nm_v in name_variants:
+                    full_art_n = nm_v if (b_n and nm_v.startswith(b_n)) else f"{b_n}{nm_v}"
+                    for k in [
+                        (full_art_n, v_n),
+                        (nm_v, v_n),
+                        (b_n, nm_v, v_n),
+                    ]:
+                        if k not in attr_to_sku_map:
+                            attr_to_sku_map[k] = sku_key
 
             def lookup_sku_by_attr(brand_val: str, art_val: str, color_val: str, size_val: str) -> str:
                 b_n = norm_attr_val(brand_val)
@@ -2551,23 +2562,32 @@ class AppState:
 
                 if is_new_tfin_format:
                     ti_no = get_col_flex(df_tfin_raw, ["KODE", "NO TF"], ["KODE", "NO TF"], 1).fillna("-").astype(str).str.strip()
-                    ti_qty = to_num_series(get_col_flex(df_tfin_raw, ["QTY TERIMA", "QTY TF"], ["QTY TERIMA", "QTY"], 8))
+                    ti_qty = to_num_series(get_col_flex(df_tfin_raw, ["QTY TERIMA", "QTY TF"], ["QTY TERIMA", "QTY"], 9))
                     if "BIN" in tfin_cols_up:
                         ti_bin = get_col_flex(df_tfin_raw, ["BIN"], ["BIN"], 5).apply(clean_bin_val)
                     else:
                         ti_bin = pd.Series("TF_IN", index=df_tfin_raw.index)
 
                     if "SKU" in tfin_cols_up or "BARCODE" in tfin_cols_up:
-                        ti_sku = get_col_flex(df_tfin_raw, ["SKU", "BARCODE"], ["SKU", "BARCODE"], 3).apply(norm_sku_key)
+                        ti_sku_col = get_col_flex(df_tfin_raw, ["SKU", "BARCODE"], ["SKU", "BARCODE"], 4).apply(norm_sku_key)
                     else:
-                        ti_brand = get_col_flex(df_tfin_raw, ["BRAND"], ["BRAND"], 4).fillna("").astype(str)
-                        ti_art = get_col_flex(df_tfin_raw, ["ARTIKEL", "ITEM NAME"], ["ARTIKEL", "ITEM NAME"], 5).fillna("").astype(str)
-                        ti_color = get_col_flex(df_tfin_raw, ["WARNA", "COLOR"], ["WARNA", "COLOR"], 6).fillna("").astype(str)
-                        ti_size = get_col_flex(df_tfin_raw, ["SIZE", "VARIANT"], ["SIZE", "VARIANT"], 7).fillna("").astype(str)
+                        ti_sku_col = pd.Series("", index=df_tfin_raw.index)
+
+                    # Jika ada baris TF IN yang kolom SKU-nya masih blank, fallback lookup ke Stock BEFORE + AFTER
+                    if (ti_sku_col == "").any():
+                        ti_brand = get_col_flex(df_tfin_raw, ["BRAND"], ["BRAND"], 5).fillna("").astype(str)
+                        ti_art = get_col_flex(df_tfin_raw, ["ARTIKEL", "ITEM NAME"], ["ARTIKEL", "ITEM NAME"], 6).fillna("").astype(str)
+                        ti_color = get_col_flex(df_tfin_raw, ["WARNA", "COLOR"], ["WARNA", "COLOR"], 7).fillna("").astype(str)
+                        ti_size = get_col_flex(df_tfin_raw, ["SIZE", "VARIANT"], ["SIZE", "VARIANT"], 8).fillna("").astype(str)
                         ti_sku = pd.Series(
-                            [lookup_sku_by_attr(b, a, c, sz) for b, a, c, sz in zip(ti_brand, ti_art, ti_color, ti_size)],
+                            [
+                                s_raw if s_raw else lookup_sku_by_attr(b, a, c, sz)
+                                for s_raw, b, a, c, sz in zip(ti_sku_col, ti_brand, ti_art, ti_color, ti_size)
+                            ],
                             index=df_tfin_raw.index
                         )
+                    else:
+                        ti_sku = ti_sku_col
                 else:
                     ti_no = get_col_flex(df_tfin_raw, ["NO TF"], ["NO TF"], 0).fillna("-").astype(str).str.strip()
                     ti_sku = get_col_flex(df_tfin_raw, ["SKU"], ["SKU", "BARCODE"], 3).apply(norm_sku_key)
