@@ -14753,9 +14753,6 @@ class AppState:
     # ==========================================================================
     # LOGIKA RELOC KOLI TO KOLI (DARI SUPABASE stock_live_cache)
     # ==========================================================================
-    # ==========================================================================
-    # LOGIKA RELOC KOLI TO KOLI (GOOGLE SPREADSHEET + DELTA VS PREV)
-    # ==========================================================================
     def _parse_reloc_koli_df(self, df_all: pd.DataFrame):
         """Mengolah DataFrame stok gabungan menjadi (df_bin_base, df_items_kl12, df_other_base)."""
         import re
@@ -14785,7 +14782,8 @@ class AppState:
         })
 
         mask_koli = df_clean["BIN"].str.contains(r"KL|KOLI", na=False, regex=True)
-        df_koli = df_clean[mask_koli & (df_clean["QTY"] > 0)].copy()
+        mask_sub_koli = df_clean["SUB KATEGORI"].isin(["SHOES", "SANDALS", "SANDAL"])
+        df_koli = df_clean[mask_koli & mask_sub_koli & (df_clean["QTY"] > 0)].copy()
 
         if df_koli.empty:
             return pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
