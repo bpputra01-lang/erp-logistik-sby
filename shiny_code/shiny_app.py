@@ -3553,10 +3553,9 @@ def server(input: Inputs, output: Outputs, session: Session):
                 style="display: flex; flex-direction: column; width: 100%; height: 100%;"
             )
 
-        c_log    = get_balance_color(state.bs_perc_logistik())
-        c_off    = get_balance_color(state.bs_perc_offline())
-        c_on_reg = "#38BDF8"
-        c_on_hub = "#818CF8"
+        c_log = get_balance_color(state.bs_perc_logistik())
+        c_off = get_balance_color(state.bs_perc_offline())
+        c_onl = get_balance_color(state.bs_perc_online())
 
         # Strip 1: Logistik
         inb_wait = state.bs_inb_wait_log_pcs()
@@ -3573,36 +3572,22 @@ def server(input: Inputs, output: Outputs, session: Session):
         )
         off_strip_col = "#F59E0B" if over_pcs > 0 else "#10B981"
 
-        # Strip 3: Online Reguler
-        onr_over_pcs = state.bs_over_onl_reg_pcs()
-        onr_over_sku = state.bs_over_onl_reg_sku()
-        onr_ratio = state.bs_ratio_onl_reg_raw()
-        if onr_over_pcs > 0:
-            onr_strip = f"📦 Kegemukan: +{onr_over_pcs:,} PCS ({onr_over_sku:,} SKU) • Rasio: {onr_ratio:.1f}%"
-            onr_strip_col = "#F59E0B"
-        elif state.bs_qty_online_reg() > 0:
-            onr_strip = f"📊 Rasio: {onr_ratio:.1f}% • 0 over-stock"
-            onr_strip_col = "#10B981"
+        # Strip 3: Online (Gabungan jadi 1 dari STOCK ONLINE HUB SBY)
+        onl_over_pcs = state.bs_over_onl_pcs()
+        onl_over_sku = state.bs_over_onl_sku()
+        onl_ratio = state.bs_ratio_onl_raw()
+        if onl_over_pcs > 0:
+            onl_strip = f"📦 Kegemukan: +{onl_over_pcs:,} PCS ({onl_over_sku:,} SKU) • Rasio: {onl_ratio:.1f}%"
+            onl_strip_col = "#F59E0B"
+        elif state.bs_qty_online() > 0:
+            onl_strip = f"📊 Total: {state.bs_qty_online():,} PCS • Rasio: {onl_ratio:.1f}% • 0 over-stock"
+            onl_strip_col = "#10B981"
         else:
-            onr_strip = "📭 0 PCS di BIN Online Reguler"
-            onr_strip_col = "#718096"
-
-        # Strip 4: Hub Online
-        onh_over_pcs = state.bs_over_onl_hub_pcs()
-        onh_over_sku = state.bs_over_onl_hub_sku()
-        onh_ratio = state.bs_ratio_onl_hub_raw()
-        if onh_over_pcs > 0:
-            onh_strip = f"📦 Kegemukan: +{onh_over_pcs:,} PCS ({onh_over_sku:,} SKU) • Rasio: {onh_ratio:.1f}%"
-            onh_strip_col = "#F59E0B"
-        elif state.bs_qty_online_hub() > 0:
-            onh_strip = f"📊 Rasio: {onh_ratio:.1f}% • 0 over-stock"
-            onh_strip_col = "#10B981"
-        else:
-            onh_strip = "📭 0 PCS di Hub Online"
-            onh_strip_col = "#718096"
+            onl_strip = "📭 0 PCS di STOCK ONLINE HUB SBY"
+            onl_strip_col = "#718096"
 
         return ui.div(
-            # BARIS 1: 4 CARD BALANCE AREA (SEMUA PAKAI SUBSTRIP & TINGGI SEJAJAR)
+            # BARIS 1: 3 CARD BALANCE AREA (LOGISTIK, OFFLINE, ONLINE GABUNGAN)
             ui.div(
                 card_with_substrip(
                     dark_metric_box_with_delta("📦 BALANCE AREA LOGISTIK", f"{state.bs_perc_logistik():.1f}%", state.bs_delta_logistik(), "%", c_log),
@@ -3613,21 +3598,17 @@ def server(input: Inputs, output: Outputs, session: Session):
                     c_off, off_strip, off_strip_col
                 ),
                 card_with_substrip(
-                    dark_metric_box_with_delta(f"🌐 BALANCE ONLINE REGULER ({state.bs_qty_online_reg():,} PCS)", f"{state.bs_perc_online_reg():.1f}%", state.bs_delta_online_reg(), "%", c_on_reg),
-                    c_on_reg, onr_strip, onr_strip_col
+                    dark_metric_box_with_delta(f"🌐 BALANCE AREA ONLINE ({state.bs_qty_online():,} PCS)", f"{state.bs_perc_online():.1f}%", state.bs_delta_online(), "%", c_onl),
+                    c_onl, onl_strip, onl_strip_col
                 ),
-                card_with_substrip(
-                    dark_metric_box_with_delta(f"🏢 BALANCE HUB ONLINE ({state.bs_qty_online_hub():,} PCS)", f"{state.bs_perc_online_hub():.1f}%", state.bs_delta_online_hub(), "%", c_on_hub),
-                    c_on_hub, onh_strip, onh_strip_col
-                ),
-                style="display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 1rem; width: 100%; margin-bottom: 1rem; align-items: stretch;"
+                style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 1rem; width: 100%; margin-bottom: 1rem; align-items: stretch;"
             ),
             # BARIS 2: DEFISIT SKU & VOLUME
             ui.div(
                 dark_metric_box("📦 TOTAL UNIQUE SKU", f"{state.bs_total_sku():,} SKU", "#3182CE"),
                 dark_metric_box("🔢 TOTAL QTY STOCK", f"{state.bs_total_stock():,} PCS", "#C5A059"),
                 dark_metric_box_with_delta("🏪 DEFISIT OFFLINE", f"{state.bs_sku_need_off():,} SKU", state.bs_delta_need_off(), " SKU", "#DD6B20", invert_color=True),
-                dark_metric_box_with_delta("💻 DEFISIT ONLINE (TOTAL)", f"{state.bs_sku_need_on():,} SKU", state.bs_delta_need_on(), " SKU", "#3182CE", invert_color=True),
+                dark_metric_box_with_delta("💻 DEFISIT ONLINE", f"{state.bs_sku_need_on():,} SKU", state.bs_delta_need_on(), " SKU", "#3182CE", invert_color=True),
                 dark_metric_box_with_delta("🚚 DEFISIT LOGISTIK (DARI INB)", f"{state.bs_sku_need_log():,} SKU", state.bs_delta_need_log(), " SKU", "#805AD5", invert_color=True),
                 style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 1rem; width: 100%; margin-bottom: 1.25rem;"
             )
@@ -3816,9 +3797,8 @@ def server(input: Inputs, output: Outputs, session: Session):
         area_cards = ui.div(
             render_area_card("LOG", "AREA LOGISTIK (LOG & RSN)", "📦", "#C5A059"),
             render_area_card("OFF", "AREA OFFLINE (BIN OFF)", "🏪", "#DD6B20"),
-            render_area_card("ONL_REG", "ONLINE REGULER (BIN ONL)", "🌐", "#38BDF8"),
-            render_area_card("ONL_HUB", "HUB ONLINE (ONLINE HUB SBY)", "🏢", "#818CF8"),
-            style="display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 1rem; width: 100%; margin-bottom: 1.25rem;"
+            render_area_card("ONL", "AREA ONLINE (STOCK ONLINE HUB SBY)", "🌐", "#38BDF8"),
+            style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 1rem; width: 100%; margin-bottom: 1.25rem;"
         )
 
         filter_opts = [

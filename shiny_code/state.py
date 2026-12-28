@@ -573,23 +573,16 @@ class AppState:
         self.bs_perc_online = reactive.Value(0.0)
         self.bs_perc_overall = reactive.Value(0.0)
 
-        # 🌟 TAMBAHKAN INI (Variabel Online Reguler & Hub Online yang sebelumnya hilang):
-        self.bs_perc_online_reg = reactive.Value(0.0)
-        self.bs_perc_online_hub = reactive.Value(0.0)
-        self.bs_qty_online_reg = reactive.Value(0)
-        self.bs_qty_online_hub = reactive.Value(0)
+        self.bs_qty_online = reactive.Value(0)
 
         self.bs_over_off_pcs = reactive.Value(0)
         self.bs_over_off_sku = reactive.Value(0)
         self.bs_ratio_off_raw = reactive.Value(0.0)
         self.bs_inb_wait_log_pcs = reactive.Value(0)
 
-        self.bs_over_onl_reg_pcs = reactive.Value(0)
-        self.bs_over_onl_reg_sku = reactive.Value(0)
-        self.bs_ratio_onl_reg_raw = reactive.Value(0.0)
-        self.bs_over_onl_hub_pcs = reactive.Value(0)
-        self.bs_over_onl_hub_sku = reactive.Value(0)
-        self.bs_ratio_onl_hub_raw = reactive.Value(0.0)
+        self.bs_over_onl_pcs = reactive.Value(0)
+        self.bs_over_onl_sku = reactive.Value(0)
+        self.bs_ratio_onl_raw = reactive.Value(0.0)
         
         self.bs_category_list = reactive.Value([])     
         self.bs_selected_categories = reactive.Value([])
@@ -999,10 +992,6 @@ class AppState:
         self.bs_delta_logistik = reactive.Value(0.0)
         self.bs_delta_offline = reactive.Value(0.0)
         self.bs_delta_online = reactive.Value(0.0)
-        
-        # 🌟 TAMBAHKAN INI (Delta Online Reguler & Hub Online):
-        self.bs_delta_online_reg = reactive.Value(0.0)
-        self.bs_delta_online_hub = reactive.Value(0.0)
         
         self.bs_delta_need_off = reactive.Value(0)
         self.bs_delta_need_on = reactive.Value(0)
@@ -7641,8 +7630,10 @@ class AppState:
             df_sby_std["_SOURCE_AREA"] = "SURABAYA"
             stk_parts = [df_sby_std]
 
-            # Tarik STOCK ONLINE HUB SBY
+            # Tarik STOCK ONLINE HUB SBY (fallback STOCK ONLINE HUB)
             df_hub_raw = self._read_gsheet_tab_df(xl, "STOCK ONLINE HUB SBY")
+            if df_hub_raw.empty:
+                df_hub_raw = self._read_gsheet_tab_df(xl, "STOCK ONLINE HUB")
             has_hub_curr = False
             if not df_hub_raw.empty:
                 df_hub_std = self._standardize_to_manual_excel_format(df_hub_raw)
@@ -7666,6 +7657,8 @@ class AppState:
                     prev_parts.append(df_prev_std)
 
             df_hub_prev_raw = self._read_gsheet_tab_df(xl, "STOCK ONLINE HUB SBY PREV")
+            if df_hub_prev_raw.empty:
+                df_hub_prev_raw = self._read_gsheet_tab_df(xl, "STOCK ONLINE HUB PREV")
             if not df_hub_prev_raw.empty:
                 df_hub_prev_std = self._standardize_to_manual_excel_format(df_hub_prev_raw)
                 if not df_hub_prev_std.empty:
@@ -7679,6 +7672,8 @@ class AppState:
             # Tarik SALES SURABAYA, SALES ONLINE HUB SBY & INSTOCK SURABAYA
             df_sls_sby = self._read_gsheet_tab_df(xl, "SALES SURABAYA")
             df_sls_hub = self._read_gsheet_tab_df(xl, "SALES ONLINE HUB SBY")
+            if df_sls_hub is None or df_sls_hub.empty:
+                df_sls_hub = self._read_gsheet_tab_df(xl, "SALES ONLINE HUB")
             df_instock_sby = self._read_gsheet_tab_df(xl, "INSTOCK SURABAYA")
             if df_instock_sby is None or df_instock_sby.empty:
                 df_instock_sby = self._read_gsheet_tab_df(xl, "INSTOCK")
@@ -7810,27 +7805,22 @@ class AppState:
         is_hard_excl = bin_upper.str.contains(excl_hard_pattern, na=False, regex=True)
         is_inb_mask = bin_upper.str.contains(r"INB|INBOUND", na=False, regex=True) & (~is_hard_excl)
 
-        df_stk['IS_ONL_REG'] = (~is_hard_excl) & (~is_inb_mask) & (~is_from_onl_hub) & bin_upper.str.contains('ONL', na=False)
-        df_stk['IS_ONL_HUB'] = (~is_hard_excl) & (~is_inb_mask) & is_from_onl_hub
-        df_stk['IS_ONL']     = df_stk['IS_ONL_REG'] | df_stk['IS_ONL_HUB']
-
+        # Online digabung jadi 1 (dari sheet STOCK ONLINE HUB SBY + BIN ONL bila ada)
+        df_stk['IS_ONL'] = (~is_hard_excl) & (~is_inb_mask) & (is_from_onl_hub | bin_upper.str.contains('ONL', na=False))
         df_stk['IS_OFF'] = (~is_hard_excl) & (~is_inb_mask) & (~df_stk['IS_ONL']) & bin_upper.str.contains('OFF', na=False)
         df_stk['IS_LOG'] = (~is_hard_excl) & (~is_inb_mask) & (~df_stk['IS_ONL']) & (~df_stk['IS_OFF'])
 
         df_stk['AREA_TAG'] = np.where(
             is_inb_mask, 'INB',
-            np.where(df_stk['IS_ONL_HUB'], 'ONL_HUB',
-                     np.where(df_stk['IS_ONL_REG'], 'ONL_REG',
-                              np.where(df_stk['IS_OFF'], 'OFF',
-                                       np.where(df_stk['IS_LOG'], 'LOG', 'EXCL'))))
+            np.where(df_stk['IS_ONL'], 'ONL',
+                     np.where(df_stk['IS_OFF'], 'OFF',
+                              np.where(df_stk['IS_LOG'], 'LOG', 'EXCL')))
         )
 
-        df_stk['QTY_LOG']     = np.where(df_stk['IS_LOG'], df_stk['QTY_POS'], 0)
-        df_stk['QTY_OFF']     = np.where(df_stk['IS_OFF'], df_stk['QTY_POS'], 0)
-        df_stk['QTY_ONL_REG'] = np.where(df_stk['IS_ONL_REG'], df_stk['QTY_POS'], 0)
-        df_stk['QTY_ONL_HUB'] = np.where(df_stk['IS_ONL_HUB'], df_stk['QTY_POS'], 0)
-        df_stk['QTY_ONL']     = np.where(df_stk['IS_ONL'], df_stk['QTY_POS'], 0)
-        df_stk['QTY_INB']     = np.where(is_inb_mask, df_stk['QTY_POS'], 0)
+        df_stk['QTY_LOG'] = np.where(df_stk['IS_LOG'], df_stk['QTY_POS'], 0)
+        df_stk['QTY_OFF'] = np.where(df_stk['IS_OFF'], df_stk['QTY_POS'], 0)
+        df_stk['QTY_ONL'] = np.where(df_stk['IS_ONL'], df_stk['QTY_POS'], 0)
+        df_stk['QTY_INB'] = np.where(is_inb_mask, df_stk['QTY_POS'], 0)
 
         sku_meta_brand = df_stk.drop_duplicates('SKU').set_index('SKU')['BRAND'].to_dict()
         sku_meta_name  = df_stk.drop_duplicates('SKU').set_index('SKU')['ITEM_NAME'].to_dict()
@@ -7841,8 +7831,6 @@ class AppState:
             QTY_INB=('QTY_INB', 'sum'),
             QTY_LOG=('QTY_LOG', 'sum'),
             QTY_OFF=('QTY_OFF', 'sum'),
-            QTY_ONL_REG=('QTY_ONL_REG', 'sum'),
-            QTY_ONL_HUB=('QTY_ONL_HUB', 'sum'),
             QTY_ONL=('QTY_ONL', 'sum'),
             TOTAL_STOK=('QTY_POS', 'sum')
         )
@@ -7856,9 +7844,9 @@ class AppState:
             a = str(r['AREA_TAG'])
             q = to_int(r['QTY_POS'])
             sku_bins_map.setdefault(s, []).append({'BIN': b, 'AREA': a, 'QTY': q})
-            if a in ('LOG', 'OFF', 'ONL_REG', 'ONL_HUB'):
+            if a in ('LOG', 'OFF', 'ONL'):
                 if s not in sku_area_bins_detail:
-                    sku_area_bins_detail[s] = {'LOG': {}, 'OFF': {}, 'ONL_REG': {}, 'ONL_HUB': {}}
+                    sku_area_bins_detail[s] = {'LOG': {}, 'OFF': {}, 'ONL': {}}
                 sku_area_bins_detail[s][a][b] = sku_area_bins_detail[s][a].get(b, 0) + q
 
         snap_skus = {}
@@ -7869,8 +7857,6 @@ class AppState:
             q_log = to_int(r_sku['QTY_LOG'])
             q_off = to_int(r_sku['QTY_OFF'])
             q_inb = to_int(r_sku['QTY_INB'])
-            q_onl_reg = to_int(r_sku['QTY_ONL_REG'])
-            q_onl_hub = to_int(r_sku['QTY_ONL_HUB'])
             q_onl = to_int(r_sku['QTY_ONL'])
             tot_stk = to_int(r_sku['TOTAL_STOK'])
 
@@ -7951,14 +7937,14 @@ class AppState:
 
             sub_kat = sku_meta_sub.get(sku, "-")
             nm_brg = sku_meta_name.get(sku, "-")
-            b_det = sku_area_bins_detail.get(sku, {'LOG': {}, 'OFF': {}, 'ONL_REG': {}, 'ONL_HUB': {}})
+            b_det = sku_area_bins_detail.get(sku, {'LOG': {}, 'OFF': {}, 'ONL': {}})
 
             snap_skus[sku] = {
                 "n": nm_brg, "c": sub_kat,
-                "inb": q_inb, "l": q_log, "f": q_off, "or": q_onl_reg, "oh": q_onl_hub, "o": q_onl, "t": tot_stk,
+                "inb": q_inb, "l": q_log, "f": q_off, "o": q_onl, "t": tot_stk,
                 "sf": s_off, "io": i_off, "so": s_onl,
                 "tl": tgt_log, "tf": tgt_off, "to": tgt_onl,
-                "bl": b_det['LOG'], "bf": b_det['OFF'], "bor": b_det['ONL_REG'], "boh": b_det['ONL_HUB']
+                "bl": b_det['LOG'], "bf": b_det['OFF'], "bo": b_det['ONL']
             }
 
             sku_targets_info[sku] = {
@@ -7966,7 +7952,7 @@ class AppState:
                 "name": nm_brg,
                 "size": sku_meta_size.get(sku, "-"),
                 "sub": sub_kat,
-                "q_inb": q_inb, "q_log": q_log, "q_off": q_off, "q_onl_reg": q_onl_reg, "q_onl_hub": q_onl_hub, "q_onl": q_onl,
+                "q_inb": q_inb, "q_log": q_log, "q_off": q_off, "q_onl": q_onl,
                 "tot_stk": tot_stk, "s_off": s_off, "i_off": i_off, "eff_off": eff_off, "s_onl": s_onl,
                 "klasifikasi": klasifikasi,
                 "tgt_log": tgt_log, "tgt_off": tgt_off, "tgt_onl": tgt_onl
@@ -8013,10 +7999,10 @@ class AppState:
             if df_stk_raw.empty:
                 return False, "Data stok kosong!"
 
-            # 1. Baca Data Sales SURABAYA + tambahkan seluruh Sales ONLINE HUB SBY ke SALES_ONL
+            # 1. Baca Sales: SALES_OFFLINE dari SALES SURABAYA; SALES_ONLINE = SALES_ONLINE (SURABAYA) + SALES_ONLINE (ONLINE HUB SBY)
             sales_agg = {}
 
-            def merge_sales_df(df_s, force_to_online: bool = False):
+            def merge_sales_df(df_s, online_only: bool = False):
                 if df_s is None or df_s.empty:
                     return
                 s_cols = [str(c).strip().upper() for c in df_s.columns]
@@ -8039,16 +8025,18 @@ class AppState:
                     if s_code not in sales_agg:
                         sales_agg[s_code] = {'SALES_OFF': 0, 'SALES_ONL': 0, 'TOTAL_SALES': 0}
 
-                    if force_to_online:
-                        sales_agg[s_code]['SALES_ONL'] += s_tot
-                        sales_agg[s_code]['TOTAL_SALES'] += s_tot
+                    if online_only:
+                        # Khusus SALES ONLINE HUB SBY: ambil kolom SALES_ONLINE saja (abaikan SALES_OFFLINE)
+                        onl_val = s_onl if col_onl_s else s_tot
+                        sales_agg[s_code]['SALES_ONL'] += onl_val
+                        sales_agg[s_code]['TOTAL_SALES'] += onl_val
                     else:
                         sales_agg[s_code]['SALES_OFF'] += s_off
                         sales_agg[s_code]['SALES_ONL'] += s_onl
-                        sales_agg[s_code]['TOTAL_SALES'] += s_tot
+                        sales_agg[s_code]['TOTAL_SALES'] += (s_off + s_onl)
 
-            merge_sales_df(df_sls_raw, force_to_online=False)
-            merge_sales_df(df_sls_hub, force_to_online=True)
+            merge_sales_df(df_sls_raw, online_only=False)
+            merge_sales_df(df_sls_hub, online_only=True)
 
             sales_norm_map = {}
             for s_code, data in sales_agg.items():
@@ -8112,9 +8100,7 @@ class AppState:
                     "QTY INB": info["q_inb"],
                     "QTY LOG": info["q_log"],
                     "QTY OFF": info["q_off"],
-                    "QTY ONL REG": info["q_onl_reg"],
-                    "QTY HUB ONL": info["q_onl_hub"],
-                    "QTY ONL TOTAL": info["q_onl"],
+                    "QTY ONL": info["q_onl"],
                     "TOTAL STOK": info["tot_stk"],
                     "SALES OFFLINE": info["s_off"],
                     "INSTOCK OFFLINE": info["i_off"],
@@ -8263,7 +8249,7 @@ class AppState:
         self.df_bs_analysis_rows.set(df_disp.fillna("").astype(str).values.tolist() if not df_disp.empty else [])
 
     def _compute_tab3_analysis(self, selected_cats: list):
-        """Analisa detail Tab 3 terpisah untuk LOG, OFF, ONL_REG, dan ONL_HUB"""
+        """Analisa detail Tab 3 terpisah untuk LOG, OFF, dan ONL (gabungan dari STOCK ONLINE HUB SBY)"""
         curr_snap = self._curr_bs_snapshot
         prev_snap = self._prev_bs_snapshot
         if not curr_snap or "skus" not in curr_snap:
@@ -8298,23 +8284,18 @@ class AppState:
 
         area_acc = {
             ak: {"prev_qty": 0, "curr_qty": 0, "prev_tgt": 0, "curr_tgt": 0, "stock_in": 0, "stock_out": 0, "sales_inc": 0, "in_skus": 0, "out_skus": 0, "total_sales": 0}
-            for ak in ("LOG", "OFF", "ONL_REG", "ONL_HUB")
+            for ak in ("LOG", "OFF", "ONL")
         }
 
         detail_records = []
 
         for sku in filtered_keys:
-            empty_rec = {"n": "-", "c": "-", "l": 0, "f": 0, "or": 0, "oh": 0, "o": 0, "t": 0, "sf": 0, "so": 0, "tl": 0, "tf": 0, "to": 0, "bl": {}, "bf": {}, "bor": {}, "boh": {}}
+            empty_rec = {"n": "-", "c": "-", "l": 0, "f": 0, "o": 0, "t": 0, "sf": 0, "io": 0, "so": 0, "tl": 0, "tf": 0, "to": 0, "bl": {}, "bf": {}, "bo": {}}
             c = {**empty_rec, **curr_skus.get(sku, {})}
             p = {**empty_rec, **prev_skus.get(sku, {})}
 
             nm = c["n"] if c["n"] and c["n"] != "-" else p["n"]
             sub = c["c"] if c["c"] and c["c"] != "-" else p["c"]
-
-            c_or = c.get("or", 0)
-            c_oh = c.get("oh", 0)
-            p_or = p.get("or", 0)
-            p_oh = p.get("oh", 0)
 
             area_acc["LOG"]["curr_qty"] += c["l"]
             area_acc["LOG"]["prev_qty"] += p["l"]
@@ -8328,23 +8309,16 @@ class AppState:
             area_acc["OFF"]["prev_tgt"] += p["tf"]
             area_acc["OFF"]["total_sales"] += c["sf"]
 
-            area_acc["ONL_REG"]["curr_qty"] += c_or
-            area_acc["ONL_REG"]["prev_qty"] += p_or
-            area_acc["ONL_REG"]["curr_tgt"] += c["to"]
-            area_acc["ONL_REG"]["prev_tgt"] += p["to"]
-            area_acc["ONL_REG"]["total_sales"] += c["so"]
-
-            area_acc["ONL_HUB"]["curr_qty"] += c_oh
-            area_acc["ONL_HUB"]["prev_qty"] += p_oh
-            area_acc["ONL_HUB"]["curr_tgt"] += c["to"]
-            area_acc["ONL_HUB"]["prev_tgt"] += p["to"]
-            area_acc["ONL_HUB"]["total_sales"] += c["so"]
+            area_acc["ONL"]["curr_qty"] += c["o"]
+            area_acc["ONL"]["prev_qty"] += p["o"]
+            area_acc["ONL"]["curr_tgt"] += c["to"]
+            area_acc["ONL"]["prev_tgt"] += p["to"]
+            area_acc["ONL"]["total_sales"] += c["so"]
 
             if has_prev:
                 d_log = c["l"] - p["l"]
                 d_off = c["f"] - p["f"]
-                d_or = c_or - p_or
-                d_oh = c_oh - p_oh
+                d_onl = c["o"] - p["o"]
                 d_tot = c["t"] - p["t"]
                 d_s_off = c["sf"] - p["sf"]
                 d_s_onl = c["so"] - p["so"]
@@ -8354,8 +8328,7 @@ class AppState:
                     area_acc["OFF"]["sales_inc"] += d_s_off
                     area_acc["LOG"]["sales_inc"] += d_s_off
                 if d_s_onl > 0:
-                    area_acc["ONL_REG"]["sales_inc"] += d_s_onl
-                    area_acc["ONL_HUB"]["sales_inc"] += d_s_onl
+                    area_acc["ONL"]["sales_inc"] += d_s_onl
                     area_acc["LOG"]["sales_inc"] += d_s_onl
 
                 def diff_bins(prev_b: dict, curr_b: dict):
@@ -8368,13 +8341,9 @@ class AppState:
 
                 in_log, out_log = diff_bins(p.get("bl", {}), c.get("bl", {}))
                 in_off, out_off = diff_bins(p.get("bf", {}), c.get("bf", {}))
-                in_or, out_or   = diff_bins(p.get("bor", {}), c.get("bor", {}))
-                in_oh, out_oh   = diff_bins(p.get("boh", {}), c.get("boh", {}))
+                in_onl, out_onl = diff_bins(p.get("bo", {}), c.get("bo", {}))
 
-                for ak, ins_l, outs_l in [
-                    ("LOG", in_log, out_log), ("OFF", in_off, out_off),
-                    ("ONL_REG", in_or, out_or), ("ONL_HUB", in_oh, out_oh)
-                ]:
+                for ak, ins_l, outs_l in [("LOG", in_log, out_log), ("OFF", in_off, out_off), ("ONL", in_onl, out_onl)]:
                     s_in = sum(q for _, q in ins_l)
                     s_out = sum(q for _, q in outs_l)
                     if s_in > 0:
@@ -8384,7 +8353,7 @@ class AppState:
                         area_acc[ak]["stock_out"] += s_out
                         area_acc[ak]["out_skus"] += 1
 
-                if d_log == 0 and d_off == 0 and d_or == 0 and d_oh == 0 and d_s_off == 0 and d_s_onl == 0:
+                if d_log == 0 and d_off == 0 and d_onl == 0 and d_s_off == 0 and d_s_onl == 0:
                     continue
 
                 bin_notes = []
@@ -8392,13 +8361,11 @@ class AppState:
                 if out_log: bin_notes.append("LOG Keluar: " + ", ".join([f"{b}(-{q})" for b, q in out_log]))
                 if in_off: bin_notes.append("OFF Masuk: " + ", ".join([f"{b}(+{q})" for b, q in in_off]))
                 if out_off: bin_notes.append("OFF Keluar: " + ", ".join([f"{b}(-{q})" for b, q in out_off]))
-                if in_or: bin_notes.append("ONL Reg Masuk: " + ", ".join([f"{b}(+{q})" for b, q in in_or]))
-                if out_or: bin_notes.append("ONL Reg Keluar: " + ", ".join([f"{b}(-{q})" for b, q in out_or]))
-                if in_oh: bin_notes.append("HUB ONL Masuk: " + ", ".join([f"{b}(+{q})" for b, q in in_oh]))
-                if out_oh: bin_notes.append("HUB ONL Keluar: " + ", ".join([f"{b}(-{q})" for b, q in out_oh]))
+                if in_onl: bin_notes.append("ONL Masuk: " + ", ".join([f"{b}(+{q})" for b, q in in_onl]))
+                if out_onl: bin_notes.append("ONL Keluar: " + ", ".join([f"{b}(-{q})" for b, q in out_onl]))
 
                 reasons, tags = [], set()
-                for lbl_a, ins_l in [("LOG", in_log), ("OFF", in_off), ("ONL REGULER", in_or), ("HUB ONLINE", in_oh)]:
+                for lbl_a, ins_l in [("LOG", in_log), ("OFF", in_off), ("ONL", in_onl)]:
                     tot_in = sum(q for _, q in ins_l)
                     if tot_in > 0:
                         reasons.append(f"Ada stock masuk di BIN {lbl_a} (+{tot_in} pcs)")
@@ -8408,23 +8375,22 @@ class AppState:
                     reasons.append(f"Penjualan Offline (+{d_s_off} pcs)" + (f" membuat BIN OFF turun ({d_off} pcs)" if d_off < 0 else ""))
                     tags.add("TURUN_SALES")
                 if d_s_onl > 0:
-                    reasons.append(f"Penjualan Online (+{d_s_onl} pcs)" + (f" (ONL Reg {d_or:+d}, HUB ONL {d_oh:+d})" if (d_or < 0 or d_oh < 0) else ""))
+                    reasons.append(f"Penjualan Online (+{d_s_onl} pcs)" + (f" membuat BIN ONL turun ({d_onl} pcs)" if d_onl < 0 else ""))
                     tags.add("TURUN_SALES")
 
                 if d_tot < 0 and d_s_tot <= 0:
                     areas_down = []
                     if d_log < 0: areas_down.append(f"LOG({d_log})")
                     if d_off < 0: areas_down.append(f"OFF({d_off})")
-                    if d_or < 0: areas_down.append(f"ONL_REG({d_or})")
-                    if d_oh < 0: areas_down.append(f"HUB_ONL({d_oh})")
+                    if d_onl < 0: areas_down.append(f"ONL({d_onl})")
                     reasons.append(f"Stok menurun di {', '.join(areas_down)} tanpa penjualan baru (mutasi keluar / pindah BIN)")
                     tags.add("TURUN_NON_SALES")
 
-                if d_tot == 0 and (d_log != 0 or d_off != 0 or d_or != 0 or d_oh != 0):
+                if d_tot == 0 and (d_log != 0 or d_off != 0 or d_onl != 0):
                     tags.add("GESER_AREA")
                     reasons.append("Pergeseran stok antar area BIN (total stok tetap)")
 
-                arah = f"📈 MENINGKAT (+{d_tot})" if d_tot > 0 else (f"📉 MENURUN ({d_tot})" if d_tot < 0 else ("🔄 GESER AREA" if (d_log != 0 or d_off != 0 or d_or != 0 or d_oh != 0) else "🛒 UPDATE SALES"))
+                arah = f"📈 MENINGKAT (+{d_tot})" if d_tot > 0 else (f"📉 MENURUN ({d_tot})" if d_tot < 0 else ("🔄 GESER AREA" if (d_log != 0 or d_off != 0 or d_onl != 0) else "🛒 UPDATE SALES"))
 
                 detail_records.append({
                     "SKU": sku,
@@ -8433,20 +8399,19 @@ class AppState:
                     "ARAH PERUBAHAN": arah,
                     "LOG (PREV ➔ NOW)": f"{p['l']} ➔ {c['l']} ({d_log:+d})",
                     "OFF (PREV ➔ NOW)": f"{p['f']} ➔ {c['f']} ({d_off:+d})",
-                    "ONL REG (PREV ➔ NOW)": f"{p_or} ➔ {c_or} ({d_or:+d})",
-                    "HUB ONL (PREV ➔ NOW)": f"{p_oh} ➔ {c_oh} ({d_oh:+d})",
+                    "ONL (PREV ➔ NOW)": f"{p['o']} ➔ {c['o']} ({d_onl:+d})",
                     "SALES OFF": f"{p['sf']} ➔ {c['sf']} ({d_s_off:+d})",
                     "SALES ONL": f"{p['so']} ➔ {c['so']} ({d_s_onl:+d})",
                     "DETAIL BIN BERUBAH": " | ".join(bin_notes) if bin_notes else "-",
                     "ANALISA PENYEBAB": "; ".join(reasons) if reasons else "-",
                     "_TAGS": ",".join(sorted(tags)),
-                    "_ABS_MOVE": abs(d_tot) + abs(d_log) + abs(d_off) + abs(d_or) + abs(d_oh) + abs(d_s_tot)
+                    "_ABS_MOVE": abs(d_tot) + abs(d_log) + abs(d_off) + abs(d_onl) + abs(d_s_tot)
                 })
             else:
                 diff_l = c["l"] - c["tl"]
                 diff_f = c["f"] - c["tf"]
-                diff_o = (c_or + c_oh) - c["to"]
-                if diff_l == 0 and diff_f == 0 and diff_o == 0 and c_or == 0 and c_oh == 0:
+                diff_o = c["o"] - c["to"]
+                if diff_l == 0 and diff_f == 0 and diff_o == 0:
                     continue
 
                 reasons, tags = [], set()
@@ -8459,10 +8424,10 @@ class AppState:
 
                 if diff_o < 0:
                     tags.add("TURUN_SALES" if c["so"] > 0 else "TURUN_NON_SALES")
-                    reasons.append(f"Online (Reg {c_or} + HUB {c_oh}) kurang {abs(diff_o)} pcs dari Target {c['to']}")
+                    reasons.append(f"Stok Online kurang {abs(diff_o)} pcs (Stok {c['o']} vs Target {c['to']}, Sales ONL: {c['so']} pcs)")
                 elif diff_o > 0:
                     tags.add("STOCK_MASUK")
-                    reasons.append(f"Online surplus +{diff_o} pcs (ONL Reg: {c_or}, HUB ONL: {c_oh} vs Target {c['to']})")
+                    reasons.append(f"Stok Online surplus +{diff_o} pcs di atas target")
 
                 if diff_l < 0:
                     tags.add("STOCK_MASUK")
@@ -8474,8 +8439,7 @@ class AppState:
                 bins_now = []
                 if c.get("bl"): bins_now.append("LOG: " + ", ".join([f"{b}({q})" for b, q in list(c["bl"].items())[:2]]))
                 if c.get("bf"): bins_now.append("OFF: " + ", ".join([f"{b}({q})" for b, q in list(c["bf"].items())[:2]]))
-                if c.get("bor"): bins_now.append("ONL REG: " + ", ".join([f"{b}({q})" for b, q in list(c["bor"].items())[:2]]))
-                if c.get("boh"): bins_now.append("HUB ONL: " + ", ".join([f"{b}({q})" for b, q in list(c["boh"].items())[:2]]))
+                if c.get("bo"): bins_now.append("ONL: " + ", ".join([f"{b}({q})" for b, q in list(c["bo"].items())[:2]]))
 
                 detail_records.append({
                     "SKU": sku,
@@ -8484,9 +8448,7 @@ class AppState:
                     "ARAH PERUBAHAN": "⚠️ DEFISIT AREA" if (diff_f < 0 or diff_o < 0 or diff_l < 0) else "📦 SURPLUS AREA",
                     "LOG (STOK / TGT)": f"{c['l']} / {c['tl']} ({diff_l:+d})",
                     "OFF (STOK / TGT)": f"{c['f']} / {c['tf']} ({diff_f:+d})",
-                    "ONL REG": str(c_or),
-                    "HUB ONL": str(c_oh),
-                    "TGT ONL": str(c["to"]),
+                    "ONL (STOK / TGT)": f"{c['o']} / {c['to']} ({diff_o:+d})",
                     "SALES OFF": str(c["sf"]),
                     "SALES ONL": str(c["so"]),
                     "POSISI BIN SAAT INI": " | ".join(bins_now) if bins_now else "-",
@@ -8496,7 +8458,7 @@ class AppState:
                 })
 
         area_summary = {}
-        for ak in ("LOG", "OFF", "ONL_REG", "ONL_HUB"):
+        for ak in ("LOG", "OFF", "ONL"):
             st = area_acc[ak]
             curr_pct = round((st["curr_qty"] / st["curr_tgt"] * 100.0), 1) if st["curr_tgt"] > 0 else 0.0
             prev_pct = round((st["prev_qty"] / st["prev_tgt"] * 100.0), 1) if (has_prev and st["prev_tgt"] > 0) else curr_pct
@@ -8521,7 +8483,7 @@ class AppState:
         self._apply_tab3_display_filter()
 
     def _apply_combined_bs_filters(self):
-        """Kalkulasi Metrik Tab 1, Tab 2, dan Tab 3: Logistik berbasis ketersediaan INB, Offline capped + info kegemukan"""
+        """Kalkulasi Metrik Tab 1, Tab 2, dan Tab 3 (Online digabung jadi 1)."""
         if self._raw_df_bs_alloc_base.empty:
             return
 
@@ -8551,21 +8513,17 @@ class AppState:
                        (df_refill["QTY LOG"] != 0) & (df_refill["QTY LOG"] != "0")
             df_refill = df_refill[mask_log].copy()
 
-        col_onl_tot = "QTY ONL TOTAL" if "QTY ONL TOTAL" in df_alloc.columns else "QTY ONL"
-
         tot_sku = len(df_alloc)
         tot_stk = int(df_alloc["TOTAL STOK"].sum()) if not df_alloc.empty else 0
 
-        tot_qty_off     = int(df_alloc["QTY OFF"].sum()) if not df_alloc.empty else 0
-        tot_qty_onl_reg = int(df_alloc["QTY ONL REG"].sum()) if (not df_alloc.empty and "QTY ONL REG" in df_alloc.columns) else 0
-        tot_qty_onl_hub = int(df_alloc["QTY HUB ONL"].sum()) if (not df_alloc.empty and "QTY HUB ONL" in df_alloc.columns) else 0
-        tot_qty_onl     = tot_qty_onl_reg + tot_qty_onl_hub
+        tot_qty_off = int(df_alloc["QTY OFF"].sum()) if not df_alloc.empty else 0
+        tot_qty_onl = int(df_alloc["QTY ONL"].sum()) if not df_alloc.empty else 0
 
         tot_tgt_off = int(df_alloc["TARGET OFF"].sum()) if not df_alloc.empty else 0
         tot_tgt_onl = int(df_alloc["TARGET ONL"].sum()) if not df_alloc.empty else 0
         tot_tgt_log = int(df_alloc["TARGET LOG"].sum()) if not df_alloc.empty else 0
 
-        # 1. LOGISTIK: Hanya dianggap defisit jika ada stok tertahan di INB yang belum dipindah ke LOG
+        # 1. LOGISTIK
         if not df_alloc.empty and "QTY INB" in df_alloc.columns:
             need_log_arr = np.maximum(0, df_alloc["TARGET LOG"].values - df_alloc["QTY LOG"].values)
             inb_wait_arr = np.minimum(need_log_arr, df_alloc["QTY INB"].values)
@@ -8580,40 +8538,25 @@ class AppState:
         else:
             perc_log = 0.0
 
-        # 2. OFFLINE & ONLINE: Capped per SKU (max 100%) + catat kegemukan/over-stock di Offline
-        cap_off     = int(np.minimum(df_alloc["QTY OFF"], df_alloc["TARGET OFF"]).sum()) if not df_alloc.empty else 0
-        cap_onl_reg = int(np.minimum(df_alloc["QTY ONL REG"], df_alloc["TARGET ONL"]).sum()) if (not df_alloc.empty and "QTY ONL REG" in df_alloc.columns) else 0
-        cap_onl_hub = int(np.minimum(df_alloc["QTY HUB ONL"], df_alloc["TARGET ONL"]).sum()) if (not df_alloc.empty and "QTY HUB ONL" in df_alloc.columns) else 0
-        cap_onl     = int(np.minimum(df_alloc[col_onl_tot], df_alloc["TARGET ONL"]).sum()) if not df_alloc.empty else 0
+        # 2. OFFLINE & ONLINE (Gabungan)
+        cap_off = int(np.minimum(df_alloc["QTY OFF"], df_alloc["TARGET OFF"]).sum()) if not df_alloc.empty else 0
+        cap_onl = int(np.minimum(df_alloc["QTY ONL"], df_alloc["TARGET ONL"]).sum()) if not df_alloc.empty else 0
 
-        perc_off     = round((cap_off / tot_tgt_off * 100.0), 1) if tot_tgt_off > 0 else 0.0
-        perc_on_reg  = round((cap_onl_reg / tot_tgt_onl * 100.0), 1) if tot_tgt_onl > 0 else 0.0
-        perc_on_hub  = round((cap_onl_hub / tot_tgt_onl * 100.0), 1) if tot_tgt_onl > 0 else 0.0
-        perc_on      = round((cap_onl / tot_tgt_onl * 100.0), 1) if tot_tgt_onl > 0 else 0.0
+        perc_off = round((cap_off / tot_tgt_off * 100.0), 1) if tot_tgt_off > 0 else 0.0
+        perc_on  = round((cap_onl / tot_tgt_onl * 100.0), 1) if tot_tgt_onl > 0 else 0.0
 
         over_off_arr  = np.maximum(0, df_alloc["QTY OFF"].values - df_alloc["TARGET OFF"].values) if not df_alloc.empty else np.array([])
         over_off_pcs  = int(over_off_arr.sum()) if len(over_off_arr) > 0 else 0
         over_off_sku  = int((over_off_arr > 0).sum()) if len(over_off_arr) > 0 else 0
         ratio_off_raw = round((tot_qty_off / tot_tgt_off * 100.0), 1) if tot_tgt_off > 0 else 0.0
 
-        if not df_alloc.empty and "QTY ONL REG" in df_alloc.columns:
-            over_onl_reg_arr = np.maximum(0, df_alloc["QTY ONL REG"].values - df_alloc["TARGET ONL"].values)
-            over_onl_reg_pcs = int(over_onl_reg_arr.sum())
-            over_onl_reg_sku = int((over_onl_reg_arr > 0).sum())
-        else:
-            over_onl_reg_pcs, over_onl_reg_sku = 0, 0
-        ratio_onl_reg_raw = round((tot_qty_onl_reg / tot_tgt_onl * 100.0), 1) if tot_tgt_onl > 0 else 0.0
-
-        if not df_alloc.empty and "QTY HUB ONL" in df_alloc.columns:
-            over_onl_hub_arr = np.maximum(0, df_alloc["QTY HUB ONL"].values - df_alloc["TARGET ONL"].values)
-            over_onl_hub_pcs = int(over_onl_hub_arr.sum())
-            over_onl_hub_sku = int((over_onl_hub_arr > 0).sum())
-        else:
-            over_onl_hub_pcs, over_onl_hub_sku = 0, 0
-        ratio_onl_hub_raw = round((tot_qty_onl_hub / tot_tgt_onl * 100.0), 1) if tot_tgt_onl > 0 else 0.0
+        over_onl_arr  = np.maximum(0, df_alloc["QTY ONL"].values - df_alloc["TARGET ONL"].values) if not df_alloc.empty else np.array([])
+        over_onl_pcs  = int(over_onl_arr.sum()) if len(over_onl_arr) > 0 else 0
+        over_onl_sku  = int((over_onl_arr > 0).sum()) if len(over_onl_arr) > 0 else 0
+        ratio_onl_raw = round((tot_qty_onl / tot_tgt_onl * 100.0), 1) if tot_tgt_onl > 0 else 0.0
 
         defisit_off = sum(1 for _, r in df_alloc.iterrows() if r["TARGET OFF"] > r["QTY OFF"])
-        defisit_onl = sum(1 for _, r in df_alloc.iterrows() if r["TARGET ONL"] > r[col_onl_tot])
+        defisit_onl = sum(1 for _, r in df_alloc.iterrows() if r["TARGET ONL"] > r["QTY ONL"])
 
         self.bs_total_sku.set(tot_sku)
         self.bs_total_stock.set(tot_stk)
@@ -8622,10 +8565,7 @@ class AppState:
         self.bs_sku_need_log.set(defisit_log)
         self.bs_perc_offline.set(perc_off)
         self.bs_perc_online.set(perc_on)
-        self.bs_perc_online_reg.set(perc_on_reg)
-        self.bs_perc_online_hub.set(perc_on_hub)
-        self.bs_qty_online_reg.set(tot_qty_onl_reg)
-        self.bs_qty_online_hub.set(tot_qty_onl_hub)
+        self.bs_qty_online.set(tot_qty_onl)
         self.bs_perc_logistik.set(perc_log)
         self.bs_qty_refill_total.set(len(df_refill))
         self.bs_over_off_pcs.set(over_off_pcs)
@@ -8633,12 +8573,9 @@ class AppState:
         self.bs_ratio_off_raw.set(ratio_off_raw)
         self.bs_inb_wait_log_pcs.set(inb_wait_pcs)
 
-        self.bs_over_onl_reg_pcs.set(over_onl_reg_pcs)
-        self.bs_over_onl_reg_sku.set(over_onl_reg_sku)
-        self.bs_ratio_onl_reg_raw.set(ratio_onl_reg_raw)
-        self.bs_over_onl_hub_pcs.set(over_onl_hub_pcs)
-        self.bs_over_onl_hub_sku.set(over_onl_hub_sku)
-        self.bs_ratio_onl_hub_raw.set(ratio_onl_hub_raw)
+        self.bs_over_onl_pcs.set(over_onl_pcs)
+        self.bs_over_onl_sku.set(over_onl_sku)
+        self.bs_ratio_onl_raw.set(ratio_onl_raw)
 
         self._compute_tab3_analysis(selected_cats)
 
@@ -8650,10 +8587,8 @@ class AppState:
                 v for v in prev_skus.values()
                 if not selected_clean or str(v.get("c", "")).upper() in selected_clean
             ]
-            p_q_off     = sum(min(v.get("f", 0), v.get("tf", 0)) for v in p_vals)
-            p_q_onl_reg = sum(min(v.get("or", 0), v.get("to", 0)) for v in p_vals)
-            p_q_onl_hub = sum(min(v.get("oh", 0), v.get("to", 0)) for v in p_vals)
-            p_q_onl     = sum(min(v.get("o", 0), v.get("to", 0)) for v in p_vals)
+            p_q_off = sum(min(v.get("f", 0), v.get("tf", 0)) for v in p_vals)
+            p_q_onl = sum(min(v.get("o", 0), v.get("to", 0)) for v in p_vals)
 
             p_t_off = sum(v.get("tf", 0) for v in p_vals)
             p_t_onl = sum(v.get("to", 0) for v in p_vals)
@@ -8666,19 +8601,15 @@ class AppState:
             p_inb_wait_pcs = sum(p_inb_wait_arr)
             p_def_log = sum(1 for x in p_inb_wait_arr if x > 0)
 
-            p_perc_off     = round((p_q_off / p_t_off * 100.0), 1) if p_t_off > 0 else 0.0
-            p_perc_onl_reg = round((p_q_onl_reg / p_t_onl * 100.0), 1) if p_t_onl > 0 else 0.0
-            p_perc_onl_hub = round((p_q_onl_hub / p_t_onl * 100.0), 1) if p_t_onl > 0 else 0.0
-            p_perc_onl     = round((p_q_onl / p_t_onl * 100.0), 1) if p_t_onl > 0 else 0.0
-            p_perc_log     = round(max(0.0, (p_t_log - p_inb_wait_pcs) / p_t_log * 100.0), 1) if p_t_log > 0 else (100.0 if (p_vals and p_inb_wait_pcs == 0) else 0.0)
+            p_perc_off = round((p_q_off / p_t_off * 100.0), 1) if p_t_off > 0 else 0.0
+            p_perc_onl = round((p_q_onl / p_t_onl * 100.0), 1) if p_t_onl > 0 else 0.0
+            p_perc_log = round(max(0.0, (p_t_log - p_inb_wait_pcs) / p_t_log * 100.0), 1) if p_t_log > 0 else (100.0 if (p_vals and p_inb_wait_pcs == 0) else 0.0)
 
             p_def_off = sum(1 for v in p_vals if v.get("tf", 0) > v.get("f", 0))
             p_def_onl = sum(1 for v in p_vals if v.get("to", 0) > v.get("o", 0))
 
             self.bs_delta_offline.set(round(perc_off - p_perc_off, 1))
             self.bs_delta_online.set(round(perc_on - p_perc_onl, 1))
-            self.bs_delta_online_reg.set(round(perc_on_reg - p_perc_onl_reg, 1))
-            self.bs_delta_online_hub.set(round(perc_on_hub - p_perc_onl_hub, 1))
             self.bs_delta_logistik.set(round(perc_log - p_perc_log, 1))
             self.bs_delta_need_off.set(int(defisit_off - p_def_off))
             self.bs_delta_need_on.set(int(defisit_onl - p_def_onl))
@@ -8687,8 +8618,6 @@ class AppState:
         else:
             self.bs_delta_offline.set(0.0)
             self.bs_delta_online.set(0.0)
-            self.bs_delta_online_reg.set(0.0)
-            self.bs_delta_online_hub.set(0.0)
             self.bs_delta_logistik.set(0.0)
             self.bs_delta_need_off.set(0)
             self.bs_delta_need_on.set(0)
