@@ -8168,20 +8168,37 @@ class AppState:
                                 "BRAND": info["brand"],
                                 "ITEM NAME": info["name"],
                                 "SIZE": info["size"],
-                                "QTY LOG": alloc_log,
-                                "QTY OFF": alloc_off,
-                                "QTY ONL": alloc_onl
+                                "TOTAL REFILL LOG": alloc_log,
+                                "CURRENT STOCK LOG": info["q_log"],
+                                "TOTAL REFILL OFF": alloc_off,
+                                "CURRENT STOCK OFF": info["q_off"],
+                                "TOTAL REFILL ONL": alloc_onl,
+                                "CURRENT STOCK ONL": info["q_onl"]
                             })
                 elif rem_log == "NO REFILL" and rem_off == "NO REFILL" and rem_onl == "NO REFILL":
                     default_bin = bins_available[0]['BIN'] if bins_available else "BIN RAK"
                     tab2_rows.append({
-                        "BIN": default_bin, "SKU": sku, "BRAND": info["brand"],
-                        "ITEM NAME": info["name"], "SIZE": info["size"],
-                        "QTY LOG": "NO REFILL", "QTY OFF": "NO REFILL", "QTY ONL": "NO REFILL"
+                        "BIN": default_bin,
+                        "SKU": sku,
+                        "BRAND": info["brand"],
+                        "ITEM NAME": info["name"],
+                        "SIZE": info["size"],
+                        "TOTAL REFILL LOG": "NO REFILL",
+                        "CURRENT STOCK LOG": info["q_log"],
+                        "TOTAL REFILL OFF": "NO REFILL",
+                        "CURRENT STOCK OFF": info["q_off"],
+                        "TOTAL REFILL ONL": "NO REFILL",
+                        "CURRENT STOCK ONL": info["q_onl"]
                     })
 
+            tab2_cols = [
+                "BIN", "SKU", "BRAND", "ITEM NAME", "SIZE",
+                "TOTAL REFILL LOG", "CURRENT STOCK LOG",
+                "TOTAL REFILL OFF", "CURRENT STOCK OFF",
+                "TOTAL REFILL ONL", "CURRENT STOCK ONL"
+            ]
             df_tab1 = pd.DataFrame(tab1_rows)
-            df_tab2 = pd.DataFrame(tab2_rows)
+            df_tab2 = pd.DataFrame(tab2_rows, columns=tab2_cols) if tab2_rows else pd.DataFrame(columns=tab2_cols)
 
             unique_cats = sorted([str(c).strip().upper() for c in df_tab1["SUB KATEGORI"].unique() if pd.notna(c) and str(c).strip() not in ("", "NAN", "NONE", "UNKNOWN", "-")])
             self.bs_category_list.set(unique_cats)
@@ -8506,18 +8523,19 @@ class AppState:
                 skus_valid = set(df_alloc["SKU"].unique())
                 df_refill = df_refill[df_refill["SKU"].isin(skus_valid)].copy()
 
-        if selected_area == "AREA OFFLINE":
-            mask_off = (df_refill["QTY OFF"].astype(str).str.upper() != "NO REFILL") & \
-                       (df_refill["QTY OFF"] != 0) & (df_refill["QTY OFF"] != "0")
-            df_refill = df_refill[mask_off].copy()
-        elif selected_area == "AREA ONLINE":
-            mask_onl = (df_refill["QTY ONL"].astype(str).str.upper() != "NO REFILL") & \
-                       (df_refill["QTY ONL"] != 0) & (df_refill["QTY ONL"] != "0")
-            df_refill = df_refill[mask_onl].copy()
-        elif selected_area == "AREA LOGISTIK":
-            mask_log = (df_refill["QTY LOG"].astype(str).str.upper() != "NO REFILL") & \
-                       (df_refill["QTY LOG"] != 0) & (df_refill["QTY LOG"] != "0")
-            df_refill = df_refill[mask_log].copy()
+        if not df_refill.empty:
+            if selected_area == "AREA OFFLINE":
+                mask_off = (df_refill["TOTAL REFILL OFF"].astype(str).str.upper() != "NO REFILL") & \
+                           (df_refill["TOTAL REFILL OFF"] != 0) & (df_refill["TOTAL REFILL OFF"] != "0")
+                df_refill = df_refill[mask_off].copy()
+            elif selected_area == "AREA ONLINE":
+                mask_onl = (df_refill["TOTAL REFILL ONL"].astype(str).str.upper() != "NO REFILL") & \
+                           (df_refill["TOTAL REFILL ONL"] != 0) & (df_refill["TOTAL REFILL ONL"] != "0")
+                df_refill = df_refill[mask_onl].copy()
+            elif selected_area == "AREA LOGISTIK":
+                mask_log = (df_refill["TOTAL REFILL LOG"].astype(str).str.upper() != "NO REFILL") & \
+                           (df_refill["TOTAL REFILL LOG"] != 0) & (df_refill["TOTAL REFILL LOG"] != "0")
+                df_refill = df_refill[mask_log].copy()
 
         tot_sku = len(df_alloc)
         tot_stk = int(df_alloc["TOTAL STOK"].sum()) if not df_alloc.empty else 0
