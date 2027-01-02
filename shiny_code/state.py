@@ -573,6 +573,8 @@ class AppState:
         self.bs_perc_online = reactive.Value(0.0)
         self.bs_perc_overall = reactive.Value(0.0)
 
+        self.bs_qty_logistik = reactive.Value(0)
+        self.bs_qty_offline = reactive.Value(0)
         self.bs_qty_online = reactive.Value(0)
 
         self.bs_over_off_pcs = reactive.Value(0)
@@ -997,6 +999,10 @@ class AppState:
         self.bs_delta_need_on = reactive.Value(0)
         self.bs_delta_need_log = reactive.Value(0)
         self.bs_delta_total_refill = reactive.Value(0)
+
+        self.bs_delta_qty_log = reactive.Value(0)
+        self.bs_delta_qty_off = reactive.Value(0)
+        self.bs_delta_qty_onl = reactive.Value(0)
         # Cache snapshot metrik sebelumnya di memory
         self._prev_bs_metrics = {}
 
@@ -8516,6 +8522,7 @@ class AppState:
         tot_sku = len(df_alloc)
         tot_stk = int(df_alloc["TOTAL STOK"].sum()) if not df_alloc.empty else 0
 
+        tot_qty_log = int(df_alloc["QTY LOG"].sum()) if not df_alloc.empty else 0
         tot_qty_off = int(df_alloc["QTY OFF"].sum()) if not df_alloc.empty else 0
         tot_qty_onl = int(df_alloc["QTY ONL"].sum()) if not df_alloc.empty else 0
 
@@ -8565,6 +8572,8 @@ class AppState:
         self.bs_sku_need_log.set(defisit_log)
         self.bs_perc_offline.set(perc_off)
         self.bs_perc_online.set(perc_on)
+        self.bs_qty_logistik.set(tot_qty_log)
+        self.bs_qty_offline.set(tot_qty_off)
         self.bs_qty_online.set(tot_qty_onl)
         self.bs_perc_logistik.set(perc_log)
         self.bs_qty_refill_total.set(len(df_refill))
@@ -8589,6 +8598,10 @@ class AppState:
             ]
             p_q_off = sum(min(v.get("f", 0), v.get("tf", 0)) for v in p_vals)
             p_q_onl = sum(min(v.get("o", 0), v.get("to", 0)) for v in p_vals)
+
+            p_raw_log = sum(v.get("l", 0) for v in p_vals)
+            p_raw_off = sum(v.get("f", 0) for v in p_vals)
+            p_raw_onl = sum(v.get("o", 0) for v in p_vals)
 
             p_t_off = sum(v.get("tf", 0) for v in p_vals)
             p_t_onl = sum(v.get("to", 0) for v in p_vals)
@@ -8615,6 +8628,9 @@ class AppState:
             self.bs_delta_need_on.set(int(defisit_onl - p_def_onl))
             self.bs_delta_need_log.set(int(defisit_log - p_def_log))
             self.bs_delta_total_refill.set(0)
+            self.bs_delta_qty_log.set(int(tot_qty_log - p_raw_log))
+            self.bs_delta_qty_off.set(int(tot_qty_off - p_raw_off))
+            self.bs_delta_qty_onl.set(int(tot_qty_onl - p_raw_onl))
         else:
             self.bs_delta_offline.set(0.0)
             self.bs_delta_online.set(0.0)
@@ -8623,6 +8639,9 @@ class AppState:
             self.bs_delta_need_on.set(0)
             self.bs_delta_need_log.set(0)
             self.bs_delta_total_refill.set(0)
+            self.bs_delta_qty_log.set(0)
+            self.bs_delta_qty_off.set(0)
+            self.bs_delta_qty_onl.set(0)
 
         self._raw_df_bs_alloc = df_alloc.copy()
         self._raw_df_bs_refill = df_refill.copy()

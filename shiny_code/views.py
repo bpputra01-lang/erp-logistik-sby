@@ -3957,12 +3957,12 @@ def dark_metric_box_with_delta(title: str, val_str: str, delta_val: float, unit_
     """
     if delta_val > 0:
         arrow_icon = "fa-solid fa-arrow-trend-up"
-        delta_text = f"+{delta_val:.1f}{unit_suffix}" if isinstance(delta_val, float) else f"+{delta_val}{unit_suffix}"
+        delta_text = f"+{delta_val:,.1f}{unit_suffix}" if isinstance(delta_val, float) else f"+{delta_val:,}{unit_suffix}"
         badge_color = "#E53E3E" if invert_color else "#10B981"
         badge_bg = "rgba(229, 62, 62, 0.15)" if invert_color else "rgba(16, 185, 129, 0.15)"
     elif delta_val < 0:
         arrow_icon = "fa-solid fa-arrow-trend-down"
-        delta_text = f"{delta_val:.1f}{unit_suffix}" if isinstance(delta_val, float) else f"{delta_val}{unit_suffix}"
+        delta_text = f"{delta_val:,.1f}{unit_suffix}" if isinstance(delta_val, float) else f"{delta_val:,}{unit_suffix}"
         badge_color = "#10B981" if invert_color else "#E53E3E"
         badge_bg = "rgba(16, 185, 129, 0.15)" if invert_color else "rgba(229, 62, 62, 0.15)"
     else:

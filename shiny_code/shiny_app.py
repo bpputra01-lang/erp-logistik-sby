@@ -3590,11 +3590,11 @@ def server(input: Inputs, output: Outputs, session: Session):
             # BARIS 1: 3 CARD BALANCE AREA (LOGISTIK, OFFLINE, ONLINE GABUNGAN)
             ui.div(
                 card_with_substrip(
-                    dark_metric_box_with_delta("📦 BALANCE AREA LOGISTIK", f"{state.bs_perc_logistik():.1f}%", state.bs_delta_logistik(), "%", c_log),
+                    dark_metric_box_with_delta(f"📦 BALANCE AREA LOGISTIK ({state.bs_qty_logistik():,} PCS)", f"{state.bs_perc_logistik():.1f}%", state.bs_delta_logistik(), "%", c_log),
                     c_log, log_strip, log_strip_col
                 ),
                 card_with_substrip(
-                    dark_metric_box_with_delta("🏪 BALANCE AREA OFFLINE", f"{state.bs_perc_offline():.1f}%", state.bs_delta_offline(), "%", c_off),
+                    dark_metric_box_with_delta(f"🏪 BALANCE AREA OFFLINE ({state.bs_qty_offline():,} PCS)", f"{state.bs_perc_offline():.1f}%", state.bs_delta_offline(), "%", c_off),
                     c_off, off_strip, off_strip_col
                 ),
                 card_with_substrip(
@@ -3603,14 +3603,21 @@ def server(input: Inputs, output: Outputs, session: Session):
                 ),
                 style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 1rem; width: 100%; margin-bottom: 1rem; align-items: stretch;"
             ),
-            # BARIS 2: DEFISIT SKU & VOLUME
+            # BARIS 2: TOTAL SKU & TOTAL STOCK SAAT INI (KESELURUHAN + BIN LOG / OFF / ONL)
             ui.div(
                 dark_metric_box("📦 TOTAL UNIQUE SKU", f"{state.bs_total_sku():,} SKU", "#3182CE"),
                 dark_metric_box("🔢 TOTAL QTY STOCK", f"{state.bs_total_stock():,} PCS", "#C5A059"),
+                dark_metric_box_with_delta("📦 TOTAL STOCK BIN LOG", f"{state.bs_qty_logistik():,} PCS", state.bs_delta_qty_log(), " PCS", "#C5A059", vs_label="vs PREV"),
+                dark_metric_box_with_delta("🏪 TOTAL STOCK BIN OFF", f"{state.bs_qty_offline():,} PCS", state.bs_delta_qty_off(), " PCS", "#DD6B20", vs_label="vs PREV"),
+                dark_metric_box_with_delta("🌐 TOTAL STOCK BIN ONL", f"{state.bs_qty_online():,} PCS", state.bs_delta_qty_onl(), " PCS", "#38BDF8", vs_label="vs PREV"),
+                style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 1rem; width: 100%; margin-bottom: 1rem;"
+            ),
+            # BARIS 3: DEFISIT SKU PER AREA
+            ui.div(
                 dark_metric_box_with_delta("🏪 DEFISIT OFFLINE", f"{state.bs_sku_need_off():,} SKU", state.bs_delta_need_off(), " SKU", "#DD6B20", invert_color=True),
                 dark_metric_box_with_delta("💻 DEFISIT ONLINE", f"{state.bs_sku_need_on():,} SKU", state.bs_delta_need_on(), " SKU", "#3182CE", invert_color=True),
                 dark_metric_box_with_delta("🚚 DEFISIT LOGISTIK (DARI INB)", f"{state.bs_sku_need_log():,} SKU", state.bs_delta_need_log(), " SKU", "#805AD5", invert_color=True),
-                style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 1rem; width: 100%; margin-bottom: 1.25rem;"
+                style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; width: 100%; margin-bottom: 1.25rem;"
             )
         )
 
